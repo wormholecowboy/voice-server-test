@@ -336,6 +336,7 @@ function errorText(err) {
 // ---------- recording (Task 4) ----------
 
 let pressing = false;
+let pressSeq = 0; // counts presses, so a mic that opens late for an old press is closed
 let micStream = null;
 let recorder = null;
 let chunks = [];
@@ -366,6 +367,7 @@ el.talk.addEventListener('pointerdown', async (e) => {
     return;
   }
   pressing = true;
+  const press = ++pressSeq;
   try {
     el.talk.setPointerCapture(e.pointerId);
   } catch {
@@ -381,8 +383,14 @@ el.talk.addEventListener('pointerdown', async (e) => {
       audio: { echoCancellation: true, noiseSuppression: true },
     });
   } catch (err) {
+    if (press !== pressSeq) return; // a newer press owns the button now
     pressing = false;
     setState('error', { status: `Microphone: ${err.message || err.name}` });
+    return;
+  }
+  if (press !== pressSeq) {
+    // Released and pressed again before this press's mic opened.
+    closeMic(stream);
     return;
   }
   if (!pressing) {
@@ -624,7 +632,10 @@ function playAudio(url, what) {
   a.src = url;
   setState('speaking');
   const p = a.play();
-  if (p && p.catch) p.catch(() => audioFailed());
+  // A newer playAudio aborts this play(); its rejection is not the new clip's.
+  if (p && p.catch) p.catch(() => {
+    if (playing === what) audioFailed();
+  });
 }
 
 function audioFailed() {

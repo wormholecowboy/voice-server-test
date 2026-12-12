@@ -65,5 +65,7 @@ async function shell(event, req, url) {
   const cached = await cache.match(key);
   if (!cached) return network;
   const timer = new Promise((resolve) => setTimeout(() => resolve(cached), TIMEOUT_MS));
-  return Promise.race([network.catch(() => cached), timer]);
+  // A 5xx (Serve's 502 when voiceserver is down) counts as no network.
+  const fresh = network.then((res) => (res.status >= 500 ? cached : res), () => cached);
+  return Promise.race([fresh, timer]);
 }
