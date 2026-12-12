@@ -73,9 +73,14 @@ Start every reply with <spoken>…</spoken>: one to three short sentences that a
 say out loud, under 60 words, no code, no file paths spelled character by character, no lists.
 After </spoken>, give the full answer as normal. If the full answer is short, it may repeat
 the spoken text.
+Before you use tools, you may say one short line in <spoken>…</spoken> about what you are
+about to do (for example "Let me check the config files."). Never put anything else you
+would not want read aloud in a spoken block.
 ```
 
-**Fallback when Claude leaves out the block:** speak the first two sentences of the cleaned reply (the Phase 1 cleanup). Log `result.spokenFallback: true` so it shows in the JSONL.
+**Speak spoken sentences as soon as they arrive (decided 2026-12-11, review P1).** Every `<spoken>` sentence in any assistant text message goes to TTS the moment it is complete, including a short line before a tool call. That line plays as a progress cue ("Let me check the files"), and the final answer's spoken block plays after it. Nothing waits for the end of the reply.
+
+**Fallback when the run ends with no spoken audio at all:** speak the first two sentences of the cleaned final reply (the Phase 1 cleanup). Log `result.spokenFallback: true` so it shows in the JSONL.
 
 **SSE events use AG-UI shapes (decided 2026-12-11), with no AG-UI SDK.** Each SSE frame is `data: <one JSON event>` followed by a blank line, with no `event:` field, so the type is in the JSON as AG-UI clients expect. Field names and types follow the [AG-UI events reference](https://docs.ag-ui.com/sdk/js/core/events); structs come from `internal/agui/events.go` (Phase 1). `threadId` = repo id, `runId` = turn id, `timestamp` = Unix ms on every event.
 ```
@@ -163,15 +168,16 @@ go test ./internal/speech/ -run Sentence -v 2>&1 | tail -3
 - IMPLEMENT: read stdout line by line (`bufio.Scanner` with a 1 MB buffer); call `onDelta` for `type=="stream_event"` with `event.delta.type=="text_delta"` and `parent_tool_use_id == null`.
 - IMPLEMENT: map Claude's stream to AG-UI events: a text `content_block_start` -> `TEXT_MESSAGE_START` (new `messageId`), each `text_delta` -> `TEXT_MESSAGE_CONTENT` (after spoken tags are removed; skip empty deltas, AG-UI requires non-empty), `content_block_stop` -> `TEXT_MESSAGE_END`; a `tool_use` `content_block_start` -> `TOOL_CALL_START` (`toolCallId` = Claude's `tool_use` id, `toolCallName` = tool name), `input_json_delta` -> `TOOL_CALL_ARGS`, its `content_block_stop` -> `TOOL_CALL_END`; each `tool_result` block in the following `user` message -> `TOOL_CALL_RESULT`.
 - IMPLEMENT: take `session_id`, `result`, `total_cost_usd`, `is_error` from the `type=="result"` line. Use the last `result` line if more than one appears.
-- IMPLEMENT: text from turns before a tool call also streams; only the text after the last tool call is the final answer. Reset the `Spoken` parser when a tool call starts; the PWA sees this as `TOOL_CALL_START` followed later by a new `TEXT_MESSAGE_START`. The earliest sign is a `stream_event` whose `event.type` is `content_block_start` with `event.content_block.type == "tool_use"`; the full `assistant` message with the `tool_use` block arrives after it.
-- GOTCHA: the spoken block can only be trusted once Claude stops using tools. Do not start TTS until the stream shows the reply text has begun after the last tool use. In practice: buffer spoken sentences, and flush them to TTS only when the next event is not a tool call (or at `result`).
+- IMPLEMENT: text from turns before a tool call also streams. Each text message gets a fresh `Spoken` parser; spoken sentences from every message go straight to the TTS queue (see Patterns). Only the display text after the last tool call is the final answer shown on screen and logged as `reply`. Start a new parser when a tool call starts; the PWA sees this as `TOOL_CALL_START` followed later by a new `TEXT_MESSAGE_START`. The earliest sign is a `stream_event` whose `event.type` is `content_block_start` with `event.content_block.type == "tool_use"`; the full `assistant` message with the `tool_use` block arrives after it.
+- GOTCHA: do not hold spoken sentences back waiting for the last tool call; the stream gives no signal for it until the message ends (review P1). Spoken text without `<spoken>` tags in a pre-tool message is not spoken; only the end-of-run fallback speaks untagged text.
 
 **Validation:**
 ```bash
 go test ./internal/agent/ -run Stream -v 2>&1 | tail -3
 # Tests: deltas in order; result fields parsed; subagent text (non-null parent_tool_use_id) ignored;
 # AG-UI mapping: START/CONTENT/END pairs share a messageId, tool events share a toolCallId, no empty deltas;
-# text before a tool call is discarded from the spoken stream.
+# a <spoken> line before a tool call is sent to TTS at once; untagged pre-tool text is not spoken;
+# a run with no <spoken> anywhere uses the fallback on the final reply.
 ```
 
 ---
@@ -339,7 +345,7 @@ curl -sN localhost:8080/api/turns/$ID/events | head -20
 
 **What would make this 10/10?**
 - Gap 1: Claude may not always follow the `<spoken>` contract. **Resolution: fallback is built in and logged; tune the prompt from the logs.**
-- Gap 2: tool-using turns stream text that is later superseded. **Resolution: Task 3 only speaks text after the last tool call.**
+- Gap 2: tool-using turns stream text that is later superseded. **Resolution: on screen, the newest message replaces the old one; for speech, pre-tool spoken lines are wanted as progress cues (review P1).**
 
 ## Escalation Notes
 

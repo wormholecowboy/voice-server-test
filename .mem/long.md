@@ -16,6 +16,8 @@
 - [tts] Kokoro makes reply audio. Server returns text and an audio URL together; the PWA shows and plays both.
 - [tts] Use Kokoro, not Piper, for a more natural voice (decided 2026-12-11). It needs Python or ONNX Runtime alongside the Go binary.
 - [tts] Phase 3 changes step 6: replies stream over SSE as audio segments; `?sync=1` keeps text + audio URL together for curl.
+- [tts] Speak each <spoken> sentence as soon as it arrives, including short lines before tool calls as progress cues (decided 2026-12-11, review P1).
+- [pwa] Close the mic after each recording, so iOS plays replies on the loudspeaker, not quietly on the earpiece (decided 2026-12-11, review P2).
 - [tts] Claude shortens long answers into natural spoken text before TTS. Start TTS on the first sentence while the rest streams.
 - [log] Stream and JSONL log use AG-UI event shapes (RUN_*, TEXT_MESSAGE_*, TOOL_CALL_*, CUSTOM voice.*), camelCase, no AG-UI SDK (decided 2026-12-11). threadId = repo id, runId = turn id.
 - [log] One JSONL line per turn per repo. The log also feeds the history view.

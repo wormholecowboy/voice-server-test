@@ -173,13 +173,14 @@ node --check web/api.js && node --check web/app.js && echo "PASS: syntax"
 **Blocked By:** [`phase2-task3`]
 
 **Description:**
-Hold to record, release to send. Keep the mic stream open between turns so iOS does not ask again every time.
+Hold to record, release to send. Close the mic after each recording (decided 2026-12-11, review P2): while a mic stream is open, iOS can send playback to the earpiece at low volume (WebKit bug 218012).
 
 **Files:**
 - UPDATE: `web/app.js`
 
 **Implementation Details:**
-- IMPLEMENT: on first `pointerdown`, `getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})`; keep the stream in a module variable.
+- IMPLEMENT: on each `pointerdown`, `getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})`. When the recorder stops, call `track.stop()` on every track and drop the stream, before any reply audio plays.
+- IMPLEMENT: show `recording` only once `getUserMedia` has resolved and `start()` has run, so the first words are not lost while the mic opens. A short vibration or tone is not needed; the button colour change is enough.
 - IMPLEMENT: `pointerdown` -> new `MediaRecorder(stream, {mimeType})`, `start()`, `setState('recording')`, show elapsed seconds; `pointerup`/`pointercancel`/`lostpointercapture` -> `stop()` (with pointer capture on, `pointerleave` does not fire until release); on `stop`, build the `Blob` and send.
 - IMPLEMENT: ignore recordings shorter than 0.4 s ("Hold to talk").
 - IMPLEMENT: cap recordings at 120 s; stop and send automatically.
@@ -287,7 +288,8 @@ tailscale serve status | grep -qi 'funnel on' && echo "FAIL: funnel is on" || ec
 
 **Validation (manual checklist):**
 - Opens full screen from the home-screen icon (no Safari bar)
-- First hold asks for the mic once; note whether it asks again on the next launch
+- First hold asks for the mic; note whether Safari asks again on each recording, and on each launch (the mic now closes after every recording, review P2)
+- Time from press to the `recording` state, so we know how much speech the mic opening can cut off
 - Hold, speak, release: transcript appears and is correct
 - Reply audio plays with the silent switch on and off
 - Reply audio comes from the loudspeaker at normal volume, not quietly from the earpiece (iOS can route output to the earpiece while a mic stream is open)
@@ -341,5 +343,6 @@ echo "3. Hold the button, speak, release; reply shows and plays"
 
 ## Escalation Notes
 
+- **If Safari asks for the mic on every recording** now that the mic closes each time (review P2), the next option is to keep it open and switch `navigator.audioSession.type` to `play-and-record` while recording and `playback` after. Decide from the Task 8 results.
 - **If mic permission re-asks on every launch is annoying,** Brian can choose to use the page in a Safari tab instead of from the home screen; both work with the same server.
 - **No login on the app.** Access control is the tailnet itself. If anyone else ever joins the tailnet, add a shared token before then.
