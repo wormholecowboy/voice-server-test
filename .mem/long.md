@@ -11,6 +11,7 @@
 - [net] Tailscale Serve gives the mini HTTPS with a real certificate. The mic needs HTTPS. The mini stays off the public internet.
 - [stt] Server runs ffmpeg to make 16 kHz mono wav, then whisper.cpp transcribes it.
 - [stt] Use whisper.cpp small.en, not base.en. It gets code terms and file names right more often (decided 2026-12-11).
+- [claude] Claude may edit files in the picked repo: `--permission-mode acceptEdits` by default, set per repo in config (decided 2026-12-11). Other shell commands stay denied.
 - [claude] `claude -p "<text>" --resume <session>` runs in the picked repo's folder. One session per repo, so the conversation carries over.
 - [tts] Kokoro makes reply audio. Server returns text and an audio URL together; the PWA shows and plays both.
 - [tts] Use Kokoro, not Piper, for a more natural voice (decided 2026-12-11). It needs Python or ONNX Runtime alongside the Go binary.

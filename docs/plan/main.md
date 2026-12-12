@@ -15,6 +15,7 @@ Talk to my repos by voice from my iPhone. The M1 Mac mini (16 GB) does the speec
 - Use a PWA on the iPhone instead of an iOS Shortcut (Dec 8).
 - Keep dependencies minimal: one Go binary plus a few CLI tools, and JSONL instead of a database.
 - Use whisper.cpp small.en for transcription. A misheard file name sends Claude the wrong way, and the mini has the memory for it (Dec 11).
+- Allow Claude to edit files in the picked repo (`acceptEdits`), set per repo (Dec 11).
 - Use Kokoro for TTS. It sounds much more natural over many replies. It needs Python or ONNX Runtime alongside the Go binary (Dec 11).
 
 ## Pipeline
@@ -50,4 +51,4 @@ Plans written 2026-12-12. Each phase file has tasks with validation steps, and m
 | 2 | [impl/phase2-impl.md](impl/phase2-impl.md) | iPhone PWA served by the Go server: push-to-talk, repo picker, history, playback. Tailscale Serve HTTPS. Real-device test. |
 | 3 | [impl/phase3-impl.md](impl/phase3-impl.md) | Spoken `<spoken>` summary for TTS, streaming with first-sentence TTS over SSE, launchd service, cleanup, README, latency check. |
 
-Decision needed before Phase 1 Task 7: what Claude may do in a repo by voice (read-only, edits allowed, or auto). See phase1-impl.md, Escalation Notes.
+Claude may edit files in the picked repo (`acceptEdits`, set per repo in config). Decided Dec 11.

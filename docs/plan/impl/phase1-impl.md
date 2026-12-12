@@ -1,7 +1,7 @@
 # Phase 1 Implementation Plan: Voice Turn Pipeline (Server Only)
 
 **PRD Reference:** `../main.md`
-**Status:** Ready for Implementation (one decision open, see Escalation Notes)
+**Status:** Ready for Implementation
 
 ## Overview
 
@@ -169,14 +169,14 @@ Create the Go module, the command entry point with `serve` and `doctor` subcomma
     },
     "claude": {
       "timeout_seconds": 300,
-      "permission_mode": "",
+      "permission_mode": "acceptEdits",
       "allowed_tools": ""
     },
     "max_upload_mb": 25
   }
   ```
 - GOTCHA: `listen` stays on `127.0.0.1`. Tailscale Serve (Phase 2) is the only way in from the phone. Never bind `0.0.0.0`.
-- GOTCHA: a repo can override `claude.permission_mode` and `claude.allowed_tools` with its own fields of the same names (see Escalation Notes for what the default should be).
+- GOTCHA: a repo can override `claude.permission_mode` and `claude.allowed_tools` with its own fields of the same names. The default is `acceptEdits` (decided 2026-12-11, see Escalation Notes).
 
 **Validation:**
 ```bash
@@ -365,7 +365,7 @@ Run `claude -p` in the repo folder, resuming that repo's session, and parse the 
 ```bash
 go test ./internal/agent/ -v 2>&1 | tail -3
 # Tests: first turn has no --resume; second turn passes the saved id; is_error -> StageError;
-# repo permission_mode is passed through; resume failure retries once without --resume.
+# default --permission-mode acceptEdits is passed; repo override wins; resume failure retries once without --resume.
 ```
 
 ---
@@ -581,14 +581,10 @@ echo "5. Two curls at once to the same repo: the second gets 409"
 
 **What would make this 10/10?**
 - Gap 1: kokoro-onnx `create()` signature and whisper-cli flags were not checked against the installed versions. **Resolution: both are confirmed in Task 11 on the mini; the wrappers are small.**
-- Gap 2: the default permission mode for Claude is not decided. **Resolution: Escalation Note 1.**
+- Gap 2: with edits allowed, a misheard request can change files. **Resolution: every repo is a git checkout, so `git diff` / `git restore` undo it; the transcript shows on screen before the reply (Phase 2).**
 
 ## Escalation Notes
 
-- **1. What Claude may do in a repo by voice (decide before Task 7).** A misheard word could become a wrong command, and nobody can approve a prompt mid-turn. Options:
-  1. **Read-only (recommended to start):** no `--permission-mode`, plus `--permission-prompts none`. Claude reads files and runs read-only commands; anything else is denied and Claude says so.
-  2. **Edits allowed:** `--permission-mode acceptEdits`. Claude can change files, but not run other shell commands.
-  3. **Auto:** `--permission-mode auto`. A classifier reviews each action; most work goes through.
-  The setting is per repo in config, so a repo can be raised later without code changes.
+- **1. What Claude may do in a repo by voice: decided 2026-12-11, edits allowed.** Default `claude.permission_mode` is `acceptEdits`: Claude can read and change files in the picked repo without asking. Other shell commands, beyond the read-only set, are still denied, because `--permission-prompts none` means nobody can approve them mid-turn. The setting is per repo, so a repo can be set lower (empty = read-only) or higher (`auto`) in config without code changes. Earlier options were read-only and auto.
 - **2. Kokoro voice:** default `af_heart`. Change `kokoro.voice` after hearing a few replies; no code change.
 - **3. If the Phase 1 timing shows whisper model load dominating `stt`,** Phase 3 Task 6 switches to the always-loaded `whisper-server`.
