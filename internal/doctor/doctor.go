@@ -42,12 +42,18 @@ type Opts struct {
 	SidecarReady time.Duration
 }
 
+// warning is a check result worth reading that does not count as a failure.
+type warning struct{ msg string }
+
+func (w warning) Error() string { return w.msg }
+
 type check struct {
 	name string
 	fn   func(ctx context.Context) (string, error)
 }
 
-// Run prints one PASS or FAIL line per check and returns how many failed.
+// Run prints one PASS, WARN or FAIL line per check and returns how many
+// failed. A WARN is not a failure.
 func Run(ctx context.Context, cfg *config.Config, o Opts) int {
 	if o.Out == nil {
 		o.Out = os.Stdout
@@ -77,6 +83,7 @@ func Run(ctx context.Context, cfg *config.Config, o Opts) int {
 			return p, nil
 		}},
 		check{"kokoro sidecar reaches ready", sidecarCheck(cfg, o)},
+		check{"allowed logins", loginsCheck(cfg.AllowedLogins)},
 	)
 	if o.Live {
 		checks = append(checks, check{"claude answers (live call)", liveCheck(cfg)})
@@ -85,6 +92,11 @@ func Run(ctx context.Context, cfg *config.Config, o Opts) int {
 	failed := 0
 	for _, c := range checks {
 		detail, err := c.fn(ctx)
+		var warn warning
+		if errors.As(err, &warn) {
+			fmt.Fprintf(o.Out, "WARN  %s: %s\n", c.name, oneLine(warn.msg))
+			continue
+		}
 		if err != nil {
 			failed++
 			fmt.Fprintf(o.Out, "FAIL  %s: %s\n", c.name, oneLine(err.Error()))
@@ -102,6 +114,23 @@ func Run(ctx context.Context, cfg *config.Config, o Opts) int {
 		fmt.Fprintf(o.Out, "%d check(s) failed.\n", failed)
 	}
 	return failed
+}
+
+// loginsCheck warns when no login is allowed, because then the server has
+// no login check and any device on the tailnet can use it.
+func loginsCheck(logins []string) func(context.Context) (string, error) {
+	return func(context.Context) (string, error) {
+		n := 0
+		for _, l := range logins {
+			if strings.TrimSpace(l) != "" {
+				n++
+			}
+		}
+		if n == 0 {
+			return "", warning{"empty, so any device on the tailnet can use the server (set allowed_logins before tailscale serve)"}
+		}
+		return fmt.Sprintf("%d login(s)", n), nil
+	}
 }
 
 // toolCheck runs path with one probe flag. If okWord is set, output that

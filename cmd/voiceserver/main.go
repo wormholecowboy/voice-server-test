@@ -114,6 +114,9 @@ func serve(args []string) int {
 	}
 	log.Printf("Kokoro ready in %.1fs", time.Since(start).Seconds())
 
+	if !server.HasAllowedLogins(cfg.AllowedLogins) {
+		log.Print("allowed_logins is empty: every device on the tailnet can use this server")
+	}
 	srv := server.New(cfg, sidecar)
 	hs := srv.HTTPServer()
 	errc := make(chan error, 1)

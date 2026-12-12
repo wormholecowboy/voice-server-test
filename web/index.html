@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Repos">
+  <meta name="theme-color" content="#111827">
+  <title>Voice to Repos</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-state="idle">
+  <header>
+    <label for="repo" class="visually-hidden">Repo</label>
+    <select id="repo" aria-label="Repo" disabled></select>
+    <button id="new-session" type="button" disabled>New conversation</button>
+  </header>
+
+  <main>
+    <ol id="history" aria-label="History"></ol>
+
+    <section id="turn" aria-live="polite">
+      <p id="transcript" hidden></p>
+      <div id="reply" hidden></div>
+      <p id="note" hidden></p>
+    </section>
+  </main>
+
+  <footer>
+    <p id="status" role="status">Loading…</p>
+    <div class="controls">
+      <button id="retry" type="button" hidden>Retry</button>
+      <button id="stop" type="button" hidden>Stop</button>
+    </div>
+    <button id="talk" type="button" disabled aria-label="Hold to talk">
+      <span class="talk-label">Hold to talk</span>
+    </button>
+  </footer>
+
+  <audio id="player" preload="none"></audio>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

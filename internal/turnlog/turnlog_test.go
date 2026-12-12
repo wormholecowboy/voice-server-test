@@ -84,9 +84,19 @@ func TestSessionReset(t *testing.T) {
 	if s, _ := LastSession(d, "ernie"); s != "s2" {
 		t.Errorf("after new turn session = %q", s)
 	}
-	// The reset line is not a turn, so history leaves it out.
-	if got, _ := Recent(d, "ernie", 10); len(got) != 2 {
-		t.Errorf("recent = %d", len(got))
+	// History includes the reset line, between the two turns, newest first.
+	got, _ := Recent(d, "ernie", 10)
+	if len(got) != 3 || got[0].RunID != "t2" || got[1].ResetThread() != "ernie" || got[2].RunID != "t1" {
+		t.Errorf("recent = %+v", got)
+	}
+	// The reset line counts toward n.
+	if got, _ := Recent(d, "ernie", 2); len(got) != 2 || got[1].ResetThread() != "ernie" {
+		t.Errorf("recent n=2 = %+v", got)
+	}
+	// Another repo's reset line in this file is not shown.
+	Append(d, "ernie", agui.NewSessionReset("other"))
+	if got, _ := Recent(d, "ernie", 10); len(got) != 3 {
+		t.Errorf("recent with other repo's reset = %d", len(got))
 	}
 }
 

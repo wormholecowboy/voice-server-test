@@ -185,3 +185,14 @@ func TestListenMustBeLoopback(t *testing.T) {
 		}
 	}
 }
+
+func TestAllowedLoginsLoad(t *testing.T) {
+	body := strings.Replace(minimal, `"whisper_model"`, `"allowed_logins": ["brian@example.com", "Other@Example.com"], "whisper_model"`, 1)
+	c, err := Load(write(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.AllowedLogins) != 2 || c.AllowedLogins[0] != "brian@example.com" {
+		t.Errorf("allowed_logins = %v", c.AllowedLogins)
+	}
+}

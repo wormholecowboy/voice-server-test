@@ -115,12 +115,14 @@ func LastSession(dataDir, repo string) (string, error) {
 	return "", err
 }
 
-// Recent returns up to n RUN_FINISHED and RUN_ERROR events, newest first.
+// Recent returns up to n history lines, newest first: RUN_FINISHED,
+// RUN_ERROR and this repo's voice.sessionReset lines (the app shows a
+// "New conversation" divider for each).
 func Recent(dataDir, repo string, n int) ([]agui.Event, error) {
 	evs, err := read(dataDir, repo)
 	out := []agui.Event{}
 	for i := len(evs) - 1; i >= 0 && len(out) < n; i-- {
-		if t := evs[i].Type; t == agui.RunFinished || t == agui.RunError {
+		if t := evs[i].Type; t == agui.RunFinished || t == agui.RunError || evs[i].ResetThread() == repo {
 			out = append(out, evs[i])
 		}
 	}

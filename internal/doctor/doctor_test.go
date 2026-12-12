@@ -154,3 +154,20 @@ func TestCompareVersions(t *testing.T) {
 		}
 	}
 }
+
+func TestAllowedLogins(t *testing.T) {
+	cfg, o, out := goodSetup(t)
+	cfg.AllowedLogins = []string{" "}
+	if n := Run(context.Background(), cfg, o); n != 0 {
+		t.Fatalf("WARN counted as a failure: %d\n%s", n, out)
+	}
+	if !strings.Contains(out.String(), "WARN  allowed logins: empty") {
+		t.Errorf("no WARN line:\n%s", out)
+	}
+	out.Reset()
+	cfg.AllowedLogins = []string{"brian@example.com"}
+	Run(context.Background(), cfg, o)
+	if !strings.Contains(out.String(), "PASS  allowed logins: 1 login(s)") {
+		t.Errorf("no PASS line:\n%s", out)
+	}
+}

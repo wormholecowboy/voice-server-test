@@ -446,3 +446,168 @@ func TestStopEndsRunningTurnAndLogsIt(t *testing.T) {
 		t.Errorf("turn after Stop: %d", code)
 	}
 }
+
+func TestStaticFiles(t *testing.T) {
+	e := newEnv(t, failSpeaker{})
+	resp, err := http.Get(e.srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(body), "apple-touch-icon") {
+		t.Fatalf("/ %d %.80s", resp.StatusCode, body)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Errorf("/ Cache-Control = %q", cc)
+	}
+	for path, want := range map[string]string{
+		"/sw.js":                "javascript",
+		"/app.js":               "javascript",
+		"/manifest.webmanifest": "application/manifest+json",
+		"/icons/icon-180.png":   "image/png",
+		"/style.css":            "text/css",
+	} {
+		resp, err := http.Get(e.srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Content-Type"), want) {
+			t.Errorf("%s: %d %q", path, resp.StatusCode, resp.Header.Get("Content-Type"))
+		}
+		if path == "/sw.js" && resp.Header.Get("Cache-Control") != "no-cache" {
+			t.Errorf("sw.js Cache-Control = %q", resp.Header.Get("Cache-Control"))
+		}
+	}
+	if code, _ := get(t, e.srv.URL+"/nope"); code != 404 {
+		t.Errorf("unknown path %d", code)
+	}
+	if code, b := get(t, e.srv.URL+"/api/repos"); code != 200 || !strings.HasPrefix(string(b), "[") {
+		t.Errorf("api still routed: %d %s", code, b)
+	}
+	if code, _ := get(t, e.srv.URL+"/audio/t_nope.wav"); code != 404 {
+		t.Errorf("audio 404 = %d", code)
+	}
+}
+
+func TestInfo(t *testing.T) {
+	e := newEnv(t, failSpeaker{})
+	code, b := get(t, e.srv.URL+"/api/info")
+	var m struct {
+		TurnTimeoutMS int64 `json:"turnTimeoutMs"`
+	}
+	json.Unmarshal(b, &m)
+	want := New(e.cfg, failSpeaker{}).HTTPServer().WriteTimeout.Milliseconds()
+	if code != 200 || m.TurnTimeoutMS != want || want <= 0 {
+		t.Errorf("info %d %s, want %d", code, b, want)
+	}
+}
+
+func newSession(t *testing.T, url string) int {
+	t.Helper()
+	resp, err := http.Post(url, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestNewSession(t *testing.T) {
+	e := newEnv(t, failSpeaker{})
+	if code, _ := post(t, e, map[string]string{"repo": "ernie", "text": "first"}, nil); code != 200 {
+		t.Fatalf("first turn %d", code)
+	}
+	if code := newSession(t, e.srv.URL+"/api/repos/ernie/new-session"); code != 204 {
+		t.Fatalf("new-session %d", code)
+	}
+	evs, _ := turnlog.Recent(e.cfg.DataDir, "ernie", 10)
+	if len(evs) != 2 || evs[0].ResetThread() != "ernie" {
+		t.Fatalf("history = %+v", evs)
+	}
+	// The next turn does not resume the old session.
+	os.Remove(e.argsFn)
+	if code, _ := post(t, e, map[string]string{"repo": "ernie", "text": "second"}, nil); code != 200 {
+		t.Fatalf("second turn %d", code)
+	}
+	args, _ := os.ReadFile(e.argsFn)
+	if strings.Contains(string(args), "--resume") {
+		t.Errorf("turn after reset resumed:\n%s", args)
+	}
+	if code := newSession(t, e.srv.URL+"/api/repos/nope/new-session"); code != 404 {
+		t.Errorf("unknown repo %d", code)
+	}
+}
+
+func TestNewSessionBusyAndStopped(t *testing.T) {
+	cfg := &config.Config{DataDir: t.TempDir(), Repos: []config.Repo{{ID: "ernie", Path: t.TempDir()}}}
+	Prepare(cfg.DataDir)
+	srv := New(cfg, failSpeaker{})
+	hs := httptest.NewServer(srv.Handler())
+	defer hs.Close()
+	srv.locks["ernie"].Lock() // a turn is running
+	if code := newSession(t, hs.URL+"/api/repos/ernie/new-session"); code != 409 {
+		t.Errorf("busy %d", code)
+	}
+	srv.locks["ernie"].Unlock()
+	srv.Stop()
+	if code := newSession(t, hs.URL+"/api/repos/ernie/new-session"); code != 503 {
+		t.Errorf("after Stop %d", code)
+	}
+	if evs, _ := turnlog.Recent(cfg.DataDir, "ernie", 10); len(evs) != 0 {
+		t.Errorf("reset logged anyway: %+v", evs)
+	}
+}
+
+func TestLoginCheck(t *testing.T) {
+	cfg := &config.Config{DataDir: t.TempDir(), Repos: []config.Repo{{ID: "ernie", Path: t.TempDir()}},
+		AllowedLogins: []string{" Brian@Example.com ", ""}}
+	Prepare(cfg.DataDir)
+	hs := httptest.NewServer(New(cfg, failSpeaker{}).Handler())
+	defer hs.Close()
+	do := func(method, path, login string, set bool) int {
+		req, _ := http.NewRequest(method, hs.URL+path, nil)
+		if set {
+			req.Header.Set(LoginHeader, login)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	cases := []struct {
+		method, path, login string
+		set                 bool
+		want                int
+	}{
+		{"GET", "/api/repos", "", false, 403},                 // no header
+		{"GET", "/api/repos", "", true, 403},                  // empty header, though "" is in the list
+		{"GET", "/api/repos", "  ", true, 403},                // blank header
+		{"GET", "/api/repos", "someone@else.com", true, 403},  // wrong login
+		{"GET", "/api/repos", "brian@example.com", true, 200}, // allowed
+		{"GET", "/api/repos", "BRIAN@example.COM", true, 200}, // any case
+		{"GET", "/", "", false, 403},                          // the app too
+		{"GET", "/healthz", "", false, 200},                   // health stays open
+		{"HEAD", "/healthz", "", false, 200},                  //
+		{"GET", "/healthz/x", "", false, 403},                 // exact path only
+		{"POST", "/healthz", "", false, 403},                  // GET and HEAD only
+	}
+	for _, c := range cases {
+		if got := do(c.method, c.path, c.login, c.set); got != c.want {
+			t.Errorf("%s %s login=%q set=%v: %d, want %d", c.method, c.path, c.login, c.set, got, c.want)
+		}
+	}
+}
+
+func TestLoginCheckOffWhenEmpty(t *testing.T) {
+	if HasAllowedLogins([]string{"", " "}) || HasAllowedLogins(nil) || !HasAllowedLogins([]string{"a@b"}) {
+		t.Error("HasAllowedLogins")
+	}
+	e := newEnv(t, failSpeaker{}) // no allowed_logins
+	if code, _ := get(t, e.srv.URL+"/api/repos"); code != 200 {
+		t.Errorf("no list but %d", code)
+	}
+}

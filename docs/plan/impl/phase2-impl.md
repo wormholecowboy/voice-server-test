@@ -1,7 +1,7 @@
 # Phase 2 Implementation Plan: iPhone PWA and Tailscale Serve
 
 **PRD Reference:** `../main.md`
-**Status:** Ready for Implementation. Updated 2026-12-12 to match the Phase 1 code as built (commit 73a684c). Reviewed 2026-12-12: `../reviews/phase2-review.md`. P10-P14 resolved 2026-12-12 on Brian's "Take all five" (suggested options). Screen wake lock added 2026-12-12 on Brian's ask (Task 5).
+**Status:** Tasks 1-6 and the code for Task 7 built 2026-12-12 (Go tests pass; no browser in the build container, so the desktop browser check is Brian's). Task 7 Serve steps and Task 8 are Brian's: `../benchmarks/phase2-device.md`. Plan: Updated 2026-12-12 to match the Phase 1 code as built (commit 73a684c). Reviewed 2026-12-12: `../reviews/phase2-review.md`. P10-P14 resolved 2026-12-12 on Brian's "Take all five" (suggested options). Screen wake lock added 2026-12-12 on Brian's ask (Task 5).
 
 ## Overview
 

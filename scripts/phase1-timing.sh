@@ -1,6 +1,7 @@
 #!/bin/bash
 # Phase 1 Task 12: real end-to-end turns on the Mac mini, with stage timings.
 #   ./scripts/phase1-timing.sh [repo-id]      (default repo: ernie)
+#   LOGIN=you@example.com ./scripts/phase1-timing.sh   once allowed_logins is set
 # Starts ./voiceserver serve if nothing answers on the configured port,
 # makes spoken questions with `say`, sends them as AAC the way Safari
 # would, and prints a Markdown table for docs/plan/benchmarks/phase1.md.
@@ -14,6 +15,11 @@ DATA=$(jq -r '.data_dir // "~/.voice-server"' "$CONFIG"); DATA=${DATA/#\~/$HOME}
 # Like config.go: ./ and ../ resolve against the config file's folder.
 case $DATA in .|..|./*|../*) DATA="$(cd "$(dirname "$CONFIG")" && pwd)/$DATA" ;; esac
 URL="http://$LISTEN"
+# Once allowed_logins is set, API calls need the Tailscale login header
+# (Phase 2 Task 7). /healthz stays open. The odd expansion keeps macOS
+# bash 3.2 happy with an empty array under set -u.
+AUTH=()
+[ -n "${LOGIN:-}" ] && AUTH=(-H "Tailscale-User-Login: $LOGIN")
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"; [ -n "${SERVER_PID:-}" ] && kill -INT "$SERVER_PID" 2>/dev/null || true' EXIT
 
@@ -44,7 +50,7 @@ i=0
 for q in "${QUESTIONS[@]}"; do
   i=$((i+1))
   memo "q$i" "$q"
-  curl -s --form-string repo="$REPO" -F audio=@"$WORK/q$i.m4a" "$URL/api/turn" >"$WORK/r$i.json"
+  curl -s "${AUTH[@]+"${AUTH[@]}"}" --form-string repo="$REPO" -F audio=@"$WORK/q$i.m4a" "$URL/api/turn" >"$WORK/r$i.json"
   jq -c --arg q "$q" '{q:$q, heard:.transcript, reply:(.reply // .error), note, ms}' "$WORK/r$i.json"
   jq -c '.ms // empty' "$WORK/r$i.json" >> "$WORK/ms.jsonl"
 done
@@ -52,12 +58,12 @@ done
 echo
 echo "==> Silence check (expect \"I didn't catch that\")"
 ffmpeg -nostdin -loglevel error -y -f lavfi -i anullsrc=r=44100:cl=mono -t 2 -c:a aac "$WORK/silence.m4a"
-curl -s --form-string repo="$REPO" -F audio=@"$WORK/silence.m4a" "$URL/api/turn" | jq -c '{reply, note}'
+curl -s "${AUTH[@]+"${AUTH[@]}"}" --form-string repo="$REPO" -F audio=@"$WORK/silence.m4a" "$URL/api/turn" | jq -c '{reply, note}'
 
 echo
 echo "==> Busy check (expect one 200 and one 409)"
 for n in 1 2; do
-  curl -s -o /dev/null -w "%{http_code}\n" --form-string repo="$REPO" \
+  curl -s -o /dev/null -w "%{http_code}\n" "${AUTH[@]+"${AUTH[@]}"}" --form-string repo="$REPO" \
     --form-string text="Reply with the word ok." "$URL/api/turn" &
   sleep 0.3
 done

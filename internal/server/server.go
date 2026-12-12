@@ -121,9 +121,15 @@ func (s *Server) HTTPServer() *http.Server {
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       2 * time.Minute,
-		WriteTimeout:      TurnBudget(s.cfg.Claude.TimeoutSeconds) + 30*time.Second,
+		WriteTimeout:      s.writeTimeout(),
 		IdleTimeout:       2 * time.Minute,
 	}
+}
+
+// writeTimeout outlasts the longest turn by 30 s. The app's wait comes
+// from it too, through /api/info.
+func (s *Server) writeTimeout() time.Duration {
+	return TurnBudget(s.cfg.Claude.TimeoutSeconds) + 30*time.Second
 }
 
 // Stop ends running turns: claude gets SIGINT and its grace period, and
@@ -131,9 +137,13 @@ func (s *Server) HTTPServer() *http.Server {
 // which then waits for those handlers to answer.
 func (s *Server) Stop() { s.stop(ErrShuttingDown) }
 
-// Handler returns the API routes.
+// Handler returns the API routes and the app, behind the login check
+// when allowed_logins is set.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.Handle("GET /", staticHandler())
+	mux.HandleFunc("GET /api/info", s.handleInfo)
+	mux.HandleFunc("POST /api/repos/{id}/new-session", s.handleNewSession)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
@@ -141,7 +151,44 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/turn", s.handleTurn)
 	mux.HandleFunc("GET /api/history", s.handleHistory)
 	mux.HandleFunc("GET /audio/{name}", s.handleAudio)
-	return mux
+	return loginCheck(s.cfg.AllowedLogins, mux)
+}
+
+type infoResponse struct {
+	TurnTimeoutMS int64 `json:"turnTimeoutMs"`
+}
+
+// handleInfo tells the app how long a turn may take, so its wait matches
+// the server's.
+func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, infoResponse{TurnTimeoutMS: s.writeTimeout().Milliseconds()})
+}
+
+// handleNewSession starts a new Claude conversation for a repo by logging
+// a reset line. It takes the repo's turn lock, so it never lands in the
+// middle of a running turn.
+func (s *Server) handleNewSession(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.cfg.Repo(r.PathValue("id"))
+	if !ok {
+		writeErr(w, http.StatusNotFound, "unknown repo", "")
+		return
+	}
+	lock := s.locks[repo.ID]
+	if !lock.TryLock() {
+		writeErr(w, http.StatusConflict, "still working on the last message for this repo", "")
+		return
+	}
+	defer lock.Unlock()
+	if s.turns.Err() != nil {
+		writeErr(w, http.StatusServiceUnavailable, ErrShuttingDown.Error(), "")
+		return
+	}
+	if err := turnlog.ResetSession(s.cfg.DataDir, repo.ID); err != nil {
+		log.Printf("server: %s: new session: %v", repo.ID, err)
+		writeErr(w, http.StatusInternalServerError, err.Error(), "")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type repoInfo struct {
