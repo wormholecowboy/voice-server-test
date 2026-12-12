@@ -1,6 +1,6 @@
 ## goals
 - [vision] Talk to my repos by voice from the iPhone. The M1 Mac mini (16 GB) does the speech work. Claude does the thinking inside the chosen repo.
-- [mvp] Implementation plan has 3 phases: 1 server pipeline (curl), 2 iPhone PWA + Tailscale Serve, 3 spoken block + streaming (SSE) + launchd. Nothing is built yet.
+- [mvp] Implementation plan has 3 phases: 1 server pipeline (curl), 2 iPhone PWA + Tailscale Serve, 3 spoken block + streaming (SSE) + launchd. Phase 1 built 2026-12-12 and tested with fake tools; its real run (setup, timing) waits on the mini.
 
 ## arch
 - [arch] One Go binary plus a few CLI tools. JSONL instead of a database. Keep dependencies minimal.
@@ -16,7 +16,7 @@
 - [claude] `claude -p "<text>" --resume <session>` runs in the picked repo's folder. One session per repo, so the conversation carries over.
 - [tts] Kokoro makes reply audio. Server returns text and an audio URL together; the PWA shows and plays both.
 - [tts] Use Kokoro, not Piper, for a more natural voice (decided 2026-12-11). It needs Python or ONNX Runtime alongside the Go binary.
-- [tts] Phase 3 changes step 6: replies stream over SSE as audio segments; `?sync=1` keeps text + audio URL together for curl.
+- [tts] Phase 3 changes step 6: with `?stream=1` replies stream over SSE as audio segments; plain POST keeps text + audio URL together.
 - [tts] Speak each <spoken> sentence as soon as it arrives, including short lines before tool calls as progress cues (decided 2026-12-11, review P1).
 - [pwa] Close the mic after each recording, so iOS plays replies on the loudspeaker, not quietly on the earpiece (decided 2026-12-11, review P2).
 - [tts] Claude shortens long answers into natural spoken text before TTS. Start TTS on the first sentence while the rest streams.
@@ -30,6 +30,8 @@
 - [perf] Run STT and TTS natively, not in Docker. This keeps it to about 3 GB on the mini (perf research 2026-12-04).
 
 ## reference
+- [arch] Code map: cmd/voiceserver (serve, doctor); internal/{config,run,stage,audio,stt,agent,turnlog,tts,server,doctor,agui}; tts/kokoro_server.py sidecar; testdata/bin fake tools (env vars FAKE_* pick behaviour).
+- [perf] Mac mini setup → scripts/setup-mac.sh; timing run → scripts/phase1-timing.sh; results go in docs/plan/benchmarks/phase1.md.
 - [plan] Voice-to-repos plan → docs/plan/main.md
 - [plan] Implementation plans → docs/plan/impl/phase1-impl.md, phase2-impl.md, phase3-impl.md
 - [plan] Impl plan review (2 rounds, P1-P9 all resolved 2026-12-11) → docs/plan/reviews/impl-review.md

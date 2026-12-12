@@ -1,0 +1,140 @@
+package turnlog
+
+import (
+	"encoding/json"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/wormholecowboy/voice-server-test/internal/agui"
+)
+
+func finished(repo, run, session string) agui.Event {
+	return agui.Event{Type: agui.RunFinished, ThreadID: repo, RunID: run,
+		Result: &agui.TurnResult{SessionID: session, Transcript: "q " + run, Reply: "a", Audio: run + ".wav",
+			MS: agui.Timings{Convert: 1, STT: 2, Claude: 3, TTS: 4, Total: 10}, SessionCostUSD: 0.03}}
+}
+
+func failed(repo, run string) agui.Event {
+	return agui.Event{Type: agui.RunError, Message: "whisper-cli exited 1", Code: "stt",
+		Metadata: &agui.ErrorMetadata{ThreadID: repo, RunID: run, MS: agui.Timings{Convert: 1, Total: 1}}}
+}
+
+func TestAppendAndRecentNewestFirst(t *testing.T) {
+	d := t.TempDir()
+	for _, ev := range []agui.Event{finished("ernie", "t1", "s1"), failed("ernie", "t2"), finished("ernie", "t3", "s1")} {
+		if err := Append(d, "ernie", ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := Recent(d, "ernie", 50)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("got %d, %v", len(got), err)
+	}
+	if got[0].RunID != "t3" || got[1].Metadata.RunID != "t2" || got[2].RunID != "t1" {
+		t.Errorf("order: %+v", got)
+	}
+	if got, _ := Recent(d, "ernie", 2); len(got) != 2 {
+		t.Errorf("n=2 gave %d", len(got))
+	}
+	if got, err := Recent(d, "missing", 5); err != nil || len(got) != 0 {
+		t.Errorf("missing repo: %v %v", got, err)
+	}
+}
+
+func TestLastSessionSkipsErrors(t *testing.T) {
+	d := t.TempDir()
+	Append(d, "ernie", finished("ernie", "t1", "s1"))
+	Append(d, "ernie", failed("ernie", "t2"))
+	if s, _ := LastSession(d, "ernie"); s != "s1" {
+		t.Errorf("session = %q", s)
+	}
+	if s, _ := LastSession(d, "other"); s != "" {
+		t.Errorf("empty log session = %q", s)
+	}
+}
+
+func TestCorruptLineSkipped(t *testing.T) {
+	d := t.TempDir()
+	Append(d, "ernie", finished("ernie", "t1", "s1"))
+	f, _ := os.OpenFile(Path(d, "ernie"), os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString("{not json\n\n[1,2]\n")
+	f.Close()
+	Append(d, "ernie", finished("ernie", "t2", "s2"))
+	got, err := Recent(d, "ernie", 10)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("got %d, %v", len(got), err)
+	}
+	if s, _ := LastSession(d, "ernie"); s != "s2" {
+		t.Errorf("session = %q", s)
+	}
+}
+
+func TestSessionReset(t *testing.T) {
+	d := t.TempDir()
+	Append(d, "ernie", finished("ernie", "t1", "s1"))
+	if err := ResetSession(d, "ernie"); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := LastSession(d, "ernie"); s != "" {
+		t.Errorf("after reset session = %q", s)
+	}
+	Append(d, "ernie", finished("ernie", "t2", "s2"))
+	if s, _ := LastSession(d, "ernie"); s != "s2" {
+		t.Errorf("after new turn session = %q", s)
+	}
+	// The reset line is not a turn, so history leaves it out.
+	if got, _ := Recent(d, "ernie", 10); len(got) != 2 {
+		t.Errorf("recent = %d", len(got))
+	}
+}
+
+func TestLineShape(t *testing.T) {
+	d := t.TempDir()
+	vol := -12.5
+	ev := finished("ernie", "t_1", "s1")
+	ev.Result.MaxVolumeDB = &vol
+	ev.Usage = &agui.TokenUsage{InputTokens: 10, OutputTokens: 5}
+	Append(d, "ernie", ev)
+	Append(d, "ernie", failed("ernie", "t_2"))
+	ResetSession(d, "ernie")
+	data, _ := os.ReadFile(Path(d, "ernie"))
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("lines = %d", len(lines))
+	}
+	var m map[string]any
+	json.Unmarshal([]byte(lines[0]), &m)
+	res := m["result"].(map[string]any)
+	for _, k := range []string{"sessionId", "transcript", "reply", "audio", "ms", "sessionCostUsd", "note", "maxVolumeDb"} {
+		if _, ok := res[k]; !ok {
+			t.Errorf("RUN_FINISHED result lacks %s: %s", k, lines[0])
+		}
+	}
+	for _, k := range []string{"type", "timestamp", "threadId", "runId", "usage"} {
+		if _, ok := m[k]; !ok {
+			t.Errorf("RUN_FINISHED lacks %s", k)
+		}
+	}
+	if !strings.Contains(lines[1], `"type":"RUN_ERROR"`) || !strings.Contains(lines[1], `"code":"stt"`) ||
+		!strings.Contains(lines[1], `"metadata":{"threadId":"ernie","runId":"t_2"`) {
+		t.Errorf("RUN_ERROR line: %s", lines[1])
+	}
+	if !strings.Contains(lines[2], `"type":"CUSTOM"`) || !strings.Contains(lines[2], `"name":"voice.sessionReset","value":{"threadId":"ernie"}`) {
+		t.Errorf("reset line: %s", lines[2])
+	}
+	// Round trip.
+	var back agui.Event
+	if err := json.Unmarshal([]byte(lines[0]), &back); err != nil || back.Result.SessionID != "s1" || *back.Result.MaxVolumeDB != -12.5 {
+		t.Errorf("round trip: %+v %v", back, err)
+	}
+}
+
+func TestNewTurnID(t *testing.T) {
+	re := regexp.MustCompile(`^t_[0-9]{8}T[0-9]{6}_[0-9a-f]{4}$`)
+	a, b := NewTurnID(), NewTurnID()
+	if !re.MatchString(a) || a == b {
+		t.Errorf("ids %q %q", a, b)
+	}
+}

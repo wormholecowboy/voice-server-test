@@ -1,0 +1,359 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/wormholecowboy/voice-server-test/internal/agui"
+	"github.com/wormholecowboy/voice-server-test/internal/config"
+	"github.com/wormholecowboy/voice-server-test/internal/tts"
+	"github.com/wormholecowboy/voice-server-test/internal/turnlog"
+)
+
+func bin(name string) string {
+	p, _ := filepath.Abs(filepath.Join("../../testdata/bin", name))
+	return p
+}
+
+type env struct {
+	cfg    *config.Config
+	srv    *httptest.Server
+	argsFn string
+}
+
+func newEnv(t *testing.T, speaker Speaker) *env {
+	t.Helper()
+	data := t.TempDir()
+	argsFile := filepath.Join(t.TempDir(), "claude-args")
+	t.Setenv("FAKE_CLAUDE_ARGS_FILE", argsFile)
+	cfg := &config.Config{
+		Listen:         "127.0.0.1:0",
+		DataDir:        data,
+		Repos:          []config.Repo{{ID: "ernie", Path: t.TempDir()}, {ID: "other", Path: t.TempDir()}},
+		Tools:          config.Tools{FFmpeg: bin("ffmpeg"), Whisper: bin("whisper-cli"), Claude: bin("claude"), UV: bin("fake_tts.sh")},
+		Kokoro:         config.Kokoro{Voice: "af_heart", Speed: 1},
+		Claude:         config.Claude{TimeoutSeconds: 10, PermissionMode: "acceptEdits"},
+		MaxUploadMB:    1,
+		MinMaxVolumeDB: -40,
+	}
+	if err := Prepare(data); err != nil {
+		t.Fatal(err)
+	}
+	if speaker == nil {
+		sc := tts.New(tts.Config{UV: cfg.Tools.UV, WorkDir: t.TempDir(), Voice: "af_heart", Speed: 1,
+			ReadyTimeout: 2 * time.Second, RequestTimeout: 2 * time.Second})
+		t.Cleanup(func() { sc.Close() })
+		speaker = sc
+	}
+	srv := httptest.NewServer(New(cfg, speaker).Handler())
+	t.Cleanup(srv.Close)
+	return &env{cfg: cfg, srv: srv, argsFn: argsFile}
+}
+
+func form(t *testing.T, fields map[string]string, audio []byte) (*bytes.Buffer, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		mw.WriteField(k, v)
+	}
+	if audio != nil {
+		fw, _ := mw.CreateFormFile("audio", "memo.m4a")
+		fw.Write(audio)
+	}
+	mw.Close()
+	return &buf, mw.FormDataContentType()
+}
+
+func post(t *testing.T, e *env, fields map[string]string, audio []byte) (int, map[string]any) {
+	t.Helper()
+	body, ct := form(t, fields, audio)
+	resp, err := http.Post(e.srv.URL+"/api/turn", ct, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var m map[string]any
+	json.NewDecoder(resp.Body).Decode(&m)
+	return resp.StatusCode, m
+}
+
+func get(t *testing.T, url string) (int, []byte) {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, b
+}
+
+func TestHealthAndRepos(t *testing.T) {
+	e := newEnv(t, nil)
+	if code, b := get(t, e.srv.URL+"/healthz"); code != 200 || !strings.Contains(string(b), `"ok":true`) {
+		t.Errorf("healthz %d %s", code, b)
+	}
+	code, b := get(t, e.srv.URL+"/api/repos")
+	if code != 200 || strings.TrimSpace(string(b)) != `[{"id":"ernie"},{"id":"other"}]` {
+		t.Errorf("repos %d %s", code, b)
+	}
+}
+
+func TestAudioTurnEndToEnd(t *testing.T) {
+	e := newEnv(t, nil)
+	code, m := post(t, e, map[string]string{"repo": "ernie"}, []byte("fake m4a bytes"))
+	if code != 200 {
+		t.Fatalf("code %d %v", code, m)
+	}
+	if m["transcript"] != "What changed in the last commit?" || m["reply"] != "Fake reply about **the repo**." {
+		t.Errorf("resp = %v", m)
+	}
+	ms := m["ms"].(map[string]any)
+	for _, k := range []string{"convert", "total"} {
+		if _, ok := ms[k]; !ok {
+			t.Errorf("ms lacks %s: %v", k, ms)
+		}
+	}
+	url, _ := m["audioUrl"].(string)
+	if !strings.HasPrefix(url, "/audio/t_") {
+		t.Fatalf("audioUrl = %q", url)
+	}
+	code, b := get(t, e.srv.URL+url)
+	if code != 200 || string(b) != "RIFF-fake-tts" {
+		t.Errorf("audio %d %q", code, b)
+	}
+	// Temp files are gone.
+	if left, _ := filepath.Glob(filepath.Join(e.cfg.DataDir, "tmp", "*")); len(left) != 0 {
+		t.Errorf("tmp not cleaned: %v", left)
+	}
+	// One RUN_FINISHED line, with the session for next time.
+	evs, _ := turnlog.Recent(e.cfg.DataDir, "ernie", 10)
+	if len(evs) != 1 || evs[0].Type != agui.RunFinished || evs[0].Result.SessionID != "sess-fake-1" || evs[0].Result.MaxVolumeDB == nil {
+		t.Errorf("log = %+v", evs)
+	}
+}
+
+func TestSecondTurnResumes(t *testing.T) {
+	e := newEnv(t, nil)
+	post(t, e, map[string]string{"repo": "ernie", "text": "first"}, nil)
+	post(t, e, map[string]string{"repo": "ernie", "text": "second"}, nil)
+	data, _ := os.ReadFile(e.argsFn)
+	runs := strings.Split(string(data), "--END--\n")
+	if strings.Contains(runs[0], "--resume") || !strings.Contains(runs[1], "--resume\nsess-fake-1\n") {
+		t.Errorf("args = %q", data)
+	}
+	if !strings.Contains(runs[1], "--permission-mode\nacceptEdits\n") {
+		t.Errorf("permission mode missing: %q", runs[1])
+	}
+}
+
+func TestTextTurnSkipsConvertAndSTT(t *testing.T) {
+	e := newEnv(t, nil)
+	t.Setenv("FAKE_FFMPEG_FAIL", "should not run")
+	code, m := post(t, e, map[string]string{"repo": "ernie", "text": " list the files "}, nil)
+	if code != 200 || m["transcript"] != "list the files" {
+		t.Fatalf("code %d %v", code, m)
+	}
+	if _, ok := m["ms"].(map[string]any)["convert"]; ok {
+		t.Error("text turn ran convert")
+	}
+}
+
+func TestQuietMemoSkipsClaude(t *testing.T) {
+	e := newEnv(t, nil)
+	post(t, e, map[string]string{"repo": "ernie", "text": "first"}, nil)
+	os.Remove(e.argsFn)
+	t.Setenv("FAKE_FFMPEG_MAX_VOLUME", "-60.0")
+	code, m := post(t, e, map[string]string{"repo": "ernie"}, []byte("quiet"))
+	if code != 200 || m["reply"] != NoSpeechReply || m["note"] != NoteNoSpeech || m["audioUrl"] == "" {
+		t.Fatalf("code %d %v", code, m)
+	}
+	if _, err := os.Stat(e.argsFn); err == nil {
+		t.Error("claude ran for a quiet memo")
+	}
+	// A no-speech turn does not lose the earlier session.
+	if s, _ := turnlog.LastSession(e.cfg.DataDir, "ernie"); s != "sess-fake-1" {
+		t.Errorf("session = %q", s)
+	}
+}
+
+func TestBlankTranscriptSkipsClaude(t *testing.T) {
+	e := newEnv(t, nil)
+	t.Setenv("FAKE_WHISPER_OUTPUT", " [BLANK_AUDIO]")
+	code, m := post(t, e, map[string]string{"repo": "ernie"}, []byte("x"))
+	if code != 200 || m["reply"] != NoSpeechReply {
+		t.Fatalf("code %d %v", code, m)
+	}
+	if _, err := os.Stat(e.argsFn); err == nil {
+		t.Error("claude ran for blank audio")
+	}
+}
+
+func TestUnknownRepo(t *testing.T) {
+	e := newEnv(t, nil)
+	code, m := post(t, e, map[string]string{"repo": "nope", "text": "hi"}, nil)
+	if code != 404 || m["stage"] != "upload" {
+		t.Errorf("code %d %v", code, m)
+	}
+	if code, _ := get(t, e.srv.URL+"/api/history?repo=nope"); code != 404 {
+		t.Errorf("history code %d", code)
+	}
+}
+
+func TestMissingFields(t *testing.T) {
+	e := newEnv(t, nil)
+	if code, _ := post(t, e, map[string]string{"text": "hi"}, nil); code != 400 {
+		t.Errorf("no repo: %d", code)
+	}
+	if code, _ := post(t, e, map[string]string{"repo": "ernie"}, nil); code != 400 {
+		t.Errorf("no audio or text: %d", code)
+	}
+	resp, _ := http.Post(e.srv.URL+"/api/turn", "application/json", strings.NewReader("{}"))
+	if resp.StatusCode != 400 {
+		t.Errorf("not multipart: %d", resp.StatusCode)
+	}
+}
+
+func TestUploadTooLarge(t *testing.T) {
+	e := newEnv(t, nil)
+	code, m := post(t, e, map[string]string{"repo": "ernie"}, make([]byte, 2<<20))
+	if code != http.StatusRequestEntityTooLarge || m["stage"] != "upload" {
+		t.Errorf("code %d %v", code, m)
+	}
+	if left, _ := filepath.Glob(filepath.Join(e.cfg.DataDir, "tmp", "*")); len(left) != 0 {
+		t.Errorf("tmp not cleaned: %v", left)
+	}
+}
+
+func TestConcurrentTurnSameRepo409(t *testing.T) {
+	e := newEnv(t, nil)
+	t.Setenv("FAKE_CLAUDE_SLEEP", "1")
+	var wg sync.WaitGroup
+	codes := make(chan int, 3)
+	for _, repo := range []string{"ernie", "ernie", "other"} {
+		wg.Add(1)
+		go func(repo string) {
+			defer wg.Done()
+			code, _ := post(t, e, map[string]string{"repo": repo, "text": "hi"}, nil)
+			codes <- code
+		}(repo)
+		time.Sleep(100 * time.Millisecond)
+	}
+	wg.Wait()
+	close(codes)
+	count := map[int]int{}
+	for c := range codes {
+		count[c]++
+	}
+	if count[200] != 2 || count[409] != 1 {
+		t.Errorf("codes = %v, want two 200 and one 409", count)
+	}
+}
+
+func TestBadAudioName404(t *testing.T) {
+	e := newEnv(t, nil)
+	os.WriteFile(filepath.Join(e.cfg.DataDir, "secret.wav"), []byte("x"), 0o600)
+	for _, name := range []string{"..%2Fsecret.wav", "secret.wav", "t_1.mp3", "t_missing.wav", "t_..wav"} {
+		if code, _ := get(t, e.srv.URL+"/audio/"+name); code != 404 {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+}
+
+func TestHistoryNewestFirst(t *testing.T) {
+	e := newEnv(t, nil)
+	post(t, e, map[string]string{"repo": "ernie", "text": "one"}, nil)
+	post(t, e, map[string]string{"repo": "ernie", "text": "two"}, nil)
+	code, b := get(t, e.srv.URL+"/api/history?repo=ernie&n=50")
+	var evs []agui.Event
+	json.Unmarshal(b, &evs)
+	if code != 200 || len(evs) != 2 || evs[0].Result.Transcript != "two" {
+		t.Fatalf("code %d %s", code, b)
+	}
+	if code, _ := get(t, e.srv.URL+"/api/history?repo=ernie&n=x"); code != 400 {
+		t.Errorf("bad n: %d", code)
+	}
+	if code, b := get(t, e.srv.URL+"/api/history?repo=other"); code != 200 || strings.TrimSpace(string(b)) != "[]" {
+		t.Errorf("empty history %d %s", code, b)
+	}
+}
+
+func TestClaudeFailureLogged(t *testing.T) {
+	e := newEnv(t, nil)
+	t.Setenv("FAKE_CLAUDE_MODE", "error")
+	code, m := post(t, e, map[string]string{"repo": "ernie", "text": "hi"}, nil)
+	if code != http.StatusBadGateway || m["stage"] != "claude" || !strings.Contains(m["error"].(string), "Not logged in") {
+		t.Fatalf("code %d %v", code, m)
+	}
+	evs, _ := turnlog.Recent(e.cfg.DataDir, "ernie", 10)
+	if len(evs) != 1 || evs[0].Type != agui.RunError || evs[0].Code != "claude" || evs[0].Metadata.Transcript != "hi" {
+		t.Errorf("log = %+v", evs)
+	}
+}
+
+func TestConvertFailure(t *testing.T) {
+	e := newEnv(t, nil)
+	t.Setenv("FAKE_FFMPEG_FAIL", "Invalid data found when processing input")
+	code, m := post(t, e, map[string]string{"repo": "ernie"}, []byte("x"))
+	if code != http.StatusUnprocessableEntity || m["stage"] != "convert" {
+		t.Fatalf("code %d %v", code, m)
+	}
+	evs, _ := turnlog.Recent(e.cfg.DataDir, "ernie", 10)
+	if len(evs) != 1 || evs[0].Code != "convert" {
+		t.Errorf("log = %+v", evs)
+	}
+}
+
+type failSpeaker struct{}
+
+func (failSpeaker) Speak(context.Context, string, string) (float64, error) {
+	return 0, io.ErrUnexpectedEOF
+}
+
+func TestTTSFailureKeepsReplyAndSession(t *testing.T) {
+	e := newEnv(t, failSpeaker{})
+	code, m := post(t, e, map[string]string{"repo": "ernie", "text": "hi"}, nil)
+	if code != 200 || m["reply"] == "" || m["audioUrl"] != "" || !strings.Contains(m["note"].(string), "no audio") {
+		t.Fatalf("code %d %v", code, m)
+	}
+	if s, _ := turnlog.LastSession(e.cfg.DataDir, "ernie"); s != "sess-fake-1" {
+		t.Errorf("session lost: %q", s)
+	}
+}
+
+func TestCleanOldAudio(t *testing.T) {
+	dir := t.TempDir()
+	old, fresh := filepath.Join(dir, "t_old.wav"), filepath.Join(dir, "t_new.wav")
+	os.WriteFile(old, nil, 0o600)
+	os.WriteFile(fresh, nil, 0o600)
+	past := time.Now().Add(-15 * 24 * time.Hour)
+	os.Chtimes(old, past, past)
+	if err := CleanOldAudio(dir, AudioMaxAge, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Error("old audio kept")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Error("fresh audio deleted")
+	}
+}
+
+func TestWriteTimeoutCoversClaude(t *testing.T) {
+	cfg := &config.Config{Listen: "127.0.0.1:8080", Claude: config.Claude{TimeoutSeconds: 300}}
+	if got := New(cfg, failSpeaker{}).HTTPServer().WriteTimeout; got != 360*time.Second {
+		t.Errorf("WriteTimeout = %s", got)
+	}
+}

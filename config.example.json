@@ -1,0 +1,28 @@
+{
+  "listen": "127.0.0.1:8080",
+  "data_dir": "~/.voice-server",
+  "repos": [
+    { "id": "ernie", "path": "~/code/ernie" }
+  ],
+  "tools": {
+    "ffmpeg": "/opt/homebrew/bin/ffmpeg",
+    "whisper": "/opt/homebrew/bin/whisper-cli",
+    "claude": "claude",
+    "uv": "/opt/homebrew/bin/uv"
+  },
+  "whisper_model": "~/models/whisper/ggml-small.en.bin",
+  "kokoro": {
+    "model": "~/models/kokoro/kokoro-v1.0.onnx",
+    "voices": "~/models/kokoro/voices-v1.0.bin",
+    "voice": "af_heart",
+    "speed": 1.0
+  },
+  "claude": {
+    "timeout_seconds": 300,
+    "permission_mode": "acceptEdits",
+    "allowed_tools": ""
+  },
+  "max_upload_mb": 25,
+  "min_max_volume_db": -40,
+  "allowed_logins": []
+}

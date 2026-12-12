@@ -1,7 +1,7 @@
 # Phase 1 Implementation Plan: Voice Turn Pipeline (Server Only)
 
 **PRD Reference:** `../main.md`
-**Status:** Ready for Implementation
+**Status:** Tasks 1-10 built 2026-12-12 (tests pass with fake tools). Tasks 11-12 wait on the Mac mini: `scripts/setup-mac.sh`, `scripts/phase1-timing.sh`.
 
 ## Overview
 

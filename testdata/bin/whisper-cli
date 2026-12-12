@@ -1,0 +1,17 @@
+#!/bin/sh
+# Fake whisper-cli for tests. Env:
+#   FAKE_WHISPER_OUTPUT  text to print (default: a fixed sentence)
+#   FAKE_WHISPER_FAIL    if set, fail with this message on stderr
+if [ "$1" = "--help" ]; then
+  echo "usage: whisper-cli [options] file0 file1 ... (fake)"
+  exit 0
+fi
+if [ -n "$FAKE_WHISPER_FAIL" ]; then
+  echo "$FAKE_WHISPER_FAIL" >&2
+  exit 1
+fi
+if [ -n "${FAKE_WHISPER_OUTPUT+set}" ]; then
+  printf '%s\n' "$FAKE_WHISPER_OUTPUT"
+else
+  echo " What changed in the last commit?"
+fi

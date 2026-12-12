@@ -1,0 +1,37 @@
+#!/bin/sh
+# Fake Claude Code CLI for tests. Env:
+#   FAKE_CLAUDE_VERSION    version printed for --version (default 2.1.300)
+#   FAKE_CLAUDE_ARGS_FILE  if set, each run appends its args (one per line, then "--END--")
+#   FAKE_CLAUDE_MODE       "error" (is_error result), "resume_fail" (fails when --resume is given),
+#                          "garbage" (prints non-JSON)
+#   FAKE_CLAUDE_SESSION    session id to return (default sess-fake-1)
+#   FAKE_CLAUDE_SLEEP      seconds to sleep before answering
+#   FAKE_CLAUDE_RESULT     reply text (default "Fake reply about **the repo**."; no quotes)
+if [ "$1" = "--version" ]; then
+  echo "${FAKE_CLAUDE_VERSION:-2.1.300} (Claude Code)"
+  exit 0
+fi
+if [ -n "$FAKE_CLAUDE_ARGS_FILE" ]; then
+  for a in "$@"; do printf '%s\n' "$a" >> "$FAKE_CLAUDE_ARGS_FILE"; done
+  echo "--END--" >> "$FAKE_CLAUDE_ARGS_FILE"
+fi
+if [ -n "$FAKE_CLAUDE_SLEEP" ]; then sleep "$FAKE_CLAUDE_SLEEP" >/dev/null 2>&1 & wait $!; fi
+case "$FAKE_CLAUDE_MODE" in
+  error)
+    echo '{"type":"result","subtype":"success","is_error":true,"result":"Not logged in. Please run /login","session_id":"sess-err","total_cost_usd":0}'
+    exit 1
+    ;;
+  resume_fail)
+    for a in "$@"; do
+      if [ "$a" = "--resume" ]; then
+        echo "No conversation found with session ID: gone" >&2
+        exit 1
+      fi
+    done
+    ;;
+  garbage)
+    echo "this is not json"
+    exit 0
+    ;;
+esac
+echo '{"type":"result","subtype":"success","is_error":false,"result":"'"${FAKE_CLAUDE_RESULT:-Fake reply about **the repo**.}"'","session_id":"'"${FAKE_CLAUDE_SESSION:-sess-fake-1}"'","total_cost_usd":0.03,"usage":{"input_tokens":120,"output_tokens":30,"cache_read_input_tokens":1000,"cache_creation_input_tokens":50}}'

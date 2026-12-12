@@ -1,0 +1,6 @@
+/voiceserver
+*.wav
+.venv/
+__pycache__/
+.DS_Store
+testdata/.data/

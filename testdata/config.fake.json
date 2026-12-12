@@ -1,0 +1,18 @@
+{
+  "listen": "127.0.0.1:8089",
+  "data_dir": "./.data",
+  "repos": [
+    { "id": "ernie", "path": ".." }
+  ],
+  "tools": {
+    "ffmpeg": "./bin/ffmpeg",
+    "whisper": "./bin/whisper-cli",
+    "claude": "./bin/claude",
+    "uv": "./bin/fake_tts.sh"
+  },
+  "whisper_model": "./models/ggml-small.en.bin",
+  "kokoro": {
+    "model": "./models/kokoro-v1.0.onnx",
+    "voices": "./models/voices-v1.0.bin"
+  }
+}

@@ -1,0 +1,23 @@
+#!/bin/sh
+# Fake ffmpeg for tests. Env:
+#   FAKE_FFMPEG_MAX_VOLUME  max_volume printed by volumedetect (default -12.3)
+#   FAKE_FFMPEG_FAIL        if set, fail with this message on stderr
+if [ "$1" = "-version" ]; then
+  echo "ffmpeg version 0.0-fake"
+  exit 0
+fi
+if [ -n "$FAKE_FFMPEG_FAIL" ]; then
+  echo "$FAKE_FFMPEG_FAIL" >&2
+  exit 1
+fi
+for a in "$@"; do
+  if [ "$a" = "volumedetect" ]; then
+    echo "[Parsed_volumedetect_0 @ 0x0] n_samples: 16000" >&2
+    echo "[Parsed_volumedetect_0 @ 0x0] mean_volume: -30.0 dB" >&2
+    echo "[Parsed_volumedetect_0 @ 0x0] max_volume: ${FAKE_FFMPEG_MAX_VOLUME:--12.3} dB" >&2
+    exit 0
+  fi
+done
+# Conversion: write a placeholder to the last argument (the output file).
+for last in "$@"; do :; done
+printf 'RIFF-fake-wav' > "$last"
