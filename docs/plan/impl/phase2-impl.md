@@ -1,7 +1,7 @@
 # Phase 2 Implementation Plan: iPhone PWA and Tailscale Serve
 
 **PRD Reference:** `../main.md`
-**Status:** Ready for Implementation. Updated 2026-12-12 to match the Phase 1 code as built (commit 73a684c). Reviewed 2026-12-12: `../reviews/phase2-review.md` (open concerns P10-P14). Screen wake lock added 2026-12-12 on Brian's ask (Task 5).
+**Status:** Ready for Implementation. Updated 2026-12-12 to match the Phase 1 code as built (commit 73a684c). Reviewed 2026-12-12: `../reviews/phase2-review.md`. P10-P14 resolved 2026-12-12 on Brian's "Take all five" (suggested options). Screen wake lock added 2026-12-12 on Brian's ask (Task 5).
 
 ## Overview
 
@@ -23,6 +23,8 @@ Still whole-reply-at-once. Streaming comes in Phase 3.
 - No JS framework, no bundler, no npm. Plain HTML, CSS and ES modules
 
 **Needs Mac mini:** Task 7 (Tailscale Serve). **Needs iPhone:** Task 8 (real-device test). Tasks 1 to 6 can be built anywhere and checked in a desktop browser against `localhost`.
+
+**Node is optional** (review P12). The `node --check` syntax checks run only when `node` is on `PATH` and print `SKIP` otherwise; `scripts/setup-mac.sh` does not install Node, and the desktop browser console (Level 3) catches the same syntax errors.
 
 ---
 
@@ -163,12 +165,13 @@ go test ./internal/server/ -run Static -v 2>&1 | tail -3
 
 **Files:**
 - CREATE: `web/manifest.webmanifest` -- `name` "Voice to Repos", `short_name` "Repos", `display` "standalone", `start_url` "/", dark `background_color`/`theme_color`, icons 192 and 512
-- CREATE: `web/sw.js` -- cache the shell files on install; network-first for the shell; handle only `GET`, and do not call `respondWith` at all for `/api/` or `/audio/`, so those go straight to the network (see GOTCHAs)
+- CREATE: `web/sw.js` -- cache the shell files on install; network-first for the shell with a 3 s timeout (review P14, see Implementation Details); handle only `GET`, and do not call `respondWith` at all for `/api/` or `/audio/`, so those go straight to the network (see GOTCHAs)
 - CREATE: `tools/mkicon/main.go` -- draws a simple mic glyph on a solid background with `image/draw`, writes the three PNGs
 - UPDATE: `web/embed.go` -- add `manifest.webmanifest sw.js icons/*` to the embed line
 - UPDATE: `internal/server/server.go` -- `mime.AddExtensionType(".webmanifest", "application/manifest+json")` once (in `init` or `New`); Go's built-in type table has no `.webmanifest`, so the file server would send `text/plain`
 
 **Implementation Details:**
+- IMPLEMENT: shell fetches race the network against a 3 s timer (review P14). If the network answers first with a good response, update the cache and return it. If the timer fires first, or the fetch fails, return the cached copy, and let the network fetch finish in the background to refresh the cache. With no cached copy (first launch), wait for the network. This keeps the screen from staying blank when Tailscale is on but the mini is off or asleep; the app then shows "Can't reach the mini" from its first `/api/info` or `/api/repos` call (Task 3).
 - GOTCHA: iOS uses `apple-touch-icon`, not the manifest icons, for the home screen.
 - GOTCHA: `tools/mkicon` writes into `web/icons/`; commit the PNGs so `go build` works without running it. `.gitignore` has no rule for `*.png`.
 - GOTCHA: bump a `CACHE_VERSION` constant in `sw.js` on every change, or the phone keeps the old shell.
@@ -183,6 +186,7 @@ go build -o voiceserver ./cmd/voiceserver
 until curl -sf localhost:8089/healthz >/dev/null; do sleep 1; done
 curl -sI localhost:8089/sw.js | grep -qi 'no-cache' && echo "PASS: sw not cached"
 curl -sI localhost:8089/manifest.webmanifest | grep -qi 'application/manifest+json' && echo "PASS: manifest type"
+grep -q '3000' web/sw.js && echo "PASS: shell fetch timeout"
 kill -INT $PID; rm -rf testdata/.data
 ```
 
@@ -195,24 +199,26 @@ kill -INT $PID; rm -rf testdata/.data
 **Blocked By:** [`phase2-task1`, `phase2-task2`]
 
 **Files:**
-- CREATE: `web/api.js` -- `getInfo()`, `getRepos()`, `sendTurn(repo, blob, mimeType)`, `getHistory(repo, n)`, `newSession(repo)`; each throws an `Error` carrying `status`, `stage`, `runId` and `transcript` from the server body (a non-JSON body, such as a Tailscale or proxy error page, gives `stage` `network` and the status text)
+- CREATE: `web/api.js` -- `getInfo()`, `getRepos()`, `sendTurn(repo, blob, mimeType, {onUploaded})`, `getHistory(repo, n)`, `newSession(repo)`; each throws an `Error` carrying `status`, `stage`, `runId` and `transcript` from the server body (a non-JSON body, such as a Tailscale or proxy error page, gives `stage` `network` and the status text)
 - UPDATE: `internal/server/server.go` -- `GET /api/info` returns `{"turnTimeoutMs": <WriteTimeout in ms>}`, so the PWA's wait matches the server and never needs a hand-kept constant. Compute it in one place that `HTTPServer` also uses
 - UPDATE: `internal/server/server_test.go` -- `TestInfo`: `turnTimeoutMs` equals `HTTPServer().WriteTimeout` in ms
 - CREATE: `web/app.js` -- the state machine from Patterns; register `sw.js`; load repos on start; remember the last pick in `localStorage` (fall back to the first repo if the saved one is no longer in the list); reload history when the pick changes
 - UPDATE: `web/embed.go` -- add `app.js api.js` to the embed line
 
 **Implementation Details:**
-- IMPLEMENT: `sendTurn` posts `FormData` with `repo` and `audio` (file name `turn.m4a` or `turn.webm` by type; the server ignores the name and lets ffmpeg probe the content) and never `text` as well, since the server rejects both together. Client timeout via `AbortController` = `turnTimeoutMs` from `/api/info` plus 30 s (fallback 980 s if `/api/info` failed).
+- IMPLEMENT: `sendTurn` posts `FormData` with `repo` and `audio` (file name `turn.m4a` or `turn.webm` by type; the server ignores the name and lets ffmpeg probe the content) and never `text` as well, since the server rejects both together. `sendTurn` uses `XMLHttpRequest`, not `fetch` (review P11), because only XHR says when the upload has finished: `xhr.upload.onload` calls `onUploaded()`, which moves the UI from `sending` to `thinking`. Set `xhr.timeout` = `turnTimeoutMs` from `/api/info` plus 30 s (fallback 980 s if `/api/info` failed); `ontimeout` and `onerror` reject with `stage` `network` (timeout: status text "timed out"), and `onload` parses the body like the `fetch` wrappers. The other calls stay on `fetch` with an `AbortController`. Wrap the XHR in a Promise so `app.js` uses it like the others.
 - IMPLEMENT: on 409, show "Still working on the last one" and stay idle.
 - IMPLEMENT: error wording by stage: `upload` "Couldn't send", `convert` "Couldn't read the recording", `stt` "Transcribe failed", `claude` "Claude failed", `network` "Can't reach the mini (is Tailscale on?)", then the server's `error` text. 503 shows "The server is restarting". 403 (the Task 7 login check, body `{"error":"not allowed"}` with no `stage`) shows "This Tailscale login is not allowed". If the body has `transcript`, show it as "You: …" so Brian sees what was heard.
 - IMPLEMENT: a 200 with `audioUrl` `""` shows the reply with "(no audio)" and goes back to `idle`; a `note` that contains "not saved to history" shows a small warning line.
-- GOTCHA: the turn keeps running on the server even if the phone gives up or loses the network (Phase 1 runs turns to the end). After a client timeout or network error, reload history: the answer may already be there. A turn still running then is not there yet, and the repo answers 409 until it ends (review P10).
+- GOTCHA: the turn keeps running on the server even if the phone gives up or loses the network (Phase 1 runs turns to the end). A turn still running is not in history yet, and the repo answers 409 until it ends.
+- IMPLEMENT: catch up on a lost turn (review P10). Keep `pending = {repo, pressedAt}` from the moment a recording is sent until its answer is shown. Start a history check when `sendTurn` fails with `stage` `network` (an error or a timeout) after `onUploaded` fired, or when the app comes back (`visibilitychange` to visible) with `pending` set and no answer yet. The check calls `getHistory(repo, 5)` every 5 s and stops when a line newer than `pressedAt` appears (show it as that turn's answer: a `RUN_FINISHED` with its reply, or a `RUN_ERROR` as an error), when `turnTimeoutMs` has passed since `pressedAt` (show "No answer yet. Check history later"), or when Brian presses the talk button again. Only one check runs at a time. While it runs, the status line reads "Waiting for the answer in <repo>…" and the state stays `thinking`, so the wake lock (Task 5) stays held. Compare times with a few seconds' slack, since `pressedAt` is the phone's clock and `timestamp` is the mini's. If the upload never finished (`onUploaded` did not fire), the turn never started: show "Couldn't send" and do not check. If a late `onload` from the original request arrives while a check runs, use it and stop the check. Phase 3's turn registry replaces this.
 - GOTCHA: `/api/history` returns newest first; the list shows newest at the bottom, so reverse it.
 
 **Validation:**
 ```bash
-node --check web/api.js && node --check web/app.js && echo "PASS: syntax"
+if command -v node >/dev/null; then node --check web/api.js && node --check web/app.js && echo "PASS: syntax"; else echo "SKIP: syntax (no node)"; fi
 go test ./internal/server/ -run Info -v 2>&1 | tail -3   # turnTimeoutMs equals WriteTimeout
+grep -q 'upload.onload' web/api.js && echo "PASS: upload-finished signal"
 ```
 
 ---
@@ -245,7 +251,7 @@ Hold to record, release to send. Close the mic after each recording (decided 202
 
 **Validation:**
 ```bash
-node --check web/app.js && echo "PASS: syntax"
+if command -v node >/dev/null; then node --check web/app.js && echo "PASS: syntax"; else echo "SKIP: syntax (no node)"; fi
 grep -q 'isTypeSupported' web/app.js && echo "PASS: type check by feature"
 grep -q 'setPointerCapture' web/app.js && echo "PASS: pointer capture"
 ```
@@ -262,7 +268,7 @@ grep -q 'setPointerCapture' web/app.js && echo "PASS: pointer capture"
 - UPDATE: `web/app.js`, `web/index.html`, `web/style.css`
 
 **Implementation Details:**
-- IMPLEMENT: states: `sending` ("Sending…"), `thinking` ("Thinking in <repo>…", after upload completes), `speaking` (audio plays), back to `idle` on `ended`. Note: `fetch` gives no "upload finished" signal; how to get one is open (review P11).
+- IMPLEMENT: states: `sending` ("Sending…"), `thinking` ("Thinking in <repo>…", from `onUploaded`, Task 3), `speaking` (audio plays), back to `idle` on `ended`.
 - IMPLEMENT: show the transcript ("You: …") above the reply so a misheard word is visible at once.
 - IMPLEMENT: render the reply as plain text with code blocks kept (`<pre>`), no HTML from the server: build elements with `createElement` and set `textContent`; no `innerHTML` anywhere in `web/*.js` (reply, transcript, error text and history all come from the server or Claude).
 - IMPLEMENT: one shared `<audio>` element. In the talk button's `pointerup` handler, until the unlock has worked once, call `audio.play()` on a silent data URL and pause it, so later plays are allowed without a new gesture. Use `pointerup`, not `pointerdown`: on a touch screen the HTML spec counts `pointerup`/`touchend` as the user gesture, not `pointerdown`. The first press may end in `pointercancel` (permission prompt, Task 4) with no `pointerup`; the next press then does the unlock.
@@ -270,9 +276,9 @@ grep -q 'setPointerCapture' web/app.js && echo "PASS: pointer capture"
 - IMPLEMENT: if `play()` rejects or the `<audio>` element fires `error`, show "(audio failed)" next to the reply and go back to `idle`, so the UI never stays in `speaking`. (With the fake tools the audio is always a placeholder that fails to play.)
 - GOTCHA: on iOS the ring/silent switch mutes Web Audio but not an `<audio>` element, so play replies through the `<audio>` element, never Web Audio. The unlock above is about autoplay, not the switch. Check both switch positions in Task 8.
 - IMPLEMENT: screen wake lock (Brian, 2026-12-12), so the screen does not dim and lock during a long turn. Hold it from `recording` through `sending`, `thinking` and `speaking`, and release it when the state goes back to `idle` or `error`. Do this in `setState`, in one place: `wantLock = state not in {idle, error}`; if `wantLock` and no lock is held, call `navigator.wakeLock.request('screen')` and keep the sentinel; if not `wantLock`, call `sentinel.release()` and drop it. Clear the sentinel in its `release` event, because iOS releases it by itself whenever the app is hidden.
-- IMPLEMENT: on `visibilitychange` to visible, if `wantLock` is still true (a turn is still pending, which is the case P10's history check covers), request the lock again. Recording is discarded when the app is hidden (Task 4), so a return never resumes `recording`.
+- IMPLEMENT: on `visibilitychange` to visible, if `wantLock` is still true (a turn is still pending; Task 3's history check also starts then), request the lock again. Recording is discarded when the app is hidden (Task 4), so a return never resumes `recording`.
 - IMPLEMENT: feature-check `'wakeLock' in navigator`, and catch a rejected `request()` (the page must be visible, and the browser may refuse it): log it to the console and go on with no lock. Never show an error for it.
-- GOTCHA: the lock only keeps the screen on while the app is in front. It does not stop iOS from suspending the app when Brian switches away or presses the side button, so it lowers the chance of losing an answer but does not replace the history check for P10.
+- GOTCHA: the lock only keeps the screen on while the app is in front. It does not stop iOS from suspending the app when Brian switches away or presses the side button, so it lowers the chance of losing an answer but does not replace Task 3's history check (review P10).
 - GOTCHA: in a home-screen app the lock only works from iOS 18.4 (WebKit bug 254545, fixed in Safari 18.4). Before that, `request()` can succeed and still not keep the screen on. Nothing to work around; Task 8 notes the iOS version.
 
 **Validation:**
@@ -308,7 +314,7 @@ grep -q "wakeLock.request('screen')" web/app.js && grep -q 'visibilitychange' we
 
 **Validation:**
 ```bash
-node --check web/app.js && echo "PASS: syntax"
+if command -v node >/dev/null; then node --check web/app.js && echo "PASS: syntax"; else echo "SKIP: syntax (no node)"; fi
 go test ./internal/server/ -run NewSession -v 2>&1 | tail -3   # reset line written; next turn has no --resume
 go test ./internal/turnlog/ -v 2>&1 | tail -3                   # Recent includes reset lines
 ```
@@ -330,8 +336,11 @@ Give the mini an HTTPS address inside the tailnet that proxies to `127.0.0.1:808
 - UPDATE: `internal/server/server_test.go` -- `TestLogin*`
 - UPDATE: `scripts/phase1-timing.sh` -- send the login header (see GOTCHA)
 - No config change: `allowed_logins` is already parsed into `Config.AllowedLogins` (Phase 1, empty = no check). Add a test in `internal/config/config_test.go` that a list loads.
+- UPDATE: `internal/doctor/doctor.go`, `doctor_test.go` -- a `WARN` line kind that does not count as a failure; an `allowed_logins` check prints `WARN  allowed logins: empty, so any device on the tailnet can use the server` when the list has no non-blank entry and `PASS  allowed logins: <n> login(s)` otherwise (review P13). `TestAllowedLogins` checks both and that `Run` returns 0 for the WARN case
+- UPDATE: `cmd/voiceserver/main.go` -- at `serve` startup, when the list is empty, log `allowed_logins is empty: every device on the tailnet can use this server` once
 
 **Implementation Details:**
+- IMPLEMENT: an empty `allowed_logins` still starts the server with no check (local use and the fake config need that), but `doctor` warns and `serve` logs it (review P13).
 - IMPLEMENT: when `allowed_logins` is not empty, every request except `GET /healthz` must carry a `Tailscale-User-Login` header that is in the list; otherwise `403 {"error":"not allowed"}`. Tailscale Serve adds this header for requests from tailnet users. Set `allowed_logins` (and restart `voiceserver` so it loads) before running `tailscale serve`.
 - IMPLEMENT: a missing or empty header is always refused, even if the list holds an empty string by mistake (otherwise `"allowed_logins": [""]` would let every request without the header in). Exempt `GET`/`HEAD` on the exact path `/healthz` only, not a prefix.
 - IMPLEMENT: local `curl` on the mini sends the header by hand (`-H "Tailscale-User-Login: <login>"`). Serve proxies from `127.0.0.1`, so the server cannot tell Serve's requests from local ones by address; anything running on the mini as any user can set the header. That is accepted: the mini is Brian's own machine.
@@ -356,6 +365,8 @@ Give the mini an HTTPS address inside the tailnet that proxies to `127.0.0.1:808
 ```bash
 tailscale serve status | grep -q '127.0.0.1:8080' && echo "PASS: serve configured"
 tailscale serve status | grep -qi 'funnel on' && echo "FAIL: funnel is on" || echo "PASS: funnel off"
+./voiceserver doctor 2>&1 | grep -q 'PASS  allowed logins' && echo "PASS: login list set"   # on the mini, after setting allowed_logins
+go test ./internal/doctor/ -run AllowedLogins -v 2>&1 | tail -3   # WARN when empty, PASS when set
 go test ./internal/server/ -run Login -v 2>&1 | tail -3   # missing header 403; empty header 403 (also with "" in the list); wrong login 403; allowed login 200, any case; healthz open
 # Spoof check 1, from another device logged in as Brian (a laptop; not the mini): send a login that is NOT allowed.
 curl -s -o /dev/null -w '%{http_code}\n' -H 'Tailscale-User-Login: someone@else' https://<mini-name>.<tailnet>.ts.net/api/repos
@@ -389,7 +400,9 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'Tailscale-User-Login: <brian-login>
 - Picking another repo shows that repo's history
 - Two quick turns in a row: the second waits or shows "Still working"
 - "New conversation": the divider shows, and the next answer does not remember the earlier turns
-- A turn that takes over a minute (ask Claude to read several files) still comes back; then lock the screen during one and note what the app shows on return (review P10)
+- A turn that takes over a minute (ask Claude to read several files) still comes back; then lock the screen with the side button during one: on return the app shows "Waiting for the answer" and then the answer (review P10)
+- Status goes from "Sending…" to "Thinking…" once the upload is in (review P11)
+- With the mini asleep or `voiceserver` stopped, the app opens from the icon within a few seconds and shows "Can't reach the mini" (review P14)
 - Switching to another app while recording stops the recording with the message
 - During a turn that takes longer than the phone's Auto-Lock time (Settings -> Display & Brightness), the screen stays on; once the reply has played and the app is idle, the screen dims and locks as usual
 - Switch to another app during a long turn and come back: the screen stays on again for the rest of the turn
@@ -402,7 +415,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'Tailscale-User-Login: <brian-login>
 ### Level 1: Build and Syntax
 ```bash
 go build ./... && go vet ./...
-for f in web/*.js; do node --check "$f" || echo "FAIL: $f"; done
+if command -v node >/dev/null; then for f in web/*.js; do node --check "$f" || echo "FAIL: $f"; done; else echo "SKIP: JS syntax (no node; check the browser console in Level 3)"; fi
 ```
 
 ### Level 2: Unit Tests

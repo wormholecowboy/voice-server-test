@@ -48,7 +48,18 @@ Checked by running: Go 1.22 `ServeMux` with `GET /` next to the Phase 1 routes (
 
 - 2026-12-12, on Brian's ask: screen wake lock in Task 5. It is held from `recording` until the app is back to `idle` or `error`, and requested again on `visibilitychange` to visible while a turn is pending. It works in a home-screen app from iOS 18.4 (Safari 18.4 release notes, WebKit bug 254545). It goes with P10's history check and does not replace it, since iOS still suspends a hidden app. Task 8 gained two checks.
 
-## Open concerns
+## Resolved concerns
+
+All five resolved 2026-12-12 on Brian's "Take all five" (the suggested option for each). Written into `../impl/phase2-impl.md`.
+
+- **P10 (medium):** took (a). Task 3: after a network error or timeout once the upload is in, or a return to the app with a turn pending, check `/api/history` every 5 s until a line newer than the press shows up, up to `turnTimeoutMs`. Task 8 checks it with a screen lock mid-turn.
+- **P11 (low):** took (a). Task 3: `sendTurn` uses `XMLHttpRequest`; `upload.onload` moves the UI to `thinking`; `xhr.timeout` replaces the `AbortController`. Task 5 and Task 8 updated.
+- **P12 (low):** took (a). Every `node --check` runs only when `node` is on `PATH` and prints SKIP otherwise.
+- **P13 (low):** took (a). Task 7: `doctor` gets a WARN line kind and warns on an empty list; `serve` logs a warning at startup.
+- **P14 (low):** took (a). Task 2: shell fetches fall back to the cached copy after 3 s and refresh the cache in the background. Task 8 checks it with the mini off.
+
+## Concerns as raised
+
 
 - **P10 (medium):** a long turn can lose its answer on the phone. The POST waits minutes with no bytes; iOS may drop it, or the phone locks and the app is suspended. The plan reloads history once, but a turn still running is not there yet and the repo answers 409 until it ends, with nothing telling Brian when. Options: (a) after a network error, a timeout or a return to the app (`visibilitychange` to visible) with a turn pending, poll `/api/history` every 5 s until a line newer than the press appears (up to `turnTimeoutMs`); (b) leave it and let Brian pull history by hand; (c) bring Phase 3's turn registry (`?stream=1`, events by `runId`) forward. **Suggested: (a)**, small and client-only; Phase 3 replaces it.
 - **P11 (low):** `fetch` gives no "upload finished" signal, so `sending` -> `thinking` "after upload completes" cannot be done as written. Options: (a) use `XMLHttpRequest` for `sendTurn` only (`upload.onload` -> `thinking`, `xhr.timeout` in place of `AbortController`); (b) drop `sending` and show "Thinking…" from release; (c) keep `fetch` and switch after a fixed delay. **Suggested: (a)**: once the upload is in, the turn runs to the end even if the phone drops, so "Sent" is useful to know (with P10).
