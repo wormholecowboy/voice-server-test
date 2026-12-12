@@ -43,11 +43,13 @@ globalThis.EventSource = class {
   static CONNECTING = 0;
   static OPEN = 1;
   static CLOSED = 2;
-  constructor(url) { this.url = url; this.readyState = 0; this.onmessage = null; this.onerror = null; sources.push(this); }
+  constructor(url) { this.url = url; this.readyState = 0; this.onmessage = null; this.onerror = null; this.onopen = null; sources.push(this); }
   close() { this.readyState = 2; }
+  // open is what a browser does when it connects (or reconnects); the first push opens it too.
+  open() { if (this.readyState === 2) throw new Error('open of a closed EventSource'); this.readyState = 1; this.onopen?.({}); }
   push(ev, id) {
     if (this.readyState === 2) throw new Error('push to a closed EventSource');
-    this.readyState = 1;
+    if (this.readyState === 0) this.open();
     this.onmessage?.({ data: JSON.stringify(ev), lastEventId: id === undefined ? '' : String(id) });
   }
   fail(st) { this.readyState = st === 'CLOSED' ? 2 : 0; this.onerror?.({}); }

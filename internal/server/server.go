@@ -359,8 +359,9 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 	}
 	if !in.stream {
 		defer s.wg.Done()
-		defer lock.Unlock()
-		resp, status, err := s.runTurn(s.turns, repo, in, turnlog.NewTurnID(), nil)
+		// The lock goes once the log line is written, before the answer, so
+		// a client that sends again at once never gets a 409.
+		resp, status, err := s.runTurn(s.turns, repo, in, turnlog.NewTurnID(), nil, lock.Unlock)
 		if err != nil {
 			writeJSON(w, status, errorResponse{Error: err.Error(), Stage: stage.Of(err), RunID: resp.RunID, Transcript: resp.Transcript})
 			return
@@ -370,16 +371,15 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 	}
 	// Registered before the answer, so a GET for its events right after
 	// never gets 404. The goroutine owns the upload and the repo lock,
-	// which is held until the last event.
+	// which is held until the log line is written, just before the last event.
 	ts := s.reg.add()
 	ownUpload = false
 	go func() {
 		defer s.wg.Done()
-		defer lock.Unlock()
 		if in.audioPath != "" {
 			defer os.Remove(in.audioPath)
 		}
-		s.runTurn(s.turns, repo, in, ts.id, ts)
+		s.runTurn(s.turns, repo, in, ts.id, ts, lock.Unlock)
 		time.AfterFunc(s.keep, func() { s.reg.remove(ts.id) })
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]string{"runId": ts.id})
@@ -473,9 +473,18 @@ func uploadStatus(err error) int {
 
 // runTurn runs the pipeline and always appends one log line. ts is the
 // stream turn to publish events to, or nil for the waiting request. The
-// last event published is the log line itself.
-func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, runID string, ts *turnStream) (turnResponse, int, error) {
+// last event published is the log line itself. release (the repo lock) is
+// called once, after the log line and before that last event.
+func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, runID string, ts *turnStream, release func()) (turnResponse, int, error) {
 	start := time.Now()
+	released := false
+	free := func() {
+		if !released {
+			released = true
+			release()
+		}
+	}
+	defer free()
 	emit := func(agui.Event) {}
 	if ts != nil {
 		emit = ts.publish
@@ -496,6 +505,9 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 	}
 
 	fail := func(status int, err error) (turnResponse, int, error) {
+		if q != nil {
+			q.drop() // only the clip being made is waited for
+		}
 		drain()
 		if cause := context.Cause(ctx); cause != nil {
 			err = &stage.Error{Stage: stage.Of(err), Err: fmt.Errorf("%w (%v)", cause, err)}
@@ -507,6 +519,7 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 		if lerr := turnlog.Append(s.cfg.DataDir, repo.ID, ev); lerr != nil {
 			log.Printf("server: %s %s: log failed turn: %v", repo.ID, runID, lerr)
 		}
+		free()
 		emit(ev)
 		log.Printf("server: %s %s failed: %v", repo.ID, runID, err)
 		return resp, status, err
@@ -666,6 +679,7 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 		resp.Note = joinNote(resp.Note, "not saved to history: "+err.Error())
 		ev.Result.Note = resp.Note
 	}
+	free()
 	emit(ev)
 	return resp, http.StatusOK, nil
 }

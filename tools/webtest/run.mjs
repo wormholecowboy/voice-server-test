@@ -362,6 +362,93 @@ await t('P16 reopened stream that closes at once (204) uses the catch-up and pla
   net.history = () => [];
 });
 
+await t('P16 back in front while the browser reconnects by itself: a turn that finished meanwhile plays nothing', async () => {
+  plays.length = 0;
+  const s = await startStream();
+  await s.audio(0);
+  endClip(); await flush();
+  await hide();
+  s.es.readyState = 0; // the browser is already retrying with Last-Event-ID
+  const n = sources.length;
+  await show();
+  assert.equal(sources.length, n); // no second stream
+  await s.audio(1); // the reconnect opens and the missed events arrive
+  await s.finish();
+  await quiet(); await flush();
+  assert.equal(plays.length, 1);
+  assert.equal(state(), 'idle');
+});
+
+await t('P16 a slow reconnect still holds the missed clips', async () => {
+  plays.length = 0;
+  const s = await startStream();
+  await s.push({ type: 'RUN_STARTED' });
+  await hide();
+  s.es.readyState = 2;
+  await show();
+  s.es = sources.at(-1);
+  await quiet(); // the reconnect takes longer than the quiet time
+  await s.audio(0);
+  await s.finish();
+  await quiet(); await flush();
+  assert.equal(plays.length, 0);
+  assert.equal(state(), 'idle');
+});
+
+await t('P16 live text after coming back does not keep the clips held', async () => {
+  plays.length = 0;
+  const s = await startStream();
+  await s.push({ type: 'TEXT_MESSAGE_START', messageId: 'm0' });
+  await hide();
+  s.es.readyState = 2;
+  await show();
+  s.es = sources.at(-1);
+  await s.audio(0);
+  for (let i = 0; i < 25 && plays.length === 0; i++) {
+    await s.text('m0', 'more ');
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(plays.length, 1); // played while the text still streams
+  await s.finish({ audio: '' });
+  endClip(); await flush();
+  assert.equal(state(), 'idle');
+});
+
+await t('stream turn: a short tap brings back the text so far', async () => {
+  const s = await startStream();
+  await s.push({ type: 'CUSTOM', name: 'voice.transcript', value: { text: 'first one' } });
+  await s.push({ type: 'TEXT_MESSAGE_START', messageId: 'm0' });
+  await s.text('m0', 'so far');
+  await record(100);
+  await flush();
+  assert.equal(state(), 'thinking');
+  assert.equal($('transcript').textContent, 'You: first one');
+  assert.equal($('reply').hidden, false);
+  assert.equal($('reply').children[0].textContent, 'so far');
+  await s.finish({ audio: '' });
+  assert.equal(state(), 'idle');
+});
+
+await t('stream turn: a catch-up answer while a clip plays keeps speaking, then plays the rest', async () => {
+  plays.length = 0;
+  const s = await startStream();
+  await s.audio(0);
+  await s.audio(1);
+  assert.equal(state(), 'speaking');
+  const id = s.x.form.get('clientId');
+  net.history = () => [{ type: 'RUN_FINISHED', timestamp: 1, result: { transcript: 't', reply: 'from history', audio: `${s.runId}.wav`, clientId: id } }];
+  s.es.fail('CLOSED');
+  await flush(); await flush();
+  assert.equal($('reply').children[0].textContent, 'from history');
+  assert.equal(state(), 'speaking'); // the clip goes on
+  endClip(); await flush();
+  assert.equal(played().at(-1), `/audio/${s.runId}_1.wav`);
+  endClip(); await flush();
+  assert.equal(state(), 'idle');
+  assert.equal(plays.length, 2);
+  net.history = () => [];
+});
+
 await t('stream turn: a 409 on a second send keeps the first turn\'s stream', async () => {
   const s = await startStream();
   await s.push({ type: 'CUSTOM', name: 'voice.transcript', value: { text: 'first one' } });
@@ -421,6 +508,71 @@ await t('stream turn: history Play mutes the reply clips, the turn keeps thinkin
   await s.finish();
   assert.equal(state(), 'idle');
   assert.equal(plays.length, 2);
+});
+
+await t('stream turn: a history clip played before the 202 lets the first reply clip play when it ends', async () => {
+  plays.length = 0;
+  await record();
+  const x = xhrs.at(-1);
+  x.upload.onload();
+  const row = $('history').children.find((li) => li.children[0]?.children?.[1]);
+  row.children[0].children[1].fire('click');
+  await flush();
+  assert.equal(plays.length, 1);
+  const runId = 't_20261212T120000_0900';
+  x.respond(202, { runId });
+  await flush();
+  const es = sources.at(-1);
+  es.push({ type: 'CUSTOM', name: 'voice.audio', value: { seq: 0, url: `/audio/${runId}_0.wav`, text: 'x' } }, 0);
+  await flush();
+  assert.equal(plays.length, 1); // waits for the history clip
+  endClip(); await flush();
+  assert.deepEqual(played().slice(1), [`/audio/${runId}_0.wav`]);
+  assert.equal(state(), 'speaking');
+  endClip(); await flush();
+  assert.equal(state(), 'thinking');
+  es.push({ type: 'RUN_FINISHED', threadId: 'r1', runId, timestamp: Date.now(), result: { reply: 'ok', audio: `${runId}.wav`, clientId: x.form.get('clientId') } }, 1);
+  await flush();
+  assert.equal(state(), 'idle');
+});
+
+await t('P16 a catch-up after a normal return plays the rest as usual', async () => {
+  plays.length = 0;
+  const s = await startStream();
+  await hide();
+  s.es.readyState = 2;
+  await show();
+  s.es = sources.at(-1);
+  await s.push({ type: 'RUN_STARTED' });
+  await quiet(); await flush(); // live again
+  await s.audio(0);
+  await s.audio(1);
+  assert.equal(plays.length, 1);
+  const id = s.x.form.get('clientId');
+  net.history = () => [{ type: 'RUN_FINISHED', timestamp: 1, result: { transcript: 't', reply: 'r', audio: `${s.runId}.wav`, clientId: id } }];
+  s.es.fail('CLOSED');
+  await flush(); await flush();
+  endClip(); await flush();
+  assert.equal(played().at(-1), `/audio/${s.runId}_1.wav`); // not dropped as "away"
+  endClip(); await flush();
+  assert.equal(state(), 'idle');
+  net.history = () => [];
+});
+
+await t('stream turn: switching repo keeps the streaming text labelled with its repo', async () => {
+  const s = await startStream();
+  await s.push({ type: 'CUSTOM', name: 'voice.transcript', value: { text: 'first one' } });
+  await s.push({ type: 'TEXT_MESSAGE_START', messageId: 'm0' });
+  await s.text('m0', 'so far');
+  $('repo').value = 'r2';
+  $('repo').fire('change');
+  await flush();
+  assert.equal($('transcript').textContent, 'In r1. You: first one');
+  await s.text('m0', ' and more');
+  assert.equal($('transcript').hidden, false);
+  assert.equal($('reply').children[0].textContent, 'so far and more');
+  await s.finish({ audio: '' });
+  $('repo').value = 'r1'; $('repo').fire('change'); await flush();
 });
 
 await t('stream turn: a clip that fails to fetch plays from the server', async () => {

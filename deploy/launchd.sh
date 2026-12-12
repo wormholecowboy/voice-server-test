@@ -51,6 +51,10 @@ case "${1:-}" in
     echo "Done. Check: curl -s http://127.0.0.1:8080/healthz ; tail -f ~/.voice-server/voiceserver.log"
     ;;
   restart)
+    if ! loaded; then
+      echo "$LABEL is not loaded: run ./deploy/launchd.sh install first." >&2
+      exit 1
+    fi
     build
     echo "==> Restarting with the new binary"
     launchctl kickstart -k "$TARGET/$LABEL"

@@ -13,6 +13,7 @@ const CLIENT_MARGIN_MS = 30000;
 const CATCH_UP_EVERY_MS = 5000;
 const HISTORY_N = 50;
 const REPLAY_QUIET_MS = 250; // after a reconnect, wait this long with no event before playing (P16)
+const REPLAY_MAX_MS = 1500; // but no longer than this after the first event, so live text cannot keep clips held
 const AUDIO_PATH = /^\/audio\/[0-9A-Za-z_]+\.wav$/;
 // 50 ms of silence, used once to let later replies play without a new tap.
 const SILENT_WAV =
@@ -178,6 +179,8 @@ function readStreamSetting() {
 el.repo.addEventListener('change', () => {
   localStorage.setItem('repo', currentRepo());
   clearTurnView();
+  // A stream turn's text keeps coming; show it labelled with its repo (review C5).
+  if (pending && !pending.done && pending.runId && !micBusy()) redrawStream(pending);
   if (state === 'idle' || state === 'error') setState('idle');
   loadHistory();
 });
@@ -397,6 +400,8 @@ function settle(next, status) {
   if (pending && !pending.done) {
     const wait = `Thinking in ${pending.repo}…`;
     setState('thinking', { status: status ? `${status}. ${wait}` : wait });
+    // The press cleared the view; a stream turn's text so far comes back.
+    if (pending.runId) redrawStream(pending);
     return;
   }
   setState(next, { status });
@@ -674,7 +679,8 @@ function startCatchUp(turn) {
   if (catchUpTurn === turn) return;
   stopCatchUp();
   catchUpTurn = turn;
-  if (!micBusy()) setState('thinking', { status: `Waiting for the answer in ${turn.repo}…` });
+  // A stream turn's clip may still be playing; it keeps the speaking state.
+  if (!micBusy() && state !== 'speaking') setState('thinking', { status: `Waiting for the answer in ${turn.repo}…` });
   catchUpTimer = setInterval(catchUpTick, CATCH_UP_EVERY_MS);
   catchUpTick();
 }
@@ -693,6 +699,10 @@ async function catchUpTick() {
     return;
   }
   if (Date.now() - turn.pressedAt > turnTimeoutMs) {
+    if (turn.runId) {
+      closeStream(turn);
+      mute(turn);
+    }
     if (!finishTurn(turn)) return;
     setState('error', { status: 'No answer yet. Check history later' });
     return;
@@ -713,13 +723,17 @@ async function catchUpTick() {
       (e.type === 'RUN_ERROR' && e.metadata?.clientId === turn.clientId),
   );
   if (!ev) return;
+  if (turn.runId) {
+    // A stream turn ends as its own last event would have ended it, so its
+    // stream closes and its queued clips play on or are dropped.
+    if (ev.type === 'RUN_FINISHED') streamFinished(turn, ev, true);
+    else streamFailed(turn, ev);
+    return;
+  }
   addLocalRow(turn.repo, ev);
   if (!finishTurn(turn)) return;
   if (ev.type === 'RUN_FINISHED') {
-    // A stream turn that already spoke, or that finished while the app was
-    // away (P16), plays nothing; its history row has the whole reply.
-    const play = !turn.runId || (turn.played === 0 && !turn.away && !turn.muted);
-    showAnswer(turn, ev.result || {}, play);
+    showAnswer(turn, ev.result || {});
   } else {
     const md = ev.metadata || {};
     showFailure(turn, md.transcript, new ApiError(ev.message || 'failed', { stage: ev.code || '' }));
@@ -749,6 +763,7 @@ function turnStreaming(turn, runId) {
     muted: false,
     holding: false,
     holdTimer: 0,
+    holdUntil: 0,
     transcript: '',
     msgId: '',
     msgText: '',
@@ -771,6 +786,9 @@ function openStream(turn, after) {
   turn.gotEvent = false;
   es.onmessage = (e) => {
     if (turn.es === es) onStreamMessage(turn, e);
+  };
+  es.onopen = () => {
+    if (turn.es === es) holdQuiet(turn); // the missed events follow at once
   };
   es.onerror = () => {
     if (turn.es !== es) return;
@@ -803,7 +821,7 @@ function onStreamMessage(turn, e) {
   }
   turn.gotEvent = true;
   if (catchUpTurn === turn) stopCatchUp(); // live again
-  if (turn.holding) hold(turn);
+  if (turn.holding) holdQuiet(turn);
   let ev;
   try {
     ev = JSON.parse(e.data);
@@ -936,7 +954,7 @@ function addSegment(turn, v) {
 
 // pump plays the turn's next clip if it is ready and the screen is free.
 function pump(turn) {
-  if (turn !== audioTurn || turn.muted || turn.holding || playing || micBusy()) return false;
+  if (!turn || turn !== audioTurn || turn.muted || turn.holding || playing || micBusy()) return false;
   const seg = turn.segs.get(turn.nextSeq);
   if (!seg || !seg.ready) return false;
   turn.nextSeq++;
@@ -962,28 +980,50 @@ function muteReplies() {
   audioTurn = null;
 }
 
-// hold (P16): after a reconnect, the missed events come in a burst. Wait
-// until it is over, so a turn that finished meanwhile plays nothing.
+// hold (P16): back in front, the events missed while away come in a burst
+// once the stream is open again. No clip plays until the burst is over
+// (REPLAY_QUIET_MS with no event, REPLAY_MAX_MS at most from the first),
+// so a turn that finished meanwhile plays nothing. The wait starts only
+// when the stream opens: a slow reconnect must not end it early.
 function hold(turn) {
   turn.holding = true;
+  turn.holdUntil = 0;
   clearTimeout(turn.holdTimer);
+}
+
+function holdQuiet(turn) {
+  if (!turn.holding) return;
+  if (!turn.holdUntil) turn.holdUntil = Date.now() + REPLAY_MAX_MS;
+  clearTimeout(turn.holdTimer);
+  const wait = Math.max(0, Math.min(REPLAY_QUIET_MS, turn.holdUntil - Date.now()));
   turn.holdTimer = setTimeout(() => {
     turn.holding = false;
+    turn.away = false; // live again: a later catch-up may play as usual
     if (!turn.finished) pump(turn);
-  }, REPLAY_QUIET_MS);
+  }, wait);
 }
 
 function resumeStream(turn) {
-  if (turn.finished || (turn.es && turn.es.readyState !== window.EventSource.CLOSED)) return;
-  if (turn.es) closeStream(turn);
+  if (turn.finished) return;
   hold(turn);
-  openStream(turn, turn.lastEventId);
+  const es = turn.es;
+  const ES = window.EventSource;
+  if (es && es.readyState === ES.OPEN) holdQuiet(turn); // what it buffered arrives at once
+  else if (!es || es.readyState === ES.CLOSED) {
+    closeStream(turn);
+    openStream(turn, turn.lastEventId);
+  }
+  // CONNECTING: the browser is already reconnecting with Last-Event-ID;
+  // its open event starts the wait.
 }
 
-function streamFinished(turn, ev) {
+// streamFinished ends a stream turn on its RUN_FINISHED, from the stream
+// or, fromHistory, found by the clientId catch-up.
+function streamFinished(turn, ev, fromHistory = false) {
   closeStream(turn);
   turn.finished = true;
-  if (turn.holding) mute(turn); // finished while the app was away (P16)
+  // Finished while the app was away (P16): show the reply, play nothing.
+  if (turn.holding || (fromHistory && turn.away)) mute(turn);
   clearTimeout(turn.holdTimer);
   turn.holding = false;
   addLocalRow(turn.repo, ev);
@@ -992,6 +1032,12 @@ function streamFinished(turn, ev) {
     return;
   }
   const r = ev.result || {};
+  if (fromHistory && turn.played === 0 && !turn.muted && r.audio) {
+    // Nothing of it played yet: the joined file has every clip.
+    mute(turn);
+    showAnswer(turn, r);
+    return;
+  }
   showTranscript(r.transcript ?? turn.transcript, turn.repo);
   showReply(r.reply ?? turn.msgText, r.note, !r.audio);
   if (playing && playing.turn === turn) return; // speaking goes on
@@ -1045,7 +1091,7 @@ function audioFailed() {
     el.note.textContent = [el.note.textContent, '(audio failed)'].filter(Boolean).join(' ');
     el.note.hidden = false;
   }
-  if (what.turn && pump(what.turn)) return; // go on with the next clip
+  if (pump(what.turn) || pump(audioTurn)) return; // go on with the next clip
   clipEnded();
 }
 
@@ -1077,7 +1123,9 @@ el.player.addEventListener('ended', () => {
   playing = null;
   syncStop();
   segmentDone(what);
-  if (what.turn && pump(what.turn)) return;
+  // The player is free: the next clip of this turn, or of the turn that
+  // waited behind another clip (a history Play before its first clip).
+  if (pump(what.turn) || pump(audioTurn)) return;
   clipEnded();
 });
 el.player.addEventListener('error', () => {

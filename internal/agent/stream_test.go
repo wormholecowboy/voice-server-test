@@ -370,6 +370,20 @@ func TestStreamSpokenBeforeToolIsSpokenAtOnce(t *testing.T) {
 	}
 }
 
+// A message that never got its message_stop (an API retry starts a new
+// one) still ends its blocks, and its spoken text is still spoken.
+func TestStreamMessageStartClosesOpenBlocks(t *testing.T) {
+	_, c := parse(msgStart, textStart(0), textDelta(0, "<spoken>Cut short here, it seems"), toolStart(1, "t1", "Read"),
+		msgStart, textStart(0), textDelta(0, "Second try."), blockStop(0), msgStop)
+	checkPairs(t, c.evs)
+	if !reflect.DeepEqual(c.said, []string{"Cut short here, it seems"}) {
+		t.Errorf("said %q", c.said)
+	}
+	if got := c.types(); got[0] != agui.TextMessageStart || got[len(got)-1] != agui.TextMessageEnd {
+		t.Errorf("types %v", got)
+	}
+}
+
 func TestStreamLastResultWins(t *testing.T) {
 	p, _ := parse(resultLine("first"), resultLine("<spoken>Second one wins here.</spoken> second"))
 	if res := p.finish(); res.Reply != "second" {

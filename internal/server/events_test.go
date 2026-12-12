@@ -200,8 +200,9 @@ func TestStreamTurnEvents(t *testing.T) {
 			break
 		}
 	}
-	if audioAt := indexOf(frames, agui.Custom, agui.Audio); audioAt < 0 || audioAt > len(frames)-1 {
-		t.Errorf("no voice.audio: %v", ty)
+	// Clips sit inside the tts step, which ends before RUN_FINISHED.
+	if audioAt, ttsEnd := indexOf(frames, agui.Custom, agui.Audio), indexOf(frames, agui.StepFinished, "tts"); audioAt < 0 || ttsEnd < audioAt || ttsEnd != len(frames)-2 {
+		t.Errorf("voice.audio at %d, tts step ends at %d: %v", audioAt, ttsEnd, ty)
 	}
 	var segs []agui.AudioValue
 	for _, f := range frames {
@@ -273,6 +274,10 @@ func TestStreamResumeAnd204(t *testing.T) {
 	if len(both) != n-6 || both[0].id != 6 {
 		t.Errorf("both: %d frames", len(both))
 	}
+	// An id too large to be real is ignored (it once overflowed and panicked).
+	if code, huge, _ := readSSE(t, eventsURL(e, runID), map[string]string{"Last-Event-ID": "9223372036854775807"}); code != 200 || len(huge) != n {
+		t.Errorf("huge Last-Event-ID: %d, %d frames", code, len(huge))
+	}
 	for _, after := range []string{strconv.Itoa(n - 1), strconv.Itoa(n + 5)} {
 		if code, _, _ := readSSE(t, eventsURL(e, runID)+"?after="+after, nil); code != http.StatusNoContent {
 			t.Errorf("after=%s: %d", after, code)
@@ -314,6 +319,13 @@ func TestStreamAnswersAtOnceAndHoldsTheLock(t *testing.T) {
 	if len(frames) == 0 || frames[len(frames)-1].ev.Type != agui.RunFinished {
 		t.Fatalf("types %v", types(frames))
 	}
+	// The lock is free by the time the last event is out, so a client that
+	// sends again at once is not refused.
+	if l := e.s.locks["ernie"]; !l.TryLock() {
+		t.Error("repo still locked after RUN_FINISHED was sent")
+	} else {
+		l.Unlock()
+	}
 	if !strings.HasPrefix(raw, "retry: 2000\n") || !strings.Contains(raw, ": ping\n") {
 		t.Errorf("no retry or ping in %q", raw[:min(len(raw), 200)])
 	}
@@ -338,7 +350,16 @@ func TestStreamAudioTurnKeepsUploadForConvert(t *testing.T) {
 			t.Errorf("no %s step: %v", step, types(frames))
 		}
 	}
-	if left, _ := filepath.Glob(filepath.Join(e.cfg.DataDir, "tmp", "*")); len(left) != 0 {
+	// The converted wav goes when the turn's goroutine returns, which can be
+	// just after the last event is out: wait for it rather than race it.
+	var left []string
+	for i := 0; i < 40; i++ {
+		if left, _ = filepath.Glob(filepath.Join(e.cfg.DataDir, "tmp", "*")); len(left) == 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(left) != 0 {
 		t.Errorf("tmp not cleaned: %v", left)
 	}
 }
@@ -493,7 +514,15 @@ func newTestServer(t *testing.T, s *Server) *httptest.Server {
 // manySentences writes a stream whose one message has four spoken sentences.
 func manySentences(t *testing.T) string {
 	t.Helper()
-	spoken := "<spoken>The first sentence comes alone. The second one waits for Kokoro. So does the third one here. And the fourth one too.</spoken> Body."
+	return manySentencesEnding(t, map[string]any{"type": "result", "subtype": "success", "result": manySpoken, "session_id": "sess-many"})
+}
+
+const manySpoken = "<spoken>The first sentence comes alone. The second one waits for Kokoro. So does the third one here. And the fourth one too.</spoken> Body."
+
+// manySentencesEnding is manySentences with the given result line.
+func manySentencesEnding(t *testing.T, result map[string]any) string {
+	t.Helper()
+	spoken := manySpoken
 	var lines []string
 	add := func(v any) { b, _ := json.Marshal(v); lines = append(lines, string(b)) }
 	se := func(ev map[string]any) {
@@ -506,7 +535,7 @@ func manySentences(t *testing.T) string {
 	}
 	se(map[string]any{"type": "content_block_stop", "index": 0})
 	se(map[string]any{"type": "message_stop"})
-	add(map[string]any{"type": "result", "subtype": "success", "result": spoken, "session_id": "sess-many"})
+	add(result)
 	p := filepath.Join(t.TempDir(), "many.jsonl")
 	os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
 	return p
@@ -526,6 +555,24 @@ func TestStreamBatchesWhileKokoroBusy(t *testing.T) {
 	last := frames[len(frames)-1].ev
 	if last.Result.Segments != 2 || last.Result.Spoken != want[0]+" "+want[1] {
 		t.Errorf("result %+v", last.Result)
+	}
+}
+
+// A turn that fails does not go on making clips that will never play:
+// only the clip Kokoro is already making is waited for.
+func TestStreamFailedTurnDropsQueuedSentences(t *testing.T) {
+	sp := &recSpeaker{delay: 800 * time.Millisecond}
+	e := streamEnv(t, sp, "claude-stream-text.jsonl")
+	t.Setenv("FAKE_CLAUDE_STREAM_FILE", manySentencesEnding(t, map[string]any{
+		"type": "result", "subtype": "error_during_execution", "is_error": true, "result": "boom", "session_id": "sess-many"}))
+	_, m := postStream(t, e, map[string]string{"repo": "ernie", "text": "x"}, nil, nil)
+	_, frames, _ := readSSE(t, eventsURL(e, m["runId"].(string)), nil)
+	last := frames[len(frames)-1].ev
+	if last.Type != agui.RunError || !strings.Contains(last.Message, "boom") {
+		t.Fatalf("last %+v", last)
+	}
+	if calls := sp.calls(); len(calls) != 1 || calls[0] != "The first sentence comes alone." {
+		t.Errorf("Kokoro calls after the failure %q", calls)
 	}
 }
 
@@ -600,6 +647,11 @@ func TestSyncTurnSpeaksOnlyTheSpokenBlock(t *testing.T) {
 		if resp.StatusCode != 200 || m["reply"] != "The long answer, with `code`." || m["audioUrl"] == "" {
 			t.Errorf("%q: %d %v", q, resp.StatusCode, m)
 		}
+	}
+	if l := e.s.locks["ernie"]; !l.TryLock() {
+		t.Error("repo still locked after the answer")
+	} else {
+		l.Unlock()
 	}
 	if calls := sp.calls(); len(calls) != 3 || calls[0] != "Short and sweet." {
 		t.Errorf("spoke %q", calls)

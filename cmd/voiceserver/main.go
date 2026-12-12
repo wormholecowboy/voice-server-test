@@ -154,11 +154,15 @@ func serve(args []string) int {
 		// after their handler has answered; then Shutdown ends the requests.
 		log.Print("shutting down: stopping running turns")
 		srv.Stop()
-		sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := srv.Wait(sctx); err != nil {
+		// 30 s each, as the plist's ExitTimeOut (75 s) allows: with one
+		// shared limit, a slow Wait left Shutdown no time at all.
+		wctx, wcancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer wcancel()
+		if err := srv.Wait(wctx); err != nil {
 			log.Printf("shutdown: turns still running: %v", err)
 		}
+		sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
 		if err := hs.Shutdown(sctx); err != nil {
 			log.Printf("shutdown: %v", err)
 		}

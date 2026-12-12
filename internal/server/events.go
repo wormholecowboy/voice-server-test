@@ -31,6 +31,9 @@ const pingEvery = 15 * time.Second
 // so the server-wide WriteTimeout does not cut a long stream.
 const writeGrace = 30 * time.Second
 
+// maxEventID bounds a resume id from the client; a turn has far fewer events.
+const maxEventID = 1 << 30
+
 var turnIDPattern = regexp.MustCompile(`^t_[0-9A-Za-z_]+$`)
 
 // segmentName matches a segment wav (<runId>_<seq>.wav) and captures its runId.
@@ -161,7 +164,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	after := -1
 	for _, v := range []string{r.Header.Get("Last-Event-ID"), r.URL.Query().Get("after")} {
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > after {
+		// Bounded, so after+1 cannot overflow into a negative slice index.
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > after && n < maxEventID {
 			after = n
 		}
 	}
@@ -262,6 +266,14 @@ func (q *ttsQueue) poke() {
 	case q.wake <- struct{}{}:
 	default:
 	}
+}
+
+// drop forgets the sentences not yet started and takes no more, for a
+// turn that failed: its clips would never play, and Kokoro is shared.
+func (q *ttsQueue) drop() {
+	q.mu.Lock()
+	q.stopped, q.pending = true, nil
+	q.mu.Unlock()
 }
 
 // finish waits until every queued sentence has been spoken.

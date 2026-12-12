@@ -235,6 +235,7 @@ func (p *streamParser) line(b []byte) {
 func (p *streamParser) event(ev apiEvent) {
 	switch ev.Type {
 	case "message_start":
+		p.closeAll() // a message cut without message_stop (an API retry) still ends its blocks
 		p.blocks = map[int]*block{}
 		p.lastText = ""
 		p.inMessage = true
