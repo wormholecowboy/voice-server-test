@@ -11,7 +11,7 @@ Make replies sound natural and start quickly, then make the server run on its ow
 2. **Streaming:** the server reads `claude -p --output-format stream-json`, cuts the spoken block into sentences as they arrive, and makes audio for the first sentence while the rest is still coming. The PWA gets events over Server-Sent Events (SSE) and plays audio segments in order.
 3. **Daily use:** launchd keeps the server running after reboots and crashes; old audio is cleaned up; a README covers setup.
 
-The critical path is: **POST /api/turn returns turn_id at once -> PWA opens GET /api/turns/{id}/events -> transcript event -> Claude text deltas stream -> each finished spoken sentence -> Kokoro segment -> audio event -> PWA queues and plays -> done event with full reply**.
+The critical path is: **POST /api/turn returns runId at once -> PWA opens GET /api/turns/{id}/events -> `RUN_STARTED` -> `CUSTOM voice.transcript` -> `TEXT_MESSAGE_*` deltas (and `TOOL_CALL_*` while Claude uses tools) -> each finished spoken sentence -> Kokoro segment -> `CUSTOM voice.audio` -> PWA queues and plays -> `RUN_FINISHED` with the full reply**.
 
 ## Feature Metadata
 
@@ -75,19 +75,30 @@ After </spoken>, give the full answer as normal. If the full answer is short, it
 the spoken text.
 ```
 
-**Fallback when Claude leaves out the block:** speak the first two sentences of the cleaned reply (the Phase 1 cleanup). Log `"spoken_fallback": true` so it shows in the JSONL.
+**Fallback when Claude leaves out the block:** speak the first two sentences of the cleaned reply (the Phase 1 cleanup). Log `result.spokenFallback: true` so it shows in the JSONL.
 
-**SSE event shapes (one JSON object per `data:` line):**
+**SSE events use AG-UI shapes (decided 2026-12-11), with no AG-UI SDK.** Each SSE frame is `data: <one JSON event>` followed by a blank line, with no `event:` field, so the type is in the JSON as AG-UI clients expect. Field names and types follow the [AG-UI events reference](https://docs.ag-ui.com/sdk/js/core/events); structs come from `internal/agui/events.go` (Phase 1). `threadId` = repo id, `runId` = turn id, `timestamp` = Unix ms on every event.
 ```
-event: transcript   data: {"text":"what changed in the last commit"}
-event: delta        data: {"text":"…"}                # display text only, spoken tags removed
-event: reset        data: {}                          # Claude called a tool; clear the reply text shown so far
-event: audio        data: {"seq":0,"url":"/audio/t_…_0.wav"}
-event: done         data: {"reply":"…","spoken":"…","ms":{…},"session_cost_usd":0.03}
-event: error        data: {"stage":"claude","error":"…"}
+{"type":"RUN_STARTED","threadId":"ernie","runId":"t_…"}
+{"type":"STEP_STARTED","stepName":"stt"}                     # also convert, claude, tts
+{"type":"STEP_FINISHED","stepName":"stt"}
+{"type":"CUSTOM","name":"voice.transcript","value":{"text":"what changed in the last commit"}}
+{"type":"TEXT_MESSAGE_START","messageId":"m_…_0","role":"assistant"}
+{"type":"TEXT_MESSAGE_CONTENT","messageId":"m_…_0","delta":"…"}   # display text only, spoken tags removed; delta never empty
+{"type":"TEXT_MESSAGE_END","messageId":"m_…_0"}
+{"type":"TOOL_CALL_START","toolCallId":"toolu_…","toolCallName":"Read","parentMessageId":"m_…_0"}
+{"type":"TOOL_CALL_ARGS","toolCallId":"toolu_…","delta":"{\"file_path\":…"}
+{"type":"TOOL_CALL_END","toolCallId":"toolu_…"}
+{"type":"TOOL_CALL_RESULT","messageId":"m_…_tr0","toolCallId":"toolu_…","content":"…","role":"tool"}  # content cut to 2 KB
+{"type":"CUSTOM","name":"voice.audio","value":{"seq":0,"url":"/audio/t_…_0.wav","text":"…"}}
+{"type":"RUN_FINISHED","threadId":"ernie","runId":"t_…","result":{"reply":"…","spoken":"…","ms":{…},"sessionCostUsd":0.03},"usage":[…]}
+{"type":"RUN_ERROR","message":"…","code":"claude"}
 ```
+- Each assistant text block Claude writes is its own text message with a new `messageId`. A new message after a tool call replaces the old "reset" event: the PWA shows the newest assistant message as the reply.
+- `voice.transcript` and `voice.audio` are `CUSTOM` because AG-UI has no event for a user's speech transcript or an audio clip.
+- The last `RUN_FINISHED` or `RUN_ERROR` is also the turn's JSONL line (same shape as Phase 1, plus the fields Task 4 adds).
 
-**Audio segments are numbered and played strictly in `seq` order.** A late segment waits for the earlier one.
+**Audio segments (`voice.audio`) are numbered and played strictly in `seq` order.** A late segment waits for the earlier one.
 
 ---
 
@@ -150,14 +161,16 @@ go test ./internal/speech/ -run Sentence -v 2>&1 | tail -3
 **Implementation Details:**
 - IMPLEMENT: `AskStream(ctx, opts, onDelta func(string)) (Result, error)` running `claude -p … --output-format stream-json --verbose --include-partial-messages` with the Phase 1 flags, except that `--append-system-prompt` now carries the spoken-block contract from Patterns (it replaces the Phase 1 prompt for every turn, `?sync=1` included).
 - IMPLEMENT: read stdout line by line (`bufio.Scanner` with a 1 MB buffer); call `onDelta` for `type=="stream_event"` with `event.delta.type=="text_delta"` and `parent_tool_use_id == null`.
+- IMPLEMENT: map Claude's stream to AG-UI events: a text `content_block_start` -> `TEXT_MESSAGE_START` (new `messageId`), each `text_delta` -> `TEXT_MESSAGE_CONTENT` (after spoken tags are removed; skip empty deltas, AG-UI requires non-empty), `content_block_stop` -> `TEXT_MESSAGE_END`; a `tool_use` `content_block_start` -> `TOOL_CALL_START` (`toolCallId` = Claude's `tool_use` id, `toolCallName` = tool name), `input_json_delta` -> `TOOL_CALL_ARGS`, its `content_block_stop` -> `TOOL_CALL_END`; each `tool_result` block in the following `user` message -> `TOOL_CALL_RESULT`.
 - IMPLEMENT: take `session_id`, `result`, `total_cost_usd`, `is_error` from the `type=="result"` line. Use the last `result` line if more than one appears.
-- IMPLEMENT: text from turns before a tool call also streams; only the text after the last tool call is the final answer. Reset the `Spoken` parser when a tool call starts, and send a `reset` event to the PWA. The earliest sign is a `stream_event` whose `event.type` is `content_block_start` with `event.content_block.type == "tool_use"`; the full `assistant` message with the `tool_use` block arrives after it.
+- IMPLEMENT: text from turns before a tool call also streams; only the text after the last tool call is the final answer. Reset the `Spoken` parser when a tool call starts; the PWA sees this as `TOOL_CALL_START` followed later by a new `TEXT_MESSAGE_START`. The earliest sign is a `stream_event` whose `event.type` is `content_block_start` with `event.content_block.type == "tool_use"`; the full `assistant` message with the `tool_use` block arrives after it.
 - GOTCHA: the spoken block can only be trusted once Claude stops using tools. Do not start TTS until the stream shows the reply text has begun after the last tool use. In practice: buffer spoken sentences, and flush them to TTS only when the next event is not a tool call (or at `result`).
 
 **Validation:**
 ```bash
 go test ./internal/agent/ -run Stream -v 2>&1 | tail -3
 # Tests: deltas in order; result fields parsed; subagent text (non-null parent_tool_use_id) ignored;
+# AG-UI mapping: START/CONTENT/END pairs share a messageId, tool events share a toolCallId, no empty deltas;
 # text before a tool call is discarded from the spoken stream.
 ```
 
@@ -174,21 +187,21 @@ go test ./internal/agent/ -run Stream -v 2>&1 | tail -3
 - UPDATE: `internal/server/server.go`, `internal/tts/kokoro.go`
 
 **Implementation Details:**
-- IMPLEMENT: `POST /api/turn` checks what it can before answering (unknown repo 404, busy repo 409, upload too big 413, no `audio` or `text` 400), then starts the turn in a goroutine and returns `{"turn_id"}`. Errors after that arrive as an `error` event. `?sync=1` keeps the Phase 1 behaviour.
-- IMPLEMENT: an in-memory turn registry keeps each turn's events (buffered, so a client that connects late gets all of them) for 10 minutes after `done`.
+- IMPLEMENT: `POST /api/turn` checks what it can before answering (unknown repo 404, busy repo 409, upload too big 413, no `audio` or `text` 400), then starts the turn in a goroutine and returns `{"runId"}`. Errors after that arrive as a `RUN_ERROR` event. `?sync=1` keeps the Phase 1 behaviour.
+- IMPLEMENT: an in-memory turn registry keeps each turn's events (buffered, so a client that connects late gets all of them) for 10 minutes after `RUN_FINISHED` or `RUN_ERROR`.
 - IMPLEMENT: `GET /api/turns/{id}/events` writes `text/event-stream`, flushes after each event, sends a `: ping` comment every 15 s.
-- IMPLEMENT: TTS queue per turn: spoken sentences -> `Speak` -> `audio/<turn>_<seq>.wav` -> `audio` event. The sidecar mutex keeps one synthesis at a time.
+- IMPLEMENT: TTS queue per turn: spoken sentences -> `Speak` -> `audio/<turn>_<seq>.wav` -> `CUSTOM voice.audio` event. The sidecar mutex keeps one synthesis at a time.
 - IMPLEMENT: `?sync=1` also speaks only the spoken block (or the fallback), as one file, so `curl` and the PWA hear the same thing.
-- IMPLEMENT: the JSONL line gains `"spoken"`, `"segments": n`, `"spoken_fallback"`, and `ms.first_audio` (time from upload received to first segment ready).
+- IMPLEMENT: the JSONL line's `result` gains `spoken`, `segments` (count), `spokenFallback`, `toolCalls` (names only, in order), and `ms.firstAudio` (time from upload received to first segment ready). The streamed events are not written to the log; only the final event is.
 - GOTCHA: Tailscale Serve proxies SSE fine, but set `X-Accel-Buffering: no` and `Cache-Control: no-cache` anyway.
 - GOTCHA: the server-wide `WriteTimeout` from Phase 1 also caps an SSE stream. In the events handler, use `http.NewResponseController(w).SetWriteDeadline` to push the deadline forward on each write.
-- GOTCHA: the per-repo lock is held until `done`, not until the POST returns.
+- GOTCHA: the per-repo lock is held until `RUN_FINISHED` or `RUN_ERROR`, not until the POST returns.
 
 **Validation:**
 ```bash
 go test ./internal/server/ -v 2>&1 | tail -5
 # httptest + fake streaming claude: events arrive in order; late subscriber gets all events;
-# sync=1 still works; first_audio recorded.
+# sync=1 still works; firstAudio recorded; every event has type + timestamp and camelCase fields.
 ```
 
 ---
@@ -203,11 +216,11 @@ go test ./internal/server/ -v 2>&1 | tail -5
 - UPDATE: `web/app.js`, `web/api.js`, `web/sw.js` (bump `CACHE_VERSION`)
 
 **Implementation Details:**
-- IMPLEMENT: after upload, open `EventSource('/api/turns/<id>/events')`; show transcript, append deltas to the reply area, queue audio URLs by `seq`, close on `done` or `error`.
-- IMPLEMENT: play the queue on the shared `<audio>` element: on `ended`, play the next segment; state stays `speaking` until the queue is empty and `done` has arrived.
-- IMPLEMENT: on `reset`, clear the reply text shown so far (audio already queued keeps playing).
+- IMPLEMENT: after upload, open `EventSource('/api/turns/<id>/events')` and handle `onmessage` by `JSON.parse(e.data).type`: show `voice.transcript`, append `TEXT_MESSAGE_CONTENT` deltas to the current message, show a short status line for `TOOL_CALL_START` ("Reading main.go…" from `toolCallName` and args), queue `voice.audio` URLs by `seq`, close on `RUN_FINISHED` or `RUN_ERROR`. Ignore event types it doesn't know.
+- IMPLEMENT: play the queue on the shared `<audio>` element: on `ended`, play the next segment; state stays `speaking` until the queue is empty and `RUN_FINISHED` has arrived.
+- IMPLEMENT: on a new `TEXT_MESSAGE_START` after a tool call, replace the reply text shown so far with the new message (audio already queued keeps playing).
 - IMPLEMENT: Stop button clears the queue.
-- IMPLEMENT: if `EventSource` errors before `done`, fall back to fetching the turn from `/api/history` once and show it.
+- IMPLEMENT: if `EventSource` errors before `RUN_FINISHED`, fall back to fetching the turn from `/api/history` once and show it.
 - GOTCHA: iOS may pause between segments for a moment; if gaps are noticeable in Task 8, have the server join the last segments into one file instead.
 
 **Validation:**
@@ -279,7 +292,7 @@ launchctl print gui/$(id -u)/com.wormholecowboy.voiceserver | grep -q 'state = r
 **Needs Mac mini and iPhone:** yes
 
 **Implementation Details:**
-- IMPLEMENT: 10 turns from the phone: 5 quick questions, 5 that make Claude read several files. Record `ms.first_audio`, `ms.total`, whether the spoken block was used, and how the voice sounded.
+- IMPLEMENT: 10 turns from the phone: 5 quick questions, 5 that make Claude read several files. Record `result.ms.firstAudio`, `result.ms.total`, whether the spoken block was used, and how the voice sounded.
 - IMPLEMENT: write results to `docs/plan/benchmarks/phase3.md`, next to the Phase 1 numbers.
 - Target: on quick questions, first audio within about 1.5 s of Claude's first spoken sentence finishing. Long tool-using turns are bound by Claude's own time.
 
@@ -303,7 +316,7 @@ go test ./... 2>&1 | tail -15
 
 ### Level 3: Streaming Smoke Test (Mac mini)
 ```bash
-ID=$(curl -s -F repo=ernie -F text="Say hello in two sentences." localhost:8080/api/turn | jq -r .turn_id)
+ID=$(curl -s -F repo=ernie -F text="Say hello in two sentences." localhost:8080/api/turn | jq -r .runId)
 curl -sN localhost:8080/api/turns/$ID/events | head -20
 ```
 

@@ -17,6 +17,7 @@
 - [tts] Use Kokoro, not Piper, for a more natural voice (decided 2026-12-11). It needs Python or ONNX Runtime alongside the Go binary.
 - [tts] Phase 3 changes step 6: replies stream over SSE as audio segments; `?sync=1` keeps text + audio URL together for curl.
 - [tts] Claude shortens long answers into natural spoken text before TTS. Start TTS on the first sentence while the rest streams.
+- [log] Stream and JSONL log use AG-UI event shapes (RUN_*, TEXT_MESSAGE_*, TOOL_CALL_*, CUSTOM voice.*), camelCase, no AG-UI SDK (decided 2026-12-11). threadId = repo id, runId = turn id.
 - [log] One JSONL line per turn per repo. The log also feeds the history view.
 - [perf] Run STT and TTS natively, not in Docker. This keeps it to about 3 GB on the mini (perf research 2026-12-04).
 
@@ -24,4 +25,5 @@
 - [plan] Voice-to-repos plan → docs/plan/main.md
 - [plan] Implementation plans → docs/plan/impl/phase1-impl.md, phase2-impl.md, phase3-impl.md
 - [plan] Impl plan review (2 rounds, open concerns P1-P9) → docs/plan/reviews/impl-review.md
+- [log] AG-UI spec → https://docs.ag-ui.com/sdk/js/core/events
 - [plan] Source copy: Claude Doc "Voice to repos: plan so far" (2026-12-11).

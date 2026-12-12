@@ -15,6 +15,7 @@ Talk to my repos by voice from my iPhone. The M1 Mac mini (16 GB) does the speec
 - Use a PWA on the iPhone instead of an iOS Shortcut (Dec 8).
 - Keep dependencies minimal: one Go binary plus a few CLI tools, and JSONL instead of a database.
 - Use whisper.cpp small.en for transcription. A misheard file name sends Claude the wrong way, and the mini has the memory for it (Dec 11).
+- Use AG-UI event shapes (names and camelCase fields) for the stream to the PWA and the JSONL log, with no AG-UI SDK or dependency (Dec 11).
 - Allow Claude to edit files in the picked repo (`acceptEdits`), set per repo (Dec 11).
 - Use Kokoro for TTS. It sounds much more natural over many replies. It needs Python or ONNX Runtime alongside the Go binary (Dec 11).
 

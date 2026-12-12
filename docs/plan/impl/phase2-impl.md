@@ -232,8 +232,8 @@ grep -q 'textContent' web/app.js && ! grep -q 'innerHTML *= *reply' web/app.js &
 - UPDATE: `web/app.js`, `web/index.html`, `web/style.css`
 
 **Implementation Details:**
-- IMPLEMENT: list the last 50 turns for the picked repo (newest at the bottom, scrolled to the end), each with time, transcript, first two lines of the reply; tap to expand and replay its audio.
-- IMPLEMENT: failed turns show the stage and error in a muted red line.
+- IMPLEMENT: history lines are AG-UI events (Phase 1 Task 6). For `RUN_FINISHED`, read `timestamp`, `result.transcript`, `result.reply`, `result.audio`; list the last 50 turns for the picked repo (newest at the bottom, scrolled to the end), each with time, transcript, first two lines of the reply; tap to expand and replay its audio.
+- IMPLEMENT: `RUN_ERROR` lines show `code` (the stage) and `message` in a muted red line.
 - IMPLEMENT: after each turn, add it to the list without refetching.
 
 **Validation:**

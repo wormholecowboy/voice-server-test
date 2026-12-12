@@ -7,7 +7,7 @@
 
 Build the Go server that turns one recorded voice memo into one spoken reply from Claude, inside a chosen repo. No phone and no PWA yet. Everything is driven with `curl` on the Mac mini, so each stage can be tested and timed alone before the iPhone is involved.
 
-The critical path is: **POST audio + repo id -> save upload -> ffmpeg to 16 kHz mono wav -> whisper.cpp small.en -> `claude -p` in the repo folder (resume that repo's session) -> Kokoro sidecar makes reply audio -> append one JSONL line -> return `{transcript, reply, audio_url}`**.
+The critical path is: **POST audio + repo id -> save upload -> ffmpeg to 16 kHz mono wav -> whisper.cpp small.en -> `claude -p` in the repo folder (resume that repo's session) -> Kokoro sidecar makes reply audio -> append one JSONL line (an AG-UI-shaped `RUN_FINISHED` event) -> return `{runId, transcript, reply, audioUrl}`**.
 
 Phase 1 returns the whole reply at once. Streaming and first-sentence TTS come in Phase 3. The PWA and Tailscale Serve come in Phase 2.
 
@@ -45,6 +45,7 @@ voice-server-test/
 ├── config.example.json             # documented example config
 ├── cmd/voiceserver/main.go         # flags, "serve" and "doctor" subcommands
 ├── internal/
+│   ├── agui/events.go              # AG-UI event structs (RUN_STARTED, RUN_FINISHED, RUN_ERROR, TEXT_MESSAGE_*, TOOL_CALL_*, CUSTOM)
 │   ├── config/config.go            # load + validate config.json, ~ expansion
 │   ├── config/config_test.go
 │   ├── run/run.go                  # exec helper: timeout, stdout/stderr capture
@@ -124,7 +125,9 @@ type StageError struct {
 
 **Stage timings are always recorded** (milliseconds per stage, in the JSONL line). Phase 3 tuning depends on them.
 
-**Naming:** Go standard (`camelCase`, exported `PascalCase`), package names one lowercase word, files `snake_case.go` only when needed. JSON fields `snake_case`.
+**Naming:** Go standard (`camelCase`, exported `PascalCase`), package names one lowercase word, files `snake_case.go` only when needed. JSON on the wire and in the log uses camelCase field names, to match AG-UI (decided 2026-12-11). `config.json` keeps its snake_case keys.
+
+**AG-UI event shapes, no AG-UI dependency (decided 2026-12-11):** the turn log (this phase) and the Phase 3 stream use event names and fields from the [AG-UI spec](https://docs.ag-ui.com/concepts/events): `type` in SCREAMING_SNAKE_CASE, camelCase fields, `timestamp` in Unix milliseconds. `threadId` is the repo id (one conversation per repo) and `runId` is the turn id. Anything AG-UI has no event for goes in a `CUSTOM` event with `name` prefixed `voice.`. The Go structs live in one file, `internal/agui/events.go`, so Phase 3 reuses them.
 
 **Dependencies:** standard library only in Go. Python only inside `tts/`.
 
@@ -318,24 +321,29 @@ Append one JSON line per turn to `logs/<repo-id>.jsonl`, read the last session i
 - CREATE: `internal/turnlog/turnlog_test.go`
 
 **Implementation Details:**
-- IMPLEMENT: the line format:
+- IMPLEMENT: still one line per turn (as in `../main.md`). Each line is one AG-UI event: `RUN_FINISHED` for a turn that worked, `RUN_ERROR` for one that failed. Turn details go in `result` (or `metadata` for errors, since `RUN_ERROR` has no `threadId`/`runId` fields of its own):
   ```json
-  {"ts":"2026-12-12T09:15:02Z","turn_id":"t_20261212T091502_3fa9","repo":"ernie",
-   "session_id":"…","transcript":"what changed in the last commit","reply":"…",
-   "audio":"t_20261212T091502_3fa9.wav",
-   "ms":{"convert":180,"stt":900,"claude":7400,"tts":1100,"total":9600},
-   "session_cost_usd":0.03,"note":"","error":"","error_stage":""}
+  {"type":"RUN_FINISHED","timestamp":1765530902000,"threadId":"ernie","runId":"t_20261212T091502_3fa9",
+   "result":{"sessionId":"…","transcript":"what changed in the last commit","reply":"…",
+     "audio":"t_20261212T091502_3fa9.wav",
+     "ms":{"convert":180,"stt":900,"claude":7400,"tts":1100,"total":9600},
+     "sessionCostUsd":0.03,"note":""}}
+  {"type":"RUN_ERROR","timestamp":1765531000000,"message":"whisper-cli exited 1: …","code":"stt",
+   "metadata":{"threadId":"ernie","runId":"t_20261212T091650_a01c","transcript":"","ms":{"convert":170}}}
   ```
+- IMPLEMENT: `code` on `RUN_ERROR` is the stage name (`upload`, `convert`, `stt`, `claude`, `tts`, `log`).
+- IMPLEMENT: add `usage` on `RUN_FINISHED` when Claude's JSON result has a `usage` block, mapped to AG-UI `TokenUsage` (`inputTokens`, `outputTokens`, `cachedInputTokens`, `cacheWriteInputTokens`).
 - IMPLEMENT: `Append(dataDir, line)` opens with `O_APPEND|O_CREATE|O_WRONLY`, writes one marshalled line plus `\n`, under a package mutex.
-- IMPLEMENT: `LastSession(dataDir, repo) string` reads lines from the end and returns the newest non-empty `session_id` with empty `error`.
-- IMPLEMENT: `Recent(dataDir, repo, n) []Line`, newest first. Skip lines that fail to parse (log and continue).
+- IMPLEMENT: `LastSession(dataDir, repo) string` reads lines from the end and returns `result.sessionId` from the newest `RUN_FINISHED` line (`RUN_ERROR` lines are skipped).
+- IMPLEMENT: `Recent(dataDir, repo, n) []agui.Event`, newest first. Skip lines that fail to parse or have another `type` (log and continue).
 - IMPLEMENT: `NewTurnID()` = `t_` + UTC timestamp + 4 random hex chars.
 - GOTCHA: reading a whole file is fine for months of turns; add tail reading only if a log passes a few MB.
 
 **Validation:**
 ```bash
 go test ./internal/turnlog/ -v 2>&1 | tail -3
-# Tests: append + recent order; LastSession skips failed turns; corrupt line skipped.
+# Tests: append + recent order; LastSession skips RUN_ERROR lines; corrupt line skipped;
+# each line round-trips through the agui structs with the exact field names above.
 ```
 
 ---
@@ -363,7 +371,7 @@ Run `claude -p` in the repo folder, resuming that repo's session, and parse the 
 - GOTCHA: do not pass `--bare`. Bare mode skips the subscription login and needs an API key. Brian uses his subscription.
 - GOTCHA: without `--bare`, `claude -p` runs the repo's own hooks and `.mcp.json` servers without a trust prompt. Only list repos Brian owns.
 - GOTCHA: `--permission-prompts none` needs Claude Code v2.1.259 or later. `doctor` checks the version.
-- GOTCHA: with `--resume`, `total_cost_usd` is the whole conversation's total so far, not this turn's (headless docs). Log it as `session_cost_usd`; a turn's own cost is the difference from the previous line. On a subscription it is only an estimate.
+- GOTCHA: with `--resume`, `total_cost_usd` is the whole conversation's total so far, not this turn's (headless docs). Log it as `result.sessionCostUsd`; a turn's own cost is the difference from the previous line. On a subscription it is only an estimate.
 - GOTCHA: a failure inside the run (for example a lapsed login) is printed as the `result` on stdout with `is_error` true, not only on stderr. Show that text as the error.
 - GOTCHA: the prompt is user speech. Pass it as one argument (no shell), never interpolated into a command string.
 
@@ -432,11 +440,11 @@ Wire the stages into endpoints. One turn per repo at a time.
 - IMPLEMENT: endpoints:
   - `GET /healthz` -> `{"ok":true}`
   - `GET /api/repos` -> `[{"id":"ernie"}]` (never return local paths)
-  - `POST /api/turn` multipart: `repo` (id), `audio` (file) -> `{"turn_id","transcript","reply","audio_url":"/audio/<turn>.wav","ms":{…}}`
+  - `POST /api/turn` multipart: `repo` (id), `audio` (file) -> `{"runId","transcript","reply","audioUrl":"/audio/<turn>.wav","ms":{…}}`
   - `POST /api/turn` also accepts `text` instead of `audio` (skips convert and STT; handy for tests and typing)
-  - `GET /api/history?repo=<id>&n=50` -> recent lines, newest first
+  - `GET /api/history?repo=<id>&n=50` -> recent log lines (AG-UI `RUN_FINISHED`/`RUN_ERROR` events), newest first
   - `GET /audio/{name}` -> serves `data_dir/audio/<name>`; `name` must match `^t_[0-9A-Za-z_]+\.wav$`
-- IMPLEMENT: per-repo `sync.Mutex` via `TryLock`; busy repo -> `409 {"error":"still working on the last message for this repo"}`.
+- IMPLEMENT: per-repo `sync.Mutex` via `TryLock`; busy repo -> `409 {"error":"still working on the last message for this repo"}`. Plain HTTP errors before a turn starts keep the `{"error","stage"}` shape; only turn results use AG-UI events.
 - IMPLEMENT: `http.MaxBytesReader` with `max_upload_mb`; temp files in `data_dir/tmp`, deleted after the turn.
 - IMPLEMENT: on `ErrNoSpeech`, return `200` with `reply` "I didn't catch that. Try again?" and audio for it, and skip Claude.
 - IMPLEMENT: always append a log line, success or failure.
@@ -544,14 +552,14 @@ Make realistic test audio with macOS `say`, convert it to AAC the way Safari wou
   say -o /tmp/q2.aiff "Which file handles the JSONL event log?"
   ffmpeg -y -i /tmp/q2.aiff -c:a aac /tmp/q2.m4a
   curl -s -F repo=ernie -F audio=@/tmp/q2.m4a localhost:8080/api/turn | jq .ms
-  afplay ~/.voice-server/audio/<turn_id>.wav
+  afplay ~/.voice-server/audio/<runId>.wav
   ```
 - IMPLEMENT: run 5 turns; copy the `ms` blocks into `docs/plan/benchmarks/phase1.md` with the mean per stage and peak memory from Activity Monitor (whisper + Kokoro + server).
 - GOTCHA: the second question should only make sense with the first answer in context; that proves `--resume` works.
 
 **Validation:**
 ```bash
-tail -n 5 ~/.voice-server/logs/ernie.jsonl | jq -c '{stt:.ms.stt,claude:.ms.claude,tts:.ms.tts,err:.error}'
+tail -n 5 ~/.voice-server/logs/ernie.jsonl | jq -c '{type, stt:(.result.ms.stt // .metadata.ms.stt), claude:.result.ms.claude, tts:.result.ms.tts, err:.message}'
 ```
 
 ---
