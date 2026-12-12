@@ -26,7 +26,7 @@ The critical path is: **POST /api/turn returns runId at once -> PWA opens GET /a
 
 **Needs Mac mini:** Tasks 7 and 8. **Needs iPhone:** Task 8.
 
-**Change from the plan in `../main.md`:** step 6 said the server returns text and an audio URL together. Starting TTS on the first sentence (also in `../main.md`) needs a stream instead, so Phase 3 adds SSE. The Phase 1 synchronous response stays available with `?sync=1` for `curl`.
+**Change from the plan in `../main.md`:** step 6 said the server returns text and an audio URL together. Starting TTS on the first sentence (also in `../main.md`) needs a stream instead, so Phase 3 adds SSE. The Phase 1 synchronous response stays the default for `POST /api/turn`; streaming is turned on with `?stream=1` (decided 2026-12-11, review P9), so `curl` scripts and the Phase 2 PWA keep working until Task 5 switches the PWA over.
 
 ---
 
@@ -164,7 +164,7 @@ go test ./internal/speech/ -run Sentence -v 2>&1 | tail -3
 - CREATE: `testdata/claude-stream.jsonl` (recorded or hand-made sample), `testdata/bin/claude-stream` (fake that prints it slowly)
 
 **Implementation Details:**
-- IMPLEMENT: `AskStream(ctx, opts, onDelta func(string)) (Result, error)` running `claude -p … --output-format stream-json --verbose --include-partial-messages` with the Phase 1 flags, except that `--append-system-prompt` now carries the spoken-block contract from Patterns (it replaces the Phase 1 prompt for every turn, `?sync=1` included).
+- IMPLEMENT: `AskStream(ctx, opts, onDelta func(string)) (Result, error)` running `claude -p … --output-format stream-json --verbose --include-partial-messages` with the Phase 1 flags, except that `--append-system-prompt` now carries the spoken-block contract from Patterns (it replaces the Phase 1 prompt for every turn, streaming or not).
 - IMPLEMENT: read stdout line by line (`bufio.Scanner` with a 1 MB buffer); call `onDelta` for `type=="stream_event"` with `event.delta.type=="text_delta"` and `parent_tool_use_id == null`.
 - IMPLEMENT: map Claude's stream to AG-UI events: a text `content_block_start` -> `TEXT_MESSAGE_START` (new `messageId`), each `text_delta` -> `TEXT_MESSAGE_CONTENT` (after spoken tags are removed; skip empty deltas, AG-UI requires non-empty), `content_block_stop` -> `TEXT_MESSAGE_END`; a `tool_use` `content_block_start` -> `TOOL_CALL_START` (`toolCallId` = Claude's `tool_use` id, `toolCallName` = tool name), `input_json_delta` -> `TOOL_CALL_ARGS`, its `content_block_stop` -> `TOOL_CALL_END`; each `tool_result` block in the following `user` message -> `TOOL_CALL_RESULT`.
 - IMPLEMENT: take `session_id`, `result`, `total_cost_usd`, `is_error` from the `type=="result"` line. Use the last `result` line if more than one appears.
@@ -193,11 +193,11 @@ go test ./internal/agent/ -run Stream -v 2>&1 | tail -3
 - UPDATE: `internal/server/server.go`, `internal/tts/kokoro.go`
 
 **Implementation Details:**
-- IMPLEMENT: `POST /api/turn` checks what it can before answering (unknown repo 404, busy repo 409, upload too big 413, no `audio` or `text` 400), then starts the turn in a goroutine and returns `{"runId"}`. Errors after that arrive as a `RUN_ERROR` event. `?sync=1` keeps the Phase 1 behaviour.
+- IMPLEMENT: `POST /api/turn` without a query string keeps the Phase 1 behaviour (waits, returns the whole reply). `POST /api/turn?stream=1` checks what it can before answering (unknown repo 404, busy repo 409, upload too big 413, no `audio` or `text` 400), then starts the turn in a goroutine and returns `{"runId"}`. Errors after that arrive as a `RUN_ERROR` event.
 - IMPLEMENT: an in-memory turn registry keeps each turn's events (buffered, so a client that connects late gets all of them) for 10 minutes after `RUN_FINISHED` or `RUN_ERROR`.
 - IMPLEMENT: `GET /api/turns/{id}/events` writes `text/event-stream`, flushes after each event, sends a `: ping` comment every 15 s.
 - IMPLEMENT: TTS queue per turn: spoken sentences -> `Speak` -> `audio/<turn>_<seq>.wav` -> `CUSTOM voice.audio` event. The sidecar mutex keeps one synthesis at a time.
-- IMPLEMENT: `?sync=1` also speaks only the spoken block (or the fallback), as one file, so `curl` and the PWA hear the same thing.
+- IMPLEMENT: the default (non-stream) request also speaks only the spoken block (or the fallback), as one file, so `curl` and the PWA hear the same thing.
 - IMPLEMENT: the JSONL line's `result` gains `spoken`, `segments` (count), `spokenFallback`, `toolCalls` (names only, in order), and `ms.firstAudio` (time from upload received to first segment ready). The streamed events are not written to the log; only the final event is.
 - GOTCHA: Tailscale Serve proxies SSE fine, but set `X-Accel-Buffering: no` and `Cache-Control: no-cache` anyway.
 - GOTCHA: the server-wide `WriteTimeout` from Phase 1 also caps an SSE stream. In the events handler, use `http.NewResponseController(w).SetWriteDeadline` to push the deadline forward on each write.
@@ -207,7 +207,7 @@ go test ./internal/agent/ -run Stream -v 2>&1 | tail -3
 ```bash
 go test ./internal/server/ -v 2>&1 | tail -5
 # httptest + fake streaming claude: events arrive in order; late subscriber gets all events;
-# sync=1 still works; firstAudio recorded; every event has type + timestamp and camelCase fields.
+# the default request still works unchanged; ?stream=1 returns runId at once; firstAudio recorded; every event has type + timestamp and camelCase fields.
 ```
 
 ---
@@ -222,7 +222,7 @@ go test ./internal/server/ -v 2>&1 | tail -5
 - UPDATE: `web/app.js`, `web/api.js`, `web/sw.js` (bump `CACHE_VERSION`)
 
 **Implementation Details:**
-- IMPLEMENT: after upload, open `EventSource('/api/turns/<id>/events')` and handle `onmessage` by `JSON.parse(e.data).type`: show `voice.transcript`, append `TEXT_MESSAGE_CONTENT` deltas to the current message, show a short status line for `TOOL_CALL_START` ("Reading main.go…" from `toolCallName` and args), queue `voice.audio` URLs by `seq`, close on `RUN_FINISHED` or `RUN_ERROR`. Ignore event types it doesn't know.
+- IMPLEMENT: post with `?stream=1`; after upload, open `EventSource('/api/turns/<id>/events')` and handle `onmessage` by `JSON.parse(e.data).type`: show `voice.transcript`, append `TEXT_MESSAGE_CONTENT` deltas to the current message, show a short status line for `TOOL_CALL_START` ("Reading main.go…" from `toolCallName` and args), queue `voice.audio` URLs by `seq`, close on `RUN_FINISHED` or `RUN_ERROR`. Ignore event types it doesn't know.
 - IMPLEMENT: play the queue on the shared `<audio>` element: on `ended`, play the next segment; state stays `speaking` until the queue is empty and `RUN_FINISHED` has arrived.
 - IMPLEMENT: on a new `TEXT_MESSAGE_START` after a tool call, replace the reply text shown so far with the new message (audio already queued keeps playing).
 - IMPLEMENT: Stop button clears the queue.
@@ -276,16 +276,16 @@ go test ./internal/stt/ -v 2>&1 | tail -3
   launchctl kickstart -k gui/$(id -u)/com.wormholecowboy.voiceserver
   ```
 - IMPLEMENT: cleanup: Phase 1 already deletes audio older than 14 days at startup; add the same every 24 h, and clear leftover files in `tmp/` at startup.
-- IMPLEMENT: README sections: what it is, mini setup (Phase 1 Task 11), Tailscale Serve, add to home screen, config fields, `doctor`, logs, permission modes per repo.
+- IMPLEMENT: README sections: what it is, mini setup (Phase 1 Task 11), Tailscale Serve, add to home screen, config fields (including `allowed_logins`), `doctor`, logs, permission modes per repo, "New conversation", and "after a reboot, log in once at the mini".
 - GOTCHA: launchd does not read shell profiles; every tool path in config should be absolute.
 - GOTCHA: the mini must not sleep. System Settings -> Energy -> prevent automatic sleeping when the display is off.
-- GOTCHA: a LaunchAgent in `gui/<uid>` starts only once Brian is logged in to the Mac, and the Claude login lives in his login keychain. For the server to come back after a reboot with nobody at the mini, turn on automatic login (System Settings -> Users & Groups), which macOS does not allow while FileVault is on, and set the Tailscale app to open at login.
+- GOTCHA: a LaunchAgent in `gui/<uid>` starts only once Brian is logged in to the Mac, and the Claude login lives in his login keychain. Decided 2026-12-11 (review P3): keep FileVault on and no automatic login. After a reboot, Brian logs in once at the mini (or over Screen Sharing), and the server starts then. Set the Tailscale app to open at login. The README says this in its daily-use section.
 
 **Validation:**
 ```bash
 plutil -lint deploy/com.wormholecowboy.voiceserver.plist
 launchctl print gui/$(id -u)/com.wormholecowboy.voiceserver | grep -q 'state = running' && echo "PASS: running"
-# Reboot the mini; healthz answers over the ts.net address without logging in to a terminal.
+# Reboot the mini and log in once; healthz then answers over the ts.net address without starting anything by hand.
 ```
 
 ---
@@ -322,7 +322,7 @@ go test ./... 2>&1 | tail -15
 
 ### Level 3: Streaming Smoke Test (Mac mini)
 ```bash
-ID=$(curl -s -F repo=ernie -F text="Say hello in two sentences." localhost:8080/api/turn | jq -r .runId)
+ID=$(curl -s -F repo=ernie -F text="Say hello in two sentences." "localhost:8080/api/turn?stream=1" | jq -r .runId)
 curl -sN localhost:8080/api/turns/$ID/events | head -20
 ```
 

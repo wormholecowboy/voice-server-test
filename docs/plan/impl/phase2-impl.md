@@ -236,10 +236,16 @@ grep -q 'textContent' web/app.js && ! grep -q 'innerHTML *= *reply' web/app.js &
 - IMPLEMENT: history lines are AG-UI events (Phase 1 Task 6). For `RUN_FINISHED`, read `timestamp`, `result.transcript`, `result.reply`, `result.audio`; list the last 50 turns for the picked repo (newest at the bottom, scrolled to the end), each with time, transcript, first two lines of the reply; tap to expand and replay its audio.
 - IMPLEMENT: `RUN_ERROR` lines show `code` (the stage) and `message` in a muted red line.
 - IMPLEMENT: after each turn, add it to the list without refetching.
+- IMPLEMENT: a "New conversation" button for the picked repo (review P5). It calls `POST /api/repos/{id}/new-session`, which appends the `voice.sessionReset` line (Phase 1 Task 6) and returns `204`; busy repo -> `409`. The history list shows a divider at that point, and the next turn starts a fresh Claude session.
+- IMPLEMENT: ask "Start a new conversation for <repo>?" with `confirm()` first, since it can't be undone from the app.
+
+**Files (added for the button):**
+- UPDATE: `internal/server/server.go` -- `POST /api/repos/{id}/new-session`
 
 **Validation:**
 ```bash
 node --check web/app.js && echo "PASS: syntax"
+go test ./internal/server/ -run NewSession -v 2>&1 | tail -3   # reset line written; next turn has no --resume
 ```
 
 ---
@@ -252,9 +258,17 @@ node --check web/app.js && echo "PASS: syntax"
 **Needs Mac mini:** yes (and the Tailscale admin console)
 
 **Description:**
-Give the mini an HTTPS address inside the tailnet that proxies to `127.0.0.1:8080`.
+Give the mini an HTTPS address inside the tailnet that proxies to `127.0.0.1:8080`, and let only Brian's Tailscale login in (review P4), because Claude can edit files.
+
+**Files:**
+- UPDATE: `internal/server/server.go` -- login check middleware
+- UPDATE: `internal/config/config.go` -- `allowed_logins` (list of Tailscale login names, for example `brian@example.com`)
 
 **Implementation Details:**
+- IMPLEMENT: when `allowed_logins` is not empty, every request except `GET /healthz` must carry a `Tailscale-User-Login` header that is in the list; otherwise `403 {"error":"not allowed"}`. Tailscale Serve adds this header for requests from tailnet users. Set `allowed_logins` before running `tailscale serve`.
+- IMPLEMENT: local `curl` on the mini sends the header by hand (`-H "Tailscale-User-Login: <login>"`); local access is trusted anyway.
+- GOTCHA: Serve adds no identity headers for requests from tagged devices, so those get `403`. That is intended.
+- GOTCHA: check that Serve replaces a client-sent `Tailscale-User-Login` header instead of passing it through (Tailscale's docs say it removes such headers). Test it from another tailnet device with a fake header, in the validation below.
 - IMPLEMENT:
   ```bash
   # Admin console: turn on MagicDNS and HTTPS Certificates for the tailnet (one time)
@@ -271,6 +285,10 @@ Give the mini an HTTPS address inside the tailnet that proxies to `127.0.0.1:808
 ```bash
 tailscale serve status | grep -q '127.0.0.1:8080' && echo "PASS: serve configured"
 tailscale serve status | grep -qi 'funnel on' && echo "FAIL: funnel is on" || echo "PASS: funnel off"
+go test ./internal/server/ -run Login -v 2>&1 | tail -3   # missing header 403; wrong login 403; allowed login 200; healthz open
+# From another tailnet device (not the mini), with a made-up header:
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Tailscale-User-Login: someone@else' https://<mini-name>.<tailnet>.ts.net/api/repos
+# expect 200 only if that device is logged in as Brian (Serve replaced the header); otherwise 403
 ```
 
 ---
@@ -345,4 +363,4 @@ echo "3. Hold the button, speak, release; reply shows and plays"
 
 - **If Safari asks for the mic on every recording** now that the mic closes each time (review P2), the next option is to keep it open and switch `navigator.audioSession.type` to `play-and-record` while recording and `playback` after. Decide from the Task 8 results.
 - **If mic permission re-asks on every launch is annoying,** Brian can choose to use the page in a Safari tab instead of from the home screen; both work with the same server.
-- **No login on the app.** Access control is the tailnet itself. If anyone else ever joins the tailnet, add a shared token before then.
+- **Access control:** the tailnet plus the `allowed_logins` check (Task 7, review P4). No separate password or token in the app.

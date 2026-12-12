@@ -177,7 +177,9 @@ Create the Go module, the command entry point with `serve` and `doctor` subcomma
       "permission_mode": "acceptEdits",
       "allowed_tools": ""
     },
-    "max_upload_mb": 25
+    "max_upload_mb": 25,
+    "min_max_volume_db": -40,
+    "allowed_logins": []
   }
   ```
 - GOTCHA: `listen` stays on `127.0.0.1`. Tailscale Serve (Phase 2) is the only way in from the phone. Never bind `0.0.0.0`.
@@ -209,7 +211,7 @@ Load `config.json`, expand `~`, apply defaults, and validate. Fail fast with a m
 
 **Implementation Details:**
 - IMPLEMENT: `type Config struct` mirroring the example; `type Repo struct { ID, Path, PermissionMode, AllowedTools string }`.
-- IMPLEMENT: `Load(path string) (*Config, error)`; defaults: `listen` `127.0.0.1:8080`, `data_dir` `~/.voice-server`, `claude.timeout_seconds` 300, `max_upload_mb` 25, `kokoro.voice` `af_heart`, `kokoro.speed` 1.0, `claude.permission_mode` `acceptEdits` (only when the field is absent; an empty string means read-only).
+- IMPLEMENT: `Load(path string) (*Config, error)`; defaults: `listen` `127.0.0.1:8080`, `data_dir` `~/.voice-server`, `claude.timeout_seconds` 300, `max_upload_mb` 25, `kokoro.voice` `af_heart`, `kokoro.speed` 1.0, `claude.permission_mode` `acceptEdits` (only when the field is absent; an empty string means read-only), `min_max_volume_db` -40, `allowed_logins` empty (no login check; Phase 2 Task 7 fills it).
 - IMPLEMENT: `Repo(id string) (Repo, bool)`; `EffectiveClaude(repo) (permissionMode, allowedTools string)` (repo value wins, else global).
 - IMPLEMENT: a path value that starts with `./` or `../` (or is `.` or `..`) resolves against the config file's folder, so `testdata/config.fake.json` can point at `./bin/ffmpeg` and the checkout. A bare name such as `claude` is looked up on `PATH`.
 - IMPLEMENT: validation: repo ids match `^[a-z0-9][a-z0-9-]*$` and are unique; repo paths are absolute after expansion and resolution. Do not check that files exist here; `doctor` does that.
@@ -238,14 +240,15 @@ One function that runs every external tool: context timeout, captured stdout, la
 - CREATE: `internal/run/run_test.go`
 
 **Implementation Details:**
-- IMPLEMENT: `Cmd(ctx, Opts) ([]byte, error)` with `exec.CommandContext`, `cmd.WaitDelay = 2*time.Second`, separate stdout/stderr buffers.
+- IMPLEMENT: `Cmd(ctx, Opts) ([]byte, error)` with `exec.CommandContext`, separate stdout/stderr buffers. `Opts.WaitDelay` sets `cmd.WaitDelay`: 2 s by default, 10 s for `claude` (review P7), so Claude has time to end its turn after SIGINT before Go force-kills it.
 - IMPLEMENT: on timeout return an error that says `timed out after Ns`.
 - GOTCHA: when Go kills `claude` on timeout it sends SIGKILL by default. Set `cmd.Cancel` to send SIGINT first so Claude Code ends the turn cleanly (the headless docs say SIGTERM leaves the turn unfinished; SIGINT ends it).
 
 **Validation:**
 ```bash
 go test ./internal/run/ -v 2>&1 | tail -5
-# Tests: success returns stdout; non-zero exit error contains stderr text; timeout error says "timed out".
+# Tests: success returns stdout; non-zero exit error contains stderr text; timeout error says "timed out";
+# a fake that traps SIGINT and exits after 3 s is not killed early when WaitDelay is 10 s.
 ```
 
 ---
@@ -268,11 +271,14 @@ Turn any upload (Safari gives MP4/AAC, other browsers WebM/Opus) into 16 kHz mon
 - IMPLEMENT: `ToWav16k(ctx, ffmpegPath, in, out string) error` running
   `ffmpeg -nostdin -hide_banner -loglevel error -y -i <in> -ar 16000 -ac 1 -c:a pcm_s16le <out>`
 - IMPLEMENT: timeout 30 s.
+- IMPLEMENT: `MaxVolumeDB(ctx, ffmpegPath, wav string) (float64, error)` running `ffmpeg -nostdin -hide_banner -i <wav> -af volumedetect -f null -` and reading `max_volume: -NN.N dB` from stderr (review P6). The server calls it after conversion; if the loudest point is below `min_max_volume_db` (config, default `-40`), it treats the memo as no speech (`ErrNoSpeech`) and skips whisper and Claude. whisper can invent words like "Thank you." on near-silence, so this check comes first.
 - GOTCHA: do not trust the upload's file extension. ffmpeg probes the content.
+- GOTCHA: tune `min_max_volume_db` on the mini in Task 12 with a quiet room, a whisper and normal speech; log `maxVolumeDb` in the turn's `result` so tuning has data.
 
 **Validation:**
 ```bash
 go test ./internal/audio/ -v 2>&1 | tail -3
+# Tests: volumedetect stderr parsed (fake ffmpeg prints a sample); below threshold -> ErrNoSpeech.
 ```
 
 ---
@@ -334,7 +340,8 @@ Append one JSON line per turn to `logs/<repo-id>.jsonl`, read the last session i
 - IMPLEMENT: `code` on `RUN_ERROR` is the stage name (`upload`, `convert`, `stt`, `claude`, `tts`, `log`).
 - IMPLEMENT: add `usage` on `RUN_FINISHED` when Claude's JSON result has a `usage` block, mapped to AG-UI `TokenUsage` (`inputTokens`, `outputTokens`, `cachedInputTokens`, `cacheWriteInputTokens`).
 - IMPLEMENT: `Append(dataDir, line)` opens with `O_APPEND|O_CREATE|O_WRONLY`, writes one marshalled line plus `\n`, under a package mutex.
-- IMPLEMENT: `LastSession(dataDir, repo) string` reads lines from the end and returns `result.sessionId` from the newest `RUN_FINISHED` line (`RUN_ERROR` lines are skipped).
+- IMPLEMENT: `LastSession(dataDir, repo) string` reads lines from the end and returns `result.sessionId` from the newest `RUN_FINISHED` line (`RUN_ERROR` lines are skipped). It stops and returns "" if it meets a `{"type":"CUSTOM","name":"voice.sessionReset","value":{"threadId":"<repo>"}}` line first, so the next turn starts a new Claude conversation (review P5; the button is Phase 2 Task 6).
+- IMPLEMENT: `ResetSession(dataDir, repo)` appends that `voice.sessionReset` line.
 - IMPLEMENT: `Recent(dataDir, repo, n) []agui.Event`, newest first. Skip lines that fail to parse or have another `type` (log and continue).
 - IMPLEMENT: `NewTurnID()` = `t_` + UTC timestamp + 4 random hex chars.
 - GOTCHA: reading a whole file is fine for months of turns; add tail reading only if a log passes a few MB.
@@ -343,6 +350,7 @@ Append one JSON line per turn to `logs/<repo-id>.jsonl`, read the last session i
 ```bash
 go test ./internal/turnlog/ -v 2>&1 | tail -3
 # Tests: append + recent order; LastSession skips RUN_ERROR lines; corrupt line skipped;
+# LastSession returns "" after a voice.sessionReset line, and the next RUN_FINISHED's session after that;
 # each line round-trips through the agui structs with the exact field names above.
 ```
 
@@ -406,7 +414,7 @@ A small Python process that loads Kokoro once and makes wav files on request. Go
   - loads `Kokoro(model, voices)` once, prints `{"ready": true}` on stdout
   - loop: read one JSON line `{"id","text","voice","speed","out"}`; `samples, sr = kokoro.create(text, voice=voice, speed=speed, lang="en-us")`; `soundfile.write(out, samples, sr)`; print `{"id", "ok": true, "seconds": len(samples)/sr}`; on exception print `{"id","ok":false,"error":str(e)}`
   - flush stdout after every line; all logging to stderr
-- IMPLEMENT: Go `Sidecar` started with `uv run --project tts python tts/kokoro_server.py --model … --voices …` from the server's working directory, which must be this repo's checkout (Phase 3 sets `WorkingDirectory` in launchd); waits up to 60 s for `ready`; `Speak(ctx, text, outPath) (seconds float64, err error)`; one request at a time (mutex); on broken pipe or exit, restart once and retry.
+- IMPLEMENT: Go `Sidecar` started with `uv run --project tts python tts/kokoro_server.py --model … --voices …` from the server's working directory, which must be this repo's checkout (decided 2026-12-11, review P8: kept as is, because Phase 3 sets `WorkingDirectory` in launchd; no `tts_dir` field); waits up to 60 s for `ready`; `Speak(ctx, text, outPath) (seconds float64, err error)`; one request at a time (mutex); on broken pipe or exit, restart once and retry.
 - IMPLEMENT: text cleanup before TTS: strip Markdown (code fences become "code block omitted", backticks, `#`, `*`, links to their text), collapse whitespace, cap at about 1,200 characters (Phase 3 replaces this with the spoken block).
 - GOTCHA: the calls above match kokoro-onnx 0.6.1 `examples/save.py` (checked 2026-12-12): `Kokoro(model_path, voices_path)` and `samples, sample_rate = kokoro.create(text, voice=..., speed=..., lang="en-us")`. Recheck if a newer release changes them.
 - GOTCHA: output is 24 kHz wav. Safari plays wav. If file size matters over the tailnet, Phase 3 can convert to AAC with ffmpeg.
@@ -446,7 +454,8 @@ Wire the stages into endpoints. One turn per repo at a time.
   - `GET /audio/{name}` -> serves `data_dir/audio/<name>`; `name` must match `^t_[0-9A-Za-z_]+\.wav$`
 - IMPLEMENT: per-repo `sync.Mutex` via `TryLock`; busy repo -> `409 {"error":"still working on the last message for this repo"}`. Plain HTTP errors before a turn starts keep the `{"error","stage"}` shape; only turn results use AG-UI events.
 - IMPLEMENT: `http.MaxBytesReader` with `max_upload_mb`; temp files in `data_dir/tmp`, deleted after the turn.
-- IMPLEMENT: on `ErrNoSpeech`, return `200` with `reply` "I didn't catch that. Try again?" and audio for it, and skip Claude.
+- IMPLEMENT: run the loudness check (Task 4) between convert and STT.
+- IMPLEMENT: on `ErrNoSpeech` (from the loudness check or from whisper), return `200` with `reply` "I didn't catch that. Try again?" and audio for it, and skip Claude.
 - IMPLEMENT: always append a log line, success or failure.
 - IMPLEMENT: on startup, delete `audio/*.wav` older than 14 days.
 - GOTCHA: `claude` can take minutes. Set the server `WriteTimeout` to `claude.timeout_seconds + 60`.

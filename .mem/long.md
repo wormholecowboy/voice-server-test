@@ -8,6 +8,7 @@
 - [arch] No LiveKit or WebRTC. Turn-based: record, transcribe, send to Claude, speak the reply. No talking over it mid-answer (decided 2026-12-05).
 - [pwa] Client is a PWA, not an iOS Shortcut (decided 2026-12-08). Push-to-talk, repo picker, scrolling history. The Go server serves it.
 - [pwa] MediaRecorder on Safari gives MP4/AAC. The app must stay open while recording; iOS does not let a PWA record in the background.
+- [net] Only logins in `allowed_logins` get in, checked on the `Tailscale-User-Login` header (decided 2026-12-11, review P4).
 - [net] Tailscale Serve gives the mini HTTPS with a real certificate. The mic needs HTTPS. The mini stays off the public internet.
 - [stt] Server runs ffmpeg to make 16 kHz mono wav, then whisper.cpp transcribes it.
 - [stt] Use whisper.cpp small.en, not base.en. It gets code terms and file names right more often (decided 2026-12-11).
@@ -20,12 +21,17 @@
 - [pwa] Close the mic after each recording, so iOS plays replies on the loudspeaker, not quietly on the earpiece (decided 2026-12-11, review P2).
 - [tts] Claude shortens long answers into natural spoken text before TTS. Start TTS on the first sentence while the rest streams.
 - [log] Stream and JSONL log use AG-UI event shapes (RUN_*, TEXT_MESSAGE_*, TOOL_CALL_*, CUSTOM voice.*), camelCase, no AG-UI SDK (decided 2026-12-11). threadId = repo id, runId = turn id.
+- [claude] "New conversation" button per repo writes a `voice.sessionReset` log line; the next turn starts a fresh session (decided 2026-12-11, review P5).
+- [stt] ffmpeg loudness check before whisper skips near-silent memos (decided 2026-12-11, review P6).
+- [claude] On timeout, claude gets SIGINT and 10 s to stop cleanly (review P7).
+- [arch] POST /api/turn stays synchronous by default; streaming is `?stream=1` (decided 2026-12-11, review P9).
+- [perf] Keep FileVault, no auto-login: after a reboot Brian logs in once and launchd starts the server (decided 2026-12-11, review P3).
 - [log] One JSONL line per turn per repo. The log also feeds the history view.
 - [perf] Run STT and TTS natively, not in Docker. This keeps it to about 3 GB on the mini (perf research 2026-12-04).
 
 ## reference
 - [plan] Voice-to-repos plan → docs/plan/main.md
 - [plan] Implementation plans → docs/plan/impl/phase1-impl.md, phase2-impl.md, phase3-impl.md
-- [plan] Impl plan review (2 rounds, open concerns P1-P9) → docs/plan/reviews/impl-review.md
+- [plan] Impl plan review (2 rounds, P1-P9 all resolved 2026-12-11) → docs/plan/reviews/impl-review.md
 - [log] AG-UI spec → https://docs.ag-ui.com/sdk/js/core/events
 - [plan] Source copy: Claude Doc "Voice to repos: plan so far" (2026-12-11).
