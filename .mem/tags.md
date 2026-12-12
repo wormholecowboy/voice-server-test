@@ -1,0 +1,12 @@
+# tags
+- [vision] product purpose and the core idea
+- [mvp] scope and order of the build
+- [arch] overall architecture and dependency choices
+- [pwa] iPhone PWA client, recording, UI
+- [net] transport, Tailscale, HTTPS
+- [stt] audio conversion and speech-to-text (ffmpeg, whisper.cpp)
+- [claude] Claude CLI calls, sessions per repo
+- [tts] text-to-speech and spoken replies (Piper, Kokoro)
+- [log] JSONL turn log and history
+- [perf] memory and speed on the M1 Mac mini
+- [plan] planning documents and their locations

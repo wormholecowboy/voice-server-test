@@ -1,0 +1,21 @@
+## goals
+- [vision] Talk to my repos by voice from the iPhone. The M1 Mac mini (16 GB) does the speech work. Claude does the thinking inside the chosen repo.
+- [mvp] Next step is an implementation plan from docs/plan/main.md. Nothing is built yet.
+
+## arch
+- [arch] One Go binary plus a few CLI tools. JSONL instead of a database. Keep dependencies minimal.
+- [arch] No local LLM. Claude does all the thinking (decided 2026-12-05).
+- [arch] No LiveKit or WebRTC. Turn-based: record, transcribe, send to Claude, speak the reply. No talking over it mid-answer (decided 2026-12-05).
+- [pwa] Client is a PWA, not an iOS Shortcut (decided 2026-12-08). Push-to-talk, repo picker, scrolling history. The Go server serves it.
+- [pwa] MediaRecorder on Safari gives MP4/AAC. The app must stay open while recording; iOS does not let a PWA record in the background.
+- [net] Tailscale Serve gives the mini HTTPS with a real certificate. The mic needs HTTPS. The mini stays off the public internet.
+- [stt] Server runs ffmpeg to make 16 kHz mono wav, then whisper.cpp transcribes it.
+- [claude] `claude -p "<text>" --resume <session>` runs in the picked repo's folder. One session per repo, so the conversation carries over.
+- [tts] Piper or Kokoro makes reply audio. Server returns text and an audio URL together; the PWA shows and plays both.
+- [tts] Claude shortens long answers into natural spoken text before TTS. Start TTS on the first sentence while the rest streams.
+- [log] One JSONL line per turn per repo. The log also feeds the history view.
+- [perf] Run STT and TTS natively, not in Docker. This keeps it to about 3 GB on the mini (perf research 2026-12-04).
+
+## reference
+- [plan] Voice-to-repos plan → docs/plan/main.md
+- [plan] Source copy: Claude Doc "Voice to repos: plan so far" (2026-12-11).
