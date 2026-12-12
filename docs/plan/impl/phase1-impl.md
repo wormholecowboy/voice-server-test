@@ -203,7 +203,7 @@ Load `config.json`, expand `~`, apply defaults, and validate. Fail fast with a m
 
 **Implementation Details:**
 - IMPLEMENT: `type Config struct` mirroring the example; `type Repo struct { ID, Path, PermissionMode, AllowedTools string }`.
-- IMPLEMENT: `Load(path string) (*Config, error)`; defaults: `listen` `127.0.0.1:8080`, `data_dir` `~/.voice-server`, `claude.timeout_seconds` 300, `max_upload_mb` 25, `kokoro.voice` `af_heart`, `kokoro.speed` 1.0.
+- IMPLEMENT: `Load(path string) (*Config, error)`; defaults: `listen` `127.0.0.1:8080`, `data_dir` `~/.voice-server`, `claude.timeout_seconds` 300, `max_upload_mb` 25, `kokoro.voice` `af_heart`, `kokoro.speed` 1.0, `claude.permission_mode` `acceptEdits` (only when the field is absent; an empty string means read-only).
 - IMPLEMENT: `Repo(id string) (Repo, bool)`; `EffectiveClaude(repo) (permissionMode, allowedTools string)` (repo value wins, else global).
 - IMPLEMENT: validation: repo ids match `^[a-z0-9][a-z0-9-]*$` and are unique; repo paths are absolute after expansion. Do not check that files exist here; `doctor` does that.
 - GOTCHA: the repo id is used in file names (`logs/<id>.jsonl`). The regex keeps path traversal out.
