@@ -21,6 +21,10 @@ const ConvertTimeout = 30 * time.Second
 
 var maxVolumePattern = regexp.MustCompile(`max_volume:\s*(-?inf|-?[0-9]+(?:\.[0-9]+)?) dB`)
 
+// noSamplesPattern matches volumedetect's report for audio with no samples,
+// such as a very short tap; it then prints no max_volume at all.
+var noSamplesPattern = regexp.MustCompile(`(?m)n_samples:[ \t]*0[ \t\r]*$`)
+
 // ToWav16k converts any audio file ffmpeg can read into 16 kHz mono
 // 16-bit wav. ffmpeg probes the content, so the file extension does not matter.
 func ToWav16k(ctx context.Context, ffmpegPath, in, out string) error {
@@ -59,9 +63,13 @@ func CheckLoudness(maxDB, minDB float64) error {
 }
 
 // ParseMaxVolume reads "max_volume: -NN.N dB" from ffmpeg volumedetect output.
+// Audio with no samples counts as digital silence (-200).
 func ParseMaxVolume(stderr string) (float64, error) {
 	m := maxVolumePattern.FindStringSubmatch(stderr)
 	if m == nil {
+		if noSamplesPattern.MatchString(stderr) {
+			return -200, nil
+		}
 		return 0, errors.New("ffmpeg volumedetect printed no max_volume")
 	}
 	if m[1] == "-inf" || m[1] == "inf" {

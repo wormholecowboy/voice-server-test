@@ -46,6 +46,8 @@ func TestParseMaxVolume(t *testing.T) {
 		"[Parsed_volumedetect_0 @ 0x1] max_volume: 0.0 dB":   0,
 		"[Parsed_volumedetect_0 @ 0x1] max_volume: -inf dB":  -200,
 		"x\n[Parsed_volumedetect_0] max_volume: -51.25 dB\n": -51.25,
+		// A memo with no samples gets no max_volume line at all.
+		"[Parsed_volumedetect_0 @ 0x1] n_samples: 0\n": -200,
 	}
 	for in, want := range cases {
 		got, err := ParseMaxVolume(in)
@@ -53,8 +55,10 @@ func TestParseMaxVolume(t *testing.T) {
 			t.Errorf("%q: got %v, %v", in, got, err)
 		}
 	}
-	if _, err := ParseMaxVolume("nothing here"); err == nil {
-		t.Error("want error when max_volume is missing")
+	for _, in := range []string{"nothing here", "[Parsed_volumedetect_0] n_samples: 0123\n"} {
+		if _, err := ParseMaxVolume(in); err == nil {
+			t.Errorf("%q: want error when max_volume is missing", in)
+		}
 	}
 }
 

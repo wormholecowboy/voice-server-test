@@ -34,6 +34,7 @@
 - [perf] Mac mini setup → scripts/setup-mac.sh; timing run → scripts/phase1-timing.sh; results go in docs/plan/benchmarks/phase1.md.
 - [plan] Voice-to-repos plan → docs/plan/main.md
 - [plan] Implementation plans → docs/plan/impl/phase1-impl.md, phase2-impl.md, phase3-impl.md
+- [plan] Phase 1 code review (C1-C5) → docs/plan/reviews/phase1-code-review.md
 - [plan] Impl plan review (2 rounds, P1-P9 all resolved 2026-12-11) → docs/plan/reviews/impl-review.md
 - [log] AG-UI spec → https://docs.ag-ui.com/sdk/js/core/events
 - [plan] Source copy: Claude Doc "Voice to repos: plan so far" (2026-12-11).

@@ -11,6 +11,8 @@ REPO=${1:-ernie}
 CONFIG=${CONFIG:-$HOME/.voice-server/config.json}
 LISTEN=$(jq -r '.listen // "127.0.0.1:8080"' "$CONFIG")
 DATA=$(jq -r '.data_dir // "~/.voice-server"' "$CONFIG"); DATA=${DATA/#\~/$HOME}
+# Like config.go: ./ and ../ resolve against the config file's folder.
+case $DATA in .|..|./*|../*) DATA="$(cd "$(dirname "$CONFIG")" && pwd)/$DATA" ;; esac
 URL="http://$LISTEN"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"; [ -n "${SERVER_PID:-}" ] && kill -INT "$SERVER_PID" 2>/dev/null || true' EXIT
@@ -67,7 +69,7 @@ echo
 echo "| turn | convert | loudness | stt | claude | tts | total |"
 echo "|---|---|---|---|---|---|---|"
 jq -r -s 'to_entries[] | "| \(.key+1) | \(.value.convert // 0) | \(.value.loudness // 0) | \(.value.stt // 0) | \(.value.claude // 0) | \(.value.tts // 0) | \(.value.total) |"' "$WORK/ms.jsonl"
-jq -r -s 'def m(k): (map(.[k] // 0) | add / length | floor);
+[ -s "$WORK/ms.jsonl" ] && jq -r -s 'def m(k): (map(.[k] // 0) | add / length | floor);
   "| mean | \(m("convert")) | \(m("loudness")) | \(m("stt")) | \(m("claude")) | \(m("tts")) | \(m("total")) |"' "$WORK/ms.jsonl"
 echo
 echo "Play the last reply:  afplay \"$DATA/audio/$(jq -r '.runId' "$WORK/r$i.json").wav\""
