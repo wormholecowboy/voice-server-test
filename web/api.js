@@ -79,8 +79,10 @@ export function newSession(repo) {
 // because only XHR says when the upload has finished: onUploaded fires
 // then, and the turn runs to the end on the server even if this request
 // is lost afterwards. clientId is written into the turn's history line,
-// so a lost request can find its own answer there (review C2).
-export function sendTurn(repo, blob, mimeType, { onUploaded = () => {}, timeoutMs, clientId } = {}) {
+// so a lost request can find its own answer there (review C2). With
+// stream, the server answers 202 {runId} at once and the turn's events
+// come from openEvents.
+export function sendTurn(repo, blob, mimeType, { onUploaded = () => {}, timeoutMs, clientId, stream = false } = {}) {
   return new Promise((resolve, reject) => {
     const form = new FormData();
     form.append('repo', repo);
@@ -88,7 +90,7 @@ export function sendTurn(repo, blob, mimeType, { onUploaded = () => {}, timeoutM
     form.append('audio', blob, (mimeType || blob.type).includes('mp4') ? 'turn.m4a' : 'turn.webm');
 
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/turn');
+    xhr.open('POST', stream ? '/api/turn?stream=1' : '/api/turn');
     xhr.timeout = timeoutMs;
     xhr.upload.onload = () => onUploaded();
     xhr.onload = () => {
@@ -103,4 +105,11 @@ export function sendTurn(repo, blob, mimeType, { onUploaded = () => {}, timeoutM
     xhr.onabort = () => reject(new ApiError('cancelled', { stage: 'network' }));
     xhr.send(form);
   });
+}
+
+// openEvents opens a stream turn's events, after the event id given (-1
+// for all of them). The browser reconnects by itself with Last-Event-ID.
+export function openEvents(runId, after = -1) {
+  const q = after >= 0 ? `?after=${after}` : '';
+  return new window.EventSource(`/api/turns/${encodeURIComponent(runId)}/events${q}`);
 }

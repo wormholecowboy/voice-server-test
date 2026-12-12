@@ -1,5 +1,5 @@
 // Drives web/app.js in node with a fake page (no browser): node tools/webtest/run.mjs
-import { $, xhrs, net, flush, state, record, advance, assert } from './harness.mjs';
+import { $, xhrs, net, flush, state, record, advance, assert, sources, plays, revoked, store } from './harness.mjs';
 const results = [];
 async function t(name, fn) {
   try { await fn(); results.push(`PASS ${name}`); } catch (e) { results.push(`FAIL ${name}: ${e.stack}`); }
@@ -155,6 +155,310 @@ await t('C6 a row added mid-load makes history load again', async () => {
   const after = net.calls.filter((c) => c.startsWith('/api/history')).length;
   assert.equal(after - before, 2);
   assert.equal($('history').children.length, 1);
+});
+
+
+// ---------- Phase 3: stream turns ----------
+let runN = 0;
+// startStream records, gets 202 {runId} and returns the turn's EventSource
+// with a push helper that numbers the events.
+async function startStream() {
+  await record();
+  const x = xhrs.at(-1);
+  assert.equal(x.url, '/api/turn?stream=1');
+  x.upload.onload();
+  const runId = `t_20261212T120000_${String(++runN).padStart(4, '0')}`;
+  const n = sources.length;
+  x.respond(202, { runId });
+  await flush();
+  assert.equal(sources.length, n + 1);
+  const es = sources.at(-1);
+  assert.equal(es.url, `/api/turns/${runId}/events`);
+  const s = { x, es, runId, id: -1 };
+  s.push = async (ev) => { s.es.push(ev, ++s.id); await flush(); };
+  s.audio = (seq, text = 'x') => s.push({ type: 'CUSTOM', name: 'voice.audio', value: { seq, url: `/audio/${runId}_${seq}.wav`, text } });
+  s.text = (id, delta) => s.push({ type: 'TEXT_MESSAGE_CONTENT', messageId: id, delta });
+  s.finish = (extra = {}) => s.push({ type: 'RUN_FINISHED', threadId: 'r1', runId, timestamp: Date.now(),
+    result: { transcript: 'hello there', reply: 'Final answer.', audio: `${runId}.wav`, clientId: x.form.get('clientId'), ...extra } });
+  return s;
+}
+const played = () => plays.map((p) => p.replace(/^blob:/, ''));
+
+await t('stream turn: transcript, text, clips in seq order, speaking -> thinking -> speaking -> idle', async () => {
+  plays.length = 0;
+  const s = await startStream();
+  assert.equal(state(), 'thinking');
+  await s.push({ type: 'RUN_STARTED', threadId: 'r1', runId: s.runId });
+  await s.push({ type: 'CUSTOM', name: 'voice.transcript', value: { text: 'hello there' } });
+  assert.equal($('transcript').textContent, 'You: hello there');
+  await s.push({ type: 'TEXT_MESSAGE_START', messageId: 'm0', role: 'assistant' });
+  await s.text('m0', 'Part one, ');
+  await s.text('m0', 'part two.');
+  assert.equal($('reply').children[0].textContent, 'Part one, part two.');
+  assert.equal($('reply').hidden, false);
+  await s.audio(1);
+  assert.equal(plays.length, 0); // seq 1 waits for seq 0
+  await s.audio(0);
+  assert.deepEqual(played(), [`/audio/${s.runId}_0.wav`]);
+  assert.equal(state(), 'speaking');
+  endClip(); await flush();
+  assert.deepEqual(played().slice(1), [`/audio/${s.runId}_1.wav`]);
+  assert.equal(state(), 'speaking');
+  endClip(); await flush();
+  assert.equal(state(), 'thinking');
+  assert.equal($('status').textContent, 'Still working in r1…');
+  await s.audio(2);
+  assert.equal(state(), 'speaking');
+  const rows = $('history').children.length;
+  await s.finish();
+  assert.equal(s.es.readyState, 2);
+  assert.equal($('history').children.length, rows + 1);
+  assert.equal(state(), 'speaking');
+  endClip(); await flush();
+  assert.equal(state(), 'idle');
+  assert.equal(plays.length, 3);
+  assert.ok(revoked.includes(`blob:/audio/${s.runId}_0.wav`) && revoked.includes(`blob:/audio/${s.runId}_2.wav`));
+});
+
+await t('stream turn: tool status, a new TEXT_MESSAGE_START replaces the text', async () => {
+  const s = await startStream();
+  await s.push({ type: 'TEXT_MESSAGE_START', messageId: 'm0' });
+  await s.text('m0', 'Let me look.');
+  await s.push({ type: 'TOOL_CALL_START', toolCallId: 'tc1', toolCallName: 'Read', parentMessageId: 'm0' });
+  assert.equal($('status').textContent, 'Using Read…');
+  await s.push({ type: 'TOOL_CALL_ARGS', toolCallId: 'tc1', delta: '{"file_path":"/repo/' });
+  await s.push({ type: 'TOOL_CALL_ARGS', toolCallId: 'tc1', delta: 'cmd/main.go"}' });
+  await s.push({ type: 'TOOL_CALL_END', toolCallId: 'tc1' });
+  assert.equal($('status').textContent, 'Reading main.go…');
+  await s.push({ type: 'TOOL_CALL_START', toolCallId: 'tc2', toolCallName: 'Grep' });
+  await s.push({ type: 'TOOL_CALL_ARGS', toolCallId: 'tc2', delta: '{"pattern":"listen"}' });
+  await s.push({ type: 'TOOL_CALL_END', toolCallId: 'tc2' });
+  assert.equal($('status').textContent, 'Searching for listen…');
+  await s.push({ type: 'TEXT_MESSAGE_START', messageId: 'm1' });
+  await s.text('m1', 'It listens on 8080.');
+  assert.equal($('reply').children.length, 1);
+  assert.equal($('reply').children[0].textContent, 'It listens on 8080.');
+  await s.push({ type: 'SOMETHING_NEW', x: 1 }); // ignored
+  await s.finish({ audio: '' });
+  assert.equal(state(), 'idle');
+  assert.equal($('reply').children[0].textContent, 'Final answer.');
+  assert.match($('note').textContent, /no audio/);
+});
+
+await t('stream turn: Stop mutes the rest, the text keeps updating', async () => {
+  plays.length = 0;
+  const s = await startStream();
+  await s.push({ type: 'TEXT_MESSAGE_START', messageId: 'm0' });
+  await s.audio(0);
+  assert.equal(state(), 'speaking');
+  $('stop').fire('click');
+  await flush();
+  assert.equal(state(), 'thinking');
+  await s.audio(1);
+  await s.text('m0', 'still here');
+  assert.equal(plays.length, 1);
+  assert.equal($('reply').children[0].textContent, 'still here');
+  await s.finish();
+  assert.equal(state(), 'idle');
+  assert.equal(plays.length, 1);
+});
+
+await t('stream turn: RUN_ERROR shows the stage text', async () => {
+  const s = await startStream();
+  await s.push({ type: 'RUN_ERROR', message: 'Not logged in', code: 'claude', metadata: { runId: s.runId, transcript: 'hello there' } });
+  assert.equal(state(), 'error');
+  assert.equal($('status').textContent, 'Claude failed: Not logged in');
+  assert.equal(s.es.readyState, 2);
+  assert.equal($('history').children.at(-1).className, 'row error');
+});
+
+await t('stream turn: CONNECTING waits, CLOSED before the end starts the clientId catch-up', async () => {
+  plays.length = 0;
+  const s = await startStream();
+  await s.push({ type: 'RUN_STARTED' });
+  const hist = () => net.calls.filter((c) => c.startsWith('/api/history')).length;
+  const before = hist();
+  s.es.fail('CONNECTING');
+  await flush();
+  assert.equal(hist(), before);
+  assert.equal(state(), 'thinking');
+  const id = s.x.form.get('clientId');
+  net.history = () => [{ type: 'RUN_FINISHED', timestamp: 1, result: { transcript: 'mine', reply: 'caught up', audio: `${s.runId}.wav`, clientId: id } }];
+  s.es.fail('CLOSED');
+  await flush(); await flush();
+  assert.ok(hist() > before);
+  assert.equal($('reply').children[0].textContent, 'caught up');
+  assert.deepEqual(played(), [`/audio/${s.runId}.wav`]); // nothing of it played yet, so the joined file
+  endClip(); await flush();
+  assert.equal(state(), 'idle');
+  net.history = () => [];
+});
+
+const hide = async () => { document.visibilityState = 'hidden'; document.handlers.visibilitychange.forEach((f) => f()); await flush(); };
+const show = async () => { document.visibilityState = 'visible'; document.handlers.visibilitychange.forEach((f) => f()); await flush(); };
+const quiet = () => new Promise((r) => setTimeout(r, 300));
+
+await t('P16 back in front mid-turn: reopens after the last id, plays only the missed clips', async () => {
+  plays.length = 0;
+  const s = await startStream();
+  await s.audio(0);
+  endClip(); await flush();
+  await s.push({ type: 'TEXT_MESSAGE_START', messageId: 'm0' });
+  await hide();
+  s.es.readyState = 2; // iOS dropped it while the app was suspended
+  await show();
+  const es2 = sources.at(-1);
+  assert.notEqual(es2, s.es);
+  assert.equal(es2.url, `/api/turns/${s.runId}/events?after=${s.id}`);
+  s.es = es2;
+  await s.audio(1);
+  await s.audio(2);
+  assert.equal(plays.length, 1); // held until the burst is over
+  await quiet(); await flush();
+  assert.deepEqual(played(), [0, 1].map((n) => `/audio/${s.runId}_${n}.wav`));
+  endClip(); await flush();
+  assert.equal(played().at(-1), `/audio/${s.runId}_2.wav`);
+  endClip(); await flush();
+  await s.audio(3); // live again
+  assert.equal(played().at(-1), `/audio/${s.runId}_3.wav`);
+  await s.finish();
+  endClip(); await flush();
+  assert.equal(state(), 'idle');
+});
+
+await t('P16 back in front after the turn finished: shows the reply, plays nothing', async () => {
+  plays.length = 0;
+  const s = await startStream();
+  await hide();
+  s.es.readyState = 2;
+  await show();
+  s.es = sources.at(-1);
+  assert.equal(s.es.url, `/api/turns/${s.runId}/events`); // no event seen yet, so from the start
+  await s.audio(0);
+  await s.push({ type: 'TEXT_MESSAGE_START', messageId: 'm0' });
+  await s.finish();
+  await quiet(); await flush();
+  assert.equal(plays.length, 0);
+  assert.equal(state(), 'idle');
+  assert.equal($('reply').children[0].textContent, 'Final answer.');
+});
+
+await t('P16 reopened stream that closes at once (204) uses the catch-up and plays nothing', async () => {
+  plays.length = 0;
+  const s = await startStream();
+  await s.push({ type: 'RUN_STARTED' });
+  await hide();
+  s.es.readyState = 2;
+  await show();
+  const es2 = sources.at(-1);
+  assert.equal(es2.url, `/api/turns/${s.runId}/events?after=0`);
+  const id = s.x.form.get('clientId');
+  net.history = () => [{ type: 'RUN_FINISHED', timestamp: 1, result: { transcript: 't', reply: 'done while away', audio: `${s.runId}.wav`, clientId: id } }];
+  es2.fail('CLOSED');
+  await flush(); await flush();
+  assert.equal($('reply').children[0].textContent, 'done while away');
+  assert.equal(plays.length, 0);
+  assert.equal(state(), 'idle');
+  net.history = () => [];
+});
+
+await t('stream turn: a 409 on a second send keeps the first turn\'s stream', async () => {
+  const s = await startStream();
+  await s.push({ type: 'CUSTOM', name: 'voice.transcript', value: { text: 'first one' } });
+  await s.push({ type: 'TEXT_MESSAGE_START', messageId: 'm0' });
+  await s.text('m0', 'working on it');
+  const n = sources.length;
+  await record();
+  const b = xhrs.at(-1);
+  assert.equal($('reply').hidden, true); // the recording cleared the view
+  b.upload.onload();
+  b.respond(409, { error: 'still working on the last message for this repo', stage: '' });
+  await flush();
+  assert.equal(state(), 'thinking');
+  assert.equal(sources.length, n);
+  assert.notEqual(s.es.readyState, 2);
+  assert.equal($('transcript').textContent, 'You: first one');
+  assert.equal($('reply').children[0].textContent, 'working on it');
+  await s.text('m0', ', almost done');
+  assert.equal($('reply').children[0].textContent, 'working on it, almost done');
+  await s.finish({ audio: '' });
+  assert.equal(state(), 'idle');
+});
+
+await t('stream turn: clips of a turn answered while recording are not played', async () => {
+  plays.length = 0;
+  const s = await startStream();
+  const rows = $('history').children.length;
+  $('talk').fire('pointerdown');
+  await flush();
+  assert.equal(state(), 'recording');
+  await s.audio(0);
+  await s.finish();
+  assert.equal(state(), 'recording');
+  assert.equal(plays.length, 0);
+  assert.equal($('history').children.length, rows + 1);
+  advance(1000);
+  $('talk').fire('pointerup');
+  await flush();
+  const b = xhrs.at(-1); b.upload.onload(); await reply(b);
+  assert.deepEqual(plays, ['/audio/a.mp3']);
+  endClip();
+  assert.equal(state(), 'idle');
+});
+
+await t('stream turn: history Play mutes the reply clips, the turn keeps thinking', async () => {
+  plays.length = 0;
+  const s = await startStream();
+  await s.audio(0);
+  const row = $('history').children.find((li) => li.children[0]?.children?.[1]);
+  row.children[0].children[1].fire('click');
+  await flush();
+  await s.audio(1);
+  assert.equal(plays.length, 2); // the clip, then the history file
+  assert.ok(!plays[1].startsWith('blob:'));
+  endClip(); await flush();
+  assert.equal(state(), 'thinking');
+  await s.finish();
+  assert.equal(state(), 'idle');
+  assert.equal(plays.length, 2);
+});
+
+await t('stream turn: a clip that fails to fetch plays from the server', async () => {
+  plays.length = 0;
+  const s = await startStream();
+  net.audioFail = true;
+  await s.audio(0);
+  net.audioFail = false;
+  assert.deepEqual(plays, [`/audio/${s.runId}_0.wav`]);
+  await s.push({ type: 'CUSTOM', name: 'voice.audio', value: { seq: 1, url: 'https://evil.example/x.wav' } });
+  endClip(); await flush();
+  assert.equal(plays.length, 1); // not an /audio/ name: ignored
+  await s.finish();
+  assert.equal(state(), 'idle');
+});
+
+await t('P17 ?stream=0 stores off and uses the plain POST, ?stream=1 turns it back on', async () => {
+  location.search = '?stream=0';
+  $('retry').fire('click');
+  await flush();
+  assert.equal(store.stream, 'off');
+  location.search = '';
+  $('retry').fire('click');
+  await flush();
+  await record();
+  let x = xhrs.at(-1);
+  assert.equal(x.url, '/api/turn');
+  x.upload.onload(); await reply(x); endClip();
+  location.search = '?stream=1';
+  $('retry').fire('click');
+  await flush();
+  assert.equal(store.stream, undefined);
+  location.search = '';
+  await record();
+  x = xhrs.at(-1);
+  assert.equal(x.url, '/api/turn?stream=1');
+  x.upload.onload(); await reply(x); endClip();
+  assert.equal(state(), 'idle');
 });
 
 console.log(results.join('\n'));

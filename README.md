@@ -1,0 +1,106 @@
+# Voice to Repos
+
+Talk to your repos by voice from an iPhone. A home-screen web app records a question; a Go server on an M1 Mac mini turns it into text (ffmpeg and whisper.cpp small.en), runs Claude Code in the picked repo (`claude -p --resume`, one conversation per repo), and speaks the answer with Kokoro. Each spoken sentence plays as soon as it is ready, while Claude keeps working. Every turn is one line of JSONL in `~/.voice-server/logs/`, which is also the app's history.
+
+The plan and its decisions are in `docs/plan/` (start with `docs/plan/main.md`).
+
+## Set up the Mac mini
+
+1. Install Claude Code and log in once (`claude`, then `/login`).
+2. From this checkout:
+   ```bash
+   ./scripts/setup-mac.sh
+   ```
+   It installs go, ffmpeg, whisper-cpp, uv and jq with Homebrew, downloads the models (about 820 MB) to `~/models/`, sets up the Kokoro sidecar in `tts/`, and writes `~/.voice-server/config.json` with the tool paths it found. It never overwrites an existing config.
+3. Edit `repos` in `~/.voice-server/config.json` to the real checkout paths.
+4. Check everything:
+   ```bash
+   go build -o voiceserver ./cmd/voiceserver
+   ./voiceserver doctor          # every line PASS (a WARN says what to look at)
+   ./voiceserver doctor -live    # also makes one small real claude call
+   ```
+5. Energy settings: in System Settings, prevent automatic sleeping when the display is off, and start up automatically after a power failure. The mini must not sleep.
+
+## Config
+
+`~/.voice-server/config.json` (see `config.example.json`):
+
+| field | what it is |
+|---|---|
+| `listen` | where the server listens, `127.0.0.1:8080`. Keep it on 127.0.0.1: Tailscale Serve is the only way in |
+| `data_dir` | logs, reply audio and temp files, `~/.voice-server` |
+| `repos` | `id` (shown in the app) and `path`; optional `permission_mode` and `allowed_tools` per repo |
+| `tools` | absolute paths to `ffmpeg`, `whisper` (whisper-cli), `claude` and `uv`. launchd does not read your shell profile, so a bare name like `claude` may not be found; `doctor` warns about it. `which claude` gives the path (often `~/.local/bin/claude`) |
+| `whisper_model` | the ggml small.en model |
+| `kokoro` | `model`, `voices`, `voice` (`af_heart`) and `speed` |
+| `claude` | `timeout_seconds` per turn, the default `permission_mode` (`acceptEdits` lets Claude edit files in the repo) and `allowed_tools` |
+| `max_upload_mb`, `min_max_volume_db` | upload size limit, and the loudness below which a memo counts as silent |
+| `allowed_logins` | Tailscale logins allowed to use the server. Empty means every device on your tailnet |
+
+Permission modes per repo: a repo's own `permission_mode` overrides the `claude` one for that repo only. `""` passes no `--permission-mode`, so Claude cannot edit files without asking (and over voice it cannot ask); `"plan"` keeps it to planning.
+
+Once `allowed_logins` is set, local scripts need your login too: `LOGIN=you@example.com ./scripts/phase1-timing.sh`.
+
+## Tailscale Serve
+
+Step by step in `docs/plan/benchmarks/phase2-device.md` (Task 7). In short: turn on MagicDNS and HTTPS Certificates in the Tailscale admin console, put your login in `allowed_logins`, then
+
+```bash
+tailscale serve --bg http://127.0.0.1:8080
+tailscale serve status        # shows https://<mini-name>.<tailnet>.ts.net
+```
+
+Use `serve`, never `funnel`. The setting survives a reboot.
+
+## Run it with launchd
+
+```bash
+./deploy/launchd.sh install     # build, run doctor, write ~/Library/LaunchAgents/com.wormholecowboy.voiceserver.plist, load it
+./deploy/launchd.sh restart     # after a git pull: build and restart with the new binary
+./deploy/launchd.sh status
+./deploy/launchd.sh uninstall
+```
+
+It runs as you, in your login session, so Claude's login is available. launchd starts it again if it crashes (at most every 10 s). On stop it gives running turns up to 75 s to end and be logged. The template is `deploy/com.wormholecowboy.voiceserver.plist`.
+
+By hand, the install is:
+
+```bash
+go build -o voiceserver ./cmd/voiceserver
+sed -e "s|__HOME__|$HOME|g" -e "s|__CHECKOUT__|$PWD|g" deploy/com.wormholecowboy.voiceserver.plist \
+  > ~/Library/LaunchAgents/com.wormholecowboy.voiceserver.plist
+plutil -lint ~/Library/LaunchAgents/com.wormholecowboy.voiceserver.plist
+launchctl bootout gui/$(id -u)/com.wormholecowboy.voiceserver 2>/dev/null   # only when reinstalling
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.wormholecowboy.voiceserver.plist
+```
+
+## Logs
+
+```bash
+tail -f ~/.voice-server/voiceserver.log
+```
+
+It grows by a few lines per turn and is never rotated. If it ever matters, empty it with `: > ~/.voice-server/voiceserver.log`. Each repo's turns are in `~/.voice-server/logs/<repo>.jsonl`. Reply audio older than 14 days is deleted at startup and once a day.
+
+## On the iPhone
+
+1. Turn Tailscale on, open `https://<mini-name>.<tailnet>.ts.net` in Safari, then Share, Add to Home Screen. Open it from the icon.
+2. Pick a repo, hold the button, speak, let go. The spoken part plays while Claude works; the full answer shows as text. Stop (or a new press) stops the audio.
+3. **New conversation** starts a fresh Claude session for that repo. The history keeps the old turns above a divider.
+4. History rows have a Play button for the whole reply.
+
+If streaming misbehaves on the phone, open the address with `?stream=0` at the end: the app then waits for whole answers, as in Phase 2, until it is opened once with `?stream=1`. The setting is kept per browser storage, and the home-screen app may have its own (Phase 3 device steps check this), so this may only switch the app in Safari.
+
+## After a reboot
+
+FileVault stays on and there is no automatic login, so after a reboot log in once at the mini (or over Screen Sharing). The server starts then, by itself. Set the Tailscale app to open at login.
+
+## Tests
+
+Everything is tested with fake tools in `testdata/bin`, so no Mac, claude, whisper or Kokoro is needed:
+
+```bash
+go vet ./... && go test -race ./...
+node tools/webtest/run.mjs            # the app's flows against a fake page
+./voiceserver serve -config testdata/config.fake.json   # fake tools on port 8089
+```

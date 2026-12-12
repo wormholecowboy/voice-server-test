@@ -108,3 +108,98 @@ func TestMissingTool(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestStreamHandsLinesOverAsTheyCome(t *testing.T) {
+	p := script(t, `echo one; sleep 1; echo two; printf 'three'`)
+	start := time.Now()
+	var got []string
+	var firstAt time.Duration
+	err := Stream(context.Background(), Opts{Path: p}, func(l []byte) {
+		if got == nil {
+			firstAt = time.Since(start)
+		}
+		got = append(got, string(l))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "one,two,three" {
+		t.Errorf("lines %q", got)
+	}
+	if firstAt > 700*time.Millisecond {
+		t.Errorf("first line came after %s, not as it was written", firstAt)
+	}
+}
+
+func TestStreamLongLineArrivesWhole(t *testing.T) {
+	p := script(t, `head -c 2097152 /dev/zero | tr '\0' 'x'; echo; echo after`)
+	var lens []int
+	if err := Stream(context.Background(), Opts{Path: p}, func(l []byte) { lens = append(lens, len(l)) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(lens) != 2 || lens[0] != 2<<20 || lens[1] != 5 {
+		t.Errorf("line lengths %v", lens)
+	}
+}
+
+func TestStreamSkipsLineOverMax(t *testing.T) {
+	old := MaxLine
+	MaxLine = 1000
+	defer func() { MaxLine = old }()
+	p := script(t, `echo before; head -c 200000 /dev/zero | tr '\0' 'x'; echo; echo after`)
+	var got []string
+	if err := Stream(context.Background(), Opts{Path: p}, func(l []byte) { got = append(got, string(l)) }); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "before,after" {
+		t.Errorf("lines %q", got)
+	}
+}
+
+func TestStreamStdinAndError(t *testing.T) {
+	p := script(t, `cat; echo; echo "bad thing" >&2; exit 4`)
+	var got []string
+	err := Stream(context.Background(), Opts{Path: p, Stdin: strings.NewReader("hello")}, func(l []byte) { got = append(got, string(l)) })
+	var e *Error
+	if !errors.As(err, &e) || e.ExitCode != 4 || !strings.Contains(err.Error(), "bad thing") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(got) != 1 || got[0] != "hello" {
+		t.Errorf("lines %q", got)
+	}
+}
+
+func TestStreamTimeoutAndSIGINT(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "finished")
+	p := script(t, `trap 'echo bye; sleep 1; touch "`+marker+`"; exit 130' INT
+echo hi
+sleep 30 >/dev/null 2>&1 &
+wait`)
+	var got []string
+	err := Stream(context.Background(), Opts{Path: p, Timeout: 300 * time.Millisecond, WaitDelay: 5 * time.Second},
+		func(l []byte) { got = append(got, string(l)) })
+	var e *Error
+	if !errors.As(err, &e) || !e.TimedOut || !strings.Contains(err.Error(), "timed out after 300ms") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, statErr := os.Stat(marker); statErr != nil {
+		t.Error("tool was killed before it finished its SIGINT handler")
+	}
+	if strings.Join(got, ",") != "hi,bye" {
+		t.Errorf("lines %q", got)
+	}
+}
+
+func TestStreamCancel(t *testing.T) {
+	p := script(t, `sleep 10`)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(200 * time.Millisecond); cancel() }()
+	start := time.Now()
+	err := Stream(ctx, Opts{Path: p, WaitDelay: 200 * time.Millisecond}, func([]byte) {})
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Errorf("took %s", time.Since(start))
+	}
+}

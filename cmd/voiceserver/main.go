@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -83,6 +84,23 @@ func runDoctor(args []string) int {
 	return 0
 }
 
+// cleanDaily deletes old reply audio once a day, so a server that stays up
+// for weeks still cleans. tmp/ is left alone: a turn may be using it.
+func cleanDaily(ctx context.Context, dir string) {
+	t := time.NewTicker(24 * time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			if err := server.CleanOldAudio(dir, server.AudioMaxAge, now); err != nil {
+				log.Printf("audio cleanup: %v", err)
+			}
+		}
+	}
+}
+
 func serve(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	cfg, err := loadConfig(fs, args, nil)
@@ -122,6 +140,7 @@ func serve(args []string) int {
 	errc := make(chan error, 1)
 	go func() { errc <- hs.ListenAndServe() }()
 	log.Printf("listening on http://%s (%d repos)", cfg.Listen, len(cfg.Repos))
+	go cleanDaily(ctx, filepath.Join(cfg.DataDir, "audio"))
 
 	select {
 	case err := <-errc:
@@ -131,11 +150,15 @@ func serve(args []string) int {
 		}
 	case <-ctx.Done():
 		// Running turns get SIGINT so Claude ends cleanly (10 s grace), and
-		// each is logged as a RUN_ERROR; then Shutdown waits for their answers.
+		// each is logged as a RUN_ERROR. Wait covers stream turns, which run
+		// after their handler has answered; then Shutdown ends the requests.
 		log.Print("shutting down: stopping running turns")
 		srv.Stop()
 		sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		if err := srv.Wait(sctx); err != nil {
+			log.Printf("shutdown: turns still running: %v", err)
+		}
 		if err := hs.Shutdown(sctx); err != nil {
 			log.Printf("shutdown: %v", err)
 		}

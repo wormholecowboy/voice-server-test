@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LaunchAgent template for the voice server (Phase 3 Task 7).
+  deploy/launchd.sh install fills in __HOME__ and __CHECKOUT__ and loads it.
+  It runs as Brian in his login session, so Claude's login is available.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.wormholecowboy.voiceserver</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__CHECKOUT__/voiceserver</string>
+    <string>serve</string>
+    <string>-config</string>
+    <string>__HOME__/.voice-server/config.json</string>
+  </array>
+
+  <!-- The Kokoro sidecar runs uv on the tts/ project from the checkout. -->
+  <key>WorkingDirectory</key>
+  <string>__CHECKOUT__</string>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <!-- Restarted at most every 10 s (ThrottleInterval's default). -->
+  <key>KeepAlive</key>
+  <true/>
+  <!-- Without it launchd limits an agent's CPU and I/O, which slows whisper and Kokoro. -->
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <!-- Shutdown can take 30 s for running turns plus 30 s for requests. -->
+  <key>ExitTimeOut</key>
+  <integer>75</integer>
+
+  <!-- launchd does not expand ~, so these paths are absolute. -->
+  <key>StandardOutPath</key>
+  <string>__HOME__/.voice-server/voiceserver.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/.voice-server/voiceserver.log</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key>
+    <string>__HOME__</string>
+  </dict>
+</dict>
+</plist>

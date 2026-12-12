@@ -1,5 +1,5 @@
-// Package agui holds the AG-UI event shapes used by the turn log and,
-// from Phase 3, the event stream. It follows the AG-UI spec
+// Package agui holds the AG-UI event shapes used by the turn log and
+// the event stream. It follows the AG-UI spec
 // (https://docs.ag-ui.com/concepts/events) without depending on any SDK:
 // type in SCREAMING_SNAKE_CASE, camelCase fields, timestamp in Unix ms.
 // threadId is the repo id and runId is the turn id. Anything AG-UI has
@@ -7,6 +7,7 @@
 package agui
 
 import (
+	"bytes"
 	"encoding/json"
 	"time"
 )
@@ -22,6 +23,9 @@ const (
 	ToolCallStart      = "TOOL_CALL_START"
 	ToolCallArgs       = "TOOL_CALL_ARGS"
 	ToolCallEnd        = "TOOL_CALL_END"
+	ToolCallResult     = "TOOL_CALL_RESULT"
+	StepStarted        = "STEP_STARTED"
+	StepFinished       = "STEP_FINISHED"
 	Custom             = "CUSTOM"
 )
 
@@ -30,6 +34,10 @@ const (
 	// SessionReset starts a new Claude conversation for a repo.
 	// Its value is {"threadId": "<repo>"}.
 	SessionReset = "voice.sessionReset"
+	// Transcript carries what Brian said. Its value is {"text": "..."}.
+	Transcript = "voice.transcript"
+	// Audio announces a spoken segment. Its value is AudioValue.
+	Audio = "voice.audio"
 )
 
 // Event is one AG-UI event. Only the fields for its Type are set.
@@ -43,8 +51,8 @@ type Event struct {
 	ThreadID string `json:"threadId,omitempty"`
 	RunID    string `json:"runId,omitempty"`
 	// RUN_FINISHED
-	Result *TurnResult `json:"result,omitempty"`
-	Usage  *TokenUsage `json:"usage,omitempty"`
+	Result *TurnResult    `json:"result,omitempty"`
+	Usage  TokenUsageList `json:"usage,omitempty"`
 
 	// RUN_ERROR
 	Message  string         `json:"message,omitempty"`
@@ -60,6 +68,11 @@ type Event struct {
 	ToolCallID      string `json:"toolCallId,omitempty"`
 	ToolCallName    string `json:"toolCallName,omitempty"`
 	ParentMessageID string `json:"parentMessageId,omitempty"`
+	// TOOL_CALL_RESULT
+	Content string `json:"content,omitempty"`
+
+	// STEP_STARTED, STEP_FINISHED
+	StepName string `json:"stepName,omitempty"`
 
 	// CUSTOM
 	Name  string          `json:"name,omitempty"`
@@ -79,6 +92,12 @@ type TurnResult struct {
 	// ClientID is the id the app sent with the turn, so it can find this
 	// line in history when the phone lost the answer.
 	ClientID string `json:"clientId,omitempty"`
+	// Spoken is the text sent to TTS; Segments counts the audio clips;
+	// SpokenFallback is set when the answer had no <spoken> block.
+	Spoken         string   `json:"spoken"`
+	Segments       int      `json:"segments"`
+	SpokenFallback bool     `json:"spokenFallback"`
+	ToolCalls      []string `json:"toolCalls,omitempty"`
 }
 
 // ErrorMetadata carries a failed turn's details. RUN_ERROR has no
@@ -99,7 +118,10 @@ type Timings struct {
 	STT      int64 `json:"stt,omitempty"`
 	Claude   int64 `json:"claude,omitempty"`
 	TTS      int64 `json:"tts,omitempty"`
-	Total    int64 `json:"total"`
+	// FirstAudio is from the upload received to the first segment ready
+	// (stream turns only).
+	FirstAudio int64 `json:"firstAudio,omitempty"`
+	Total      int64 `json:"total"`
 }
 
 // TokenUsage is AG-UI's token usage shape.
@@ -108,6 +130,41 @@ type TokenUsage struct {
 	OutputTokens          int64 `json:"outputTokens"`
 	CachedInputTokens     int64 `json:"cachedInputTokens,omitempty"`
 	CacheWriteInputTokens int64 `json:"cacheWriteInputTokens,omitempty"`
+}
+
+// TokenUsageList is AG-UI's RunFinished.usage, a list. Log lines from
+// before Phase 3 hold one object; it still loads, as a one-item list.
+type TokenUsageList []TokenUsage
+
+// UnmarshalJSON accepts a list or a single object.
+func (l *TokenUsageList) UnmarshalJSON(b []byte) error {
+	if b = bytes.TrimSpace(b); len(b) > 0 && b[0] == '{' {
+		var u TokenUsage
+		if err := json.Unmarshal(b, &u); err != nil {
+			return err
+		}
+		*l = TokenUsageList{u}
+		return nil
+	}
+	var list []TokenUsage
+	if err := json.Unmarshal(b, &list); err != nil {
+		return err
+	}
+	*l = list
+	return nil
+}
+
+// AudioValue is the value of a voice.audio event.
+type AudioValue struct {
+	Seq  int    `json:"seq"`
+	URL  string `json:"url"`
+	Text string `json:"text"`
+}
+
+// NewCustom returns a CUSTOM event whose value is v as JSON.
+func NewCustom(name string, v any) Event {
+	b, _ := json.Marshal(v)
+	return Event{Type: Custom, Name: name, Value: b}
 }
 
 // Now returns the current time in Unix milliseconds.

@@ -15,9 +15,14 @@ import (
 	"github.com/wormholecowboy/voice-server-test/internal/stage"
 )
 
-// SystemPrompt is appended to Claude Code's own system prompt for every turn.
-// Phase 3 replaces it with the spoken-block prompt.
-const SystemPrompt = "You are being spoken to by voice from a phone. The prompt is a speech transcript and may have misheard words; ask if a file name or command is unclear. Keep replies short and plain."
+// SystemPrompt is appended to Claude Code's own system prompt for every
+// turn, streaming or not. It asks for the spoken block that TTS reads. It
+// is one line, so it stays a single argument everywhere.
+const SystemPrompt = "You are being spoken to by voice from a phone. The prompt is a speech transcript and may contain misheard words; if a file name or command is unclear, ask. " +
+	"Start every reply with <spoken>…</spoken>: one to three short sentences that a person would say out loud, under 60 words, no code, no file paths spelled character by character, no lists. " +
+	"After </spoken>, give the full answer as normal. If the full answer is short, it may repeat the spoken text. " +
+	"Before you use tools, you may say one short line in <spoken>…</spoken> about what you are about to do (for example \"Let me check the config files.\"). " +
+	"Never put anything else you would not want read aloud in a spoken block."
 
 // WaitDelay gives Claude time to end its turn after SIGINT before it is killed.
 const WaitDelay = 10 * time.Second
@@ -49,18 +54,32 @@ type Result struct {
 
 // output is the JSON that claude -p --output-format json prints.
 type output struct {
-	Type         string  `json:"type"`
-	Subtype      string  `json:"subtype"`
-	IsError      bool    `json:"is_error"`
-	Result       string  `json:"result"`
-	SessionID    string  `json:"session_id"`
-	TotalCostUSD float64 `json:"total_cost_usd"`
-	Usage        *struct {
-		InputTokens              int64 `json:"input_tokens"`
-		OutputTokens             int64 `json:"output_tokens"`
-		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-	} `json:"usage"`
+	Type         string     `json:"type"`
+	Subtype      string     `json:"subtype"`
+	IsError      bool       `json:"is_error"`
+	Result       string     `json:"result"`
+	SessionID    string     `json:"session_id"`
+	TotalCostUSD float64    `json:"total_cost_usd"`
+	Usage        *usageJSON `json:"usage"`
+}
+
+type usageJSON struct {
+	InputTokens              int64 `json:"input_tokens"`
+	OutputTokens             int64 `json:"output_tokens"`
+	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+}
+
+func (u *usageJSON) usage() *agui.TokenUsage {
+	if u == nil {
+		return nil
+	}
+	return &agui.TokenUsage{
+		InputTokens:           u.InputTokens,
+		OutputTokens:          u.OutputTokens,
+		CachedInputTokens:     u.CacheReadInputTokens,
+		CacheWriteInputTokens: u.CacheCreationInputTokens,
+	}
 }
 
 // sessionGone matches Claude Code's messages for a session it cannot resume.
@@ -70,7 +89,19 @@ var sessionGone = regexp.MustCompile(`(?i)no conversation found|session.*(not fo
 // them: Ask sends it on stdin, so a transcript that starts with "-" (whisper
 // writes "- Yeah." on a speaker change) is never read as an option.
 func Args(o Opts) []string {
-	args := []string{"-p", "--output-format", "json", "--permission-prompts", "none"}
+	return buildArgs(o, "json")
+}
+
+// StreamArgs is Args with stream-json output: --verbose (Claude Code pairs
+// it with stream-json in -p mode) and --include-partial-messages for the
+// text deltas. Every other flag is the same.
+func StreamArgs(o Opts) []string {
+	return buildArgs(o, "stream-json", "--verbose", "--include-partial-messages")
+}
+
+func buildArgs(o Opts, format string, extra ...string) []string {
+	args := append([]string{"-p", "--output-format", format}, extra...)
+	args = append(args, "--permission-prompts", "none")
 	if o.SessionID != "" {
 		args = append(args, "--resume", o.SessionID)
 	}
@@ -109,37 +140,37 @@ func ask(ctx context.Context, o Opts) (res Result, sessionGoneErr bool, err erro
 	})
 	var out output
 	parseErr := json.Unmarshal(LastJSONLine(stdout), &out)
+	if runErr == nil && parseErr != nil {
+		return Result{}, false, fmt.Errorf("claude printed no JSON result: %v (output starts %q)", parseErr, head(stdout, 200))
+	}
+	if gone, err := judge(runErr, out, parseErr == nil, o.SessionID != ""); err != nil {
+		return Result{}, gone, err
+	}
+	return Result{Reply: out.Result, SessionID: out.SessionID, SessionCostUSD: out.TotalCostUSD, Usage: out.Usage.usage()}, false, nil
+}
 
+// judge applies the error rules shared by Ask and AskStream to a finished
+// run and its result line (haveOut false when there was none). gone
+// reports a session that cannot be resumed.
+func judge(runErr error, out output, haveOut, resumed bool) (gone bool, err error) {
 	if runErr != nil {
 		msg := runErr.Error()
 		// A failure inside the run, such as a lapsed login, is the result text.
-		if parseErr == nil && out.IsError && out.Result != "" {
+		if haveOut && out.IsError && out.Result != "" {
 			msg = "claude: " + out.Result
 		}
 		var re *run.Error
 		gone := errors.As(runErr, &re) && !re.TimedOut && (sessionGone.MatchString(re.Stderr) || sessionGone.MatchString(out.Result))
-		return Result{}, gone, errors.New(msg)
-	}
-	if parseErr != nil {
-		return Result{}, false, fmt.Errorf("claude printed no JSON result: %v (output starts %q)", parseErr, head(stdout, 200))
+		return gone, errors.New(msg)
 	}
 	if out.IsError || (out.Subtype != "" && out.Subtype != "success") {
 		msg := out.Result
 		if msg == "" {
 			msg = "subtype " + out.Subtype
 		}
-		return Result{}, o.SessionID != "" && sessionGone.MatchString(out.Result), errors.New("claude: " + msg)
+		return resumed && sessionGone.MatchString(out.Result), errors.New("claude: " + msg)
 	}
-	res = Result{Reply: out.Result, SessionID: out.SessionID, SessionCostUSD: out.TotalCostUSD}
-	if u := out.Usage; u != nil {
-		res.Usage = &agui.TokenUsage{
-			InputTokens:           u.InputTokens,
-			OutputTokens:          u.OutputTokens,
-			CachedInputTokens:     u.CacheReadInputTokens,
-			CacheWriteInputTokens: u.CacheCreationInputTokens,
-		}
-	}
-	return res, false, nil
+	return false, nil
 }
 
 // LastJSONLine returns the last line of out that looks like a JSON object,

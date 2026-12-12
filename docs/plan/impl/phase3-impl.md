@@ -1,7 +1,7 @@
 # Phase 3 Implementation Plan: Spoken Replies, Streaming and Daily Use
 
 **PRD Reference:** `../main.md`
-**Status:** Not built. Plan matched 2026-12-12 to the Phase 1 and Phase 2 code as built (Phase 2 code review C1-C10 included), then reviewed twice the same day: `../reviews/phase3-review.md`. P15-P20 resolved 2026-12-12 on Brian's "Take all six" (suggested options), written into the tasks below.
+**Status:** Built 2026-12-12 and tested with fake tools only: Tasks 1 to 5 in full, Task 7's files and code (`deploy/` plist template and `deploy/launchd.sh`, the daily audio cleanup, the doctor tool-path WARN, `README.md`). Task 6 (warm whisper) not built, as planned: only if Task 8 shows it is needed. Brian's: Task 7's install and reboot check on the mini and Task 8 on the iPhone, with the steps and result tables in `../benchmarks/phase3-device.md` (which also records a real claude stream to check the parser). Plan matched 2026-12-12 to the Phase 1 and Phase 2 code as built, then reviewed twice the same day: `../reviews/phase3-review.md`. P15-P20 resolved 2026-12-12 on Brian's "Take all six" (suggested options), written into the tasks below.
 
 ## Overview
 

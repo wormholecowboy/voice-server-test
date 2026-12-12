@@ -2,15 +2,18 @@
 package run
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -96,11 +99,101 @@ func CmdOutput(ctx context.Context, o Opts) (stdout, stderr []byte, err error) {
 	if err == nil {
 		return outBuf.Bytes(), errBuf.Bytes(), nil
 	}
+	return outBuf.Bytes(), errBuf.Bytes(), runError(ctx, o, err, errBuf.String(), outBuf.Bytes())
+}
+
+// MaxLine is the longest stdout line Stream hands over. A Read of a large
+// file comes back from claude as one line, so this is far above 1 MB.
+var MaxLine = 16 << 20
+
+// Stream runs a tool like CmdOutput (SIGINT on cancel or timeout, then
+// WaitDelay, *Error on failure) but hands each stdout line to onLine as it
+// arrives, without its line ending. The slice is only valid during the
+// call. onLine must not block: the tool stalls when its stdout pipe fills.
+// A line longer than MaxLine is skipped with a log line.
+func Stream(ctx context.Context, o Opts, onLine func([]byte)) error {
+	if o.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, o.Timeout)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, o.Path, o.Args...)
+	cmd.Dir = o.Dir
+	cmd.Stdin = o.Stdin
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = o.WaitDelay
+	if cmd.WaitDelay == 0 {
+		cmd.WaitDelay = DefaultWaitDelay
+	}
+	// An io.Pipe, not StdoutPipe: exec then copies stdout itself and honours
+	// WaitDelay even if a child process keeps the pipe open.
+	pr, pw := io.Pipe()
+	cmd.Stdout = pw
+	errBuf := &tailBuffer{max: 64 << 10}
+	cmd.Stderr = errBuf
+
+	if err := cmd.Start(); err != nil {
+		pw.Close()
+		return runError(ctx, o, err, "", nil)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		readLines(pr, filepath.Base(o.Path), onLine)
+	}()
+	err := cmd.Wait()
+	pw.Close()
+	<-done
+	if err == nil {
+		return nil
+	}
+	return runError(ctx, o, err, errBuf.String(), nil)
+}
+
+// readLines reads r to the end and hands over each line.
+func readLines(r io.Reader, tool string, onLine func([]byte)) {
+	br := bufio.NewReaderSize(r, 64<<10)
+	var line []byte
+	skipping := false
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if !skipping {
+			if len(line)+len(chunk) > MaxLine+1 { // +1 for the newline
+				skipping = true
+				line = line[:0]
+				log.Printf("run: %s: skipped a stdout line over %d bytes", tool, MaxLine)
+			} else {
+				line = append(line, chunk...)
+			}
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if !skipping {
+			if l := bytes.TrimRight(line, "\r\n"); len(l) > 0 {
+				onLine(l)
+			}
+		}
+		line, skipping = line[:0], false
+		if cap(line) > 1<<20 {
+			line = nil // do not keep a huge buffer after one big line
+		}
+		if err != nil {
+			if err != io.EOF {
+				// Keep draining so the tool never blocks on a full pipe.
+				io.Copy(io.Discard, r)
+			}
+			return
+		}
+	}
+}
+
+func runError(ctx context.Context, o Opts, err error, stderr string, stdout []byte) error {
 	e := &Error{
 		Tool:     filepath.Base(o.Path),
 		ExitCode: -1,
-		Stderr:   tail(errBuf.String(), stderrTail),
-		Stdout:   outBuf.Bytes(),
+		Stderr:   tail(stderr, stderrTail),
+		Stdout:   stdout,
 		Timeout:  o.Timeout,
 		Err:      err,
 	}
@@ -112,7 +205,30 @@ func CmdOutput(ctx context.Context, o Opts) (stdout, stderr []byte, err error) {
 	if ctx.Err() != nil && !e.TimedOut {
 		e.Err = fmt.Errorf("%w (%v)", ctx.Err(), err)
 	}
-	return outBuf.Bytes(), errBuf.Bytes(), e
+	return e
+}
+
+// tailBuffer keeps the last max bytes written to it.
+type tailBuffer struct {
+	mu  sync.Mutex
+	max int
+	b   []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.b = append(t.b, p...)
+	if over := len(t.b) - t.max; over > 0 {
+		t.b = append(t.b[:0], t.b[over:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.b)
 }
 
 func tail(s string, n int) string {

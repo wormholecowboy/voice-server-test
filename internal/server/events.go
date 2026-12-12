@@ -1,0 +1,349 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wormholecowboy/voice-server-test/internal/agui"
+	"github.com/wormholecowboy/voice-server-test/internal/tts"
+	"github.com/wormholecowboy/voice-server-test/internal/turnlog"
+)
+
+// TurnKeep is how long a finished stream turn's events stay in memory,
+// for a phone that reconnects late. Its segment wavs go with them.
+const TurnKeep = 10 * time.Minute
+
+// pingEvery keeps an idle event stream open through proxies.
+const pingEvery = 15 * time.Second
+
+// writeGrace is how far each event-stream write pushes the write deadline,
+// so the server-wide WriteTimeout does not cut a long stream.
+const writeGrace = 30 * time.Second
+
+var turnIDPattern = regexp.MustCompile(`^t_[0-9A-Za-z_]+$`)
+
+// segmentName matches a segment wav (<runId>_<seq>.wav) and captures its runId.
+var segmentName = regexp.MustCompile(`^(t_[0-9]{8}T[0-9]{6}_[0-9a-f]{4})_[0-9]+\.wav$`)
+
+// registry holds the events of stream turns, by runId.
+type registry struct {
+	mu    sync.Mutex
+	turns map[string]*turnStream
+}
+
+// turnStream is one stream turn's events, kept as JSON so every
+// subscriber sends the same bytes.
+type turnStream struct {
+	id string
+
+	mu    sync.Mutex
+	evs   [][]byte
+	ended bool
+	wake  chan struct{} // closed and replaced on every event
+	files []string      // segment wavs, deleted when the turn leaves the registry
+	keep  string        // a segment that history still needs (a failed join)
+}
+
+func newRegistry() *registry { return &registry{turns: map[string]*turnStream{}} }
+
+// add registers a new turn under a fresh runId.
+func (r *registry) add() *turnStream {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for {
+		id := turnlog.NewTurnID()
+		if _, taken := r.turns[id]; !taken {
+			t := &turnStream{id: id, wake: make(chan struct{})}
+			r.turns[id] = t
+			return t
+		}
+	}
+}
+
+func (r *registry) get(id string) *turnStream {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.turns[id]
+}
+
+// remove drops a turn and deletes its segment wavs.
+func (r *registry) remove(id string) {
+	r.mu.Lock()
+	t := r.turns[id]
+	delete(r.turns, id)
+	r.mu.Unlock()
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	files, keep := t.files, t.keep
+	t.mu.Unlock()
+	for _, f := range files {
+		if f != keep {
+			if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+				log.Printf("server: remove segment: %v", err)
+			}
+		}
+	}
+}
+
+// publish appends an event and wakes subscribers without waiting on them.
+// It sets the timestamp if the event has none. Nothing is added after
+// RUN_FINISHED or RUN_ERROR.
+func (t *turnStream) publish(ev agui.Event) {
+	if ev.Timestamp == 0 {
+		ev.Timestamp = agui.Now()
+	}
+	b, err := json.Marshal(ev)
+	if err != nil {
+		log.Printf("server: %s: event: %v", t.id, err)
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ended {
+		return
+	}
+	t.evs = append(t.evs, b)
+	t.ended = ev.Type == agui.RunFinished || ev.Type == agui.RunError
+	close(t.wake)
+	t.wake = make(chan struct{})
+}
+
+// since returns the events from id n on, whether the turn has ended, and
+// a channel closed by the next event.
+func (t *turnStream) since(n int) ([][]byte, bool, <-chan struct{}) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var evs [][]byte
+	if n < len(t.evs) {
+		evs = t.evs[n:]
+	}
+	return evs, t.ended, t.wake
+}
+
+func (t *turnStream) addFile(path string) {
+	t.mu.Lock()
+	t.files = append(t.files, path)
+	t.mu.Unlock()
+}
+
+func (t *turnStream) keepFile(path string) {
+	t.mu.Lock()
+	t.keep = path
+	t.mu.Unlock()
+}
+
+// handleEvents streams a turn's events as Server-Sent Events: "id: <n>"
+// and "data: <event JSON>" per event, starting after the id in
+// Last-Event-ID or ?after= (the larger), ending after the last event.
+// No CORS header is ever set, so other sites cannot read the stream.
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	t := (*turnStream)(nil)
+	if turnIDPattern.MatchString(id) {
+		t = s.reg.get(id)
+	}
+	if t == nil {
+		writeErr(w, http.StatusNotFound, "unknown or expired turn", "")
+		return
+	}
+	after := -1
+	for _, v := range []string{r.Header.Get("Last-Event-ID"), r.URL.Query().Get("after")} {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > after {
+			after = n
+		}
+	}
+	next := after + 1
+	if evs, ended, _ := t.since(next); ended && len(evs) == 0 {
+		w.WriteHeader(http.StatusNoContent) // a browser stops reconnecting on 204
+		return
+	}
+
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	rc := http.NewResponseController(w)
+	write := func(s string) error {
+		rc.SetWriteDeadline(time.Now().Add(writeGrace)) // not supported by every writer; fine
+		if _, err := io.WriteString(w, s); err != nil {
+			return err
+		}
+		return rc.Flush()
+	}
+	if write("retry: 2000\n\n") != nil {
+		return
+	}
+	ping := time.NewTicker(s.ping)
+	defer ping.Stop()
+	for {
+		evs, ended, wake := t.since(next)
+		for _, b := range evs {
+			if write(fmt.Sprintf("id: %d\ndata: %s\n\n", next, b)) != nil {
+				return
+			}
+			next++
+		}
+		if ended {
+			return
+		}
+		select {
+		case <-wake:
+		case <-ping.C:
+			if write(": ping\n\n") != nil {
+				return
+			}
+		case <-r.Context().Done():
+			return
+		}
+	}
+}
+
+// ttsQueue speaks a stream turn's sentences in order (review P19 b): the
+// first sentence is a clip of its own; after that, each time Kokoro is
+// free, every sentence already complete goes into one clip. No sentence
+// waits for one that has not arrived.
+type ttsQueue struct {
+	s     *Server
+	ctx   context.Context
+	runID string
+	start time.Time
+	emit  func(agui.Event)
+	turn  *turnStream
+
+	mu      sync.Mutex
+	pending []string
+	closed  bool
+	stopped bool // a segment failed; the rest of the turn is not spoken
+	wake    chan struct{}
+	done    chan struct{}
+
+	// Written by the worker; read after done is closed.
+	seq        int
+	files      []string
+	texts      []string
+	ttsMS      int64
+	firstAudio int64
+	err        error
+}
+
+func (s *Server) newTTSQueue(ctx context.Context, runID string, start time.Time, emit func(agui.Event), turn *turnStream) *ttsQueue {
+	q := &ttsQueue{s: s, ctx: ctx, runID: runID, start: start, emit: emit, turn: turn,
+		wake: make(chan struct{}, 1), done: make(chan struct{})}
+	go q.work()
+	return q
+}
+
+// add queues a sentence. It never blocks.
+func (q *ttsQueue) add(sentence string) {
+	q.mu.Lock()
+	if !q.closed && !q.stopped {
+		q.pending = append(q.pending, sentence)
+	}
+	q.mu.Unlock()
+	q.poke()
+}
+
+func (q *ttsQueue) poke() {
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
+// finish waits until every queued sentence has been spoken.
+func (q *ttsQueue) finish() {
+	q.mu.Lock()
+	q.closed = true
+	q.mu.Unlock()
+	q.poke()
+	<-q.done
+}
+
+func (q *ttsQueue) work() {
+	defer close(q.done)
+	for {
+		q.mu.Lock()
+		var batch []string
+		if len(q.pending) > 0 && !q.stopped {
+			if q.seq == 0 {
+				batch, q.pending = q.pending[:1], q.pending[1:]
+			} else {
+				batch, q.pending = q.pending, nil
+			}
+		}
+		closed := q.closed
+		q.mu.Unlock()
+		if batch == nil {
+			if closed {
+				return
+			}
+			<-q.wake
+			continue
+		}
+		q.speak(strings.Join(batch, " "))
+	}
+}
+
+func (q *ttsQueue) speak(text string) {
+	speech := tts.SpeechText(text)
+	if speech == "" {
+		return
+	}
+	if q.seq == 0 {
+		q.emit(agui.Event{Type: agui.StepStarted, StepName: "tts"})
+	}
+	seq := q.seq
+	q.seq++
+	name := fmt.Sprintf("%s_%d.wav", q.runID, seq)
+	path := filepath.Join(q.s.cfg.DataDir, "audio", name)
+	if q.turn != nil {
+		q.turn.addFile(path)
+	}
+	t := time.Now()
+	_, err := q.s.tts.Speak(q.ctx, speech, path)
+	q.ttsMS += time.Since(t).Milliseconds()
+	if err != nil {
+		log.Printf("server: %s: segment %d: %v", q.runID, seq, err)
+		q.err = err
+		q.mu.Lock()
+		q.stopped, q.pending = true, nil
+		q.mu.Unlock()
+		return
+	}
+	if len(q.files) == 0 {
+		q.firstAudio = max(time.Since(q.start).Milliseconds(), 1)
+	}
+	q.files = append(q.files, path)
+	q.texts = append(q.texts, text)
+	q.emit(agui.NewCustom(agui.Audio, agui.AudioValue{Seq: seq, URL: "/audio/" + name, Text: text}))
+}
+
+// cleanSegments deletes segment wavs left by a server that stopped before
+// its turns left the registry, when the joined wav exists. At startup no
+// turn is running, so none of them is in use.
+func cleanSegments(dir string) {
+	files, _ := filepath.Glob(filepath.Join(dir, "t_*_*.wav"))
+	for _, f := range files {
+		m := segmentName.FindStringSubmatch(filepath.Base(f))
+		if m == nil {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, m[1]+".wav")); err == nil {
+			os.Remove(f)
+		}
+	}
+}

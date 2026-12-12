@@ -30,6 +30,7 @@ func bin(name string) string {
 
 type env struct {
 	cfg    *config.Config
+	s      *Server
 	srv    *httptest.Server
 	argsFn string
 }
@@ -58,9 +59,10 @@ func newEnv(t *testing.T, speaker Speaker) *env {
 		t.Cleanup(func() { sc.Close() })
 		speaker = sc
 	}
-	srv := httptest.NewServer(New(cfg, speaker).Handler())
+	s := New(cfg, speaker)
+	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	return &env{cfg: cfg, srv: srv, argsFn: argsFile}
+	return &env{cfg: cfg, s: s, srv: srv, argsFn: argsFile}
 }
 
 func form(t *testing.T, fields map[string]string, audio []byte) (*bytes.Buffer, string) {
@@ -133,8 +135,8 @@ func TestAudioTurnEndToEnd(t *testing.T) {
 		t.Fatalf("audioUrl = %q", url)
 	}
 	code, b := get(t, e.srv.URL+url)
-	if code != 200 || string(b) != "RIFF-fake-tts" {
-		t.Errorf("audio %d %q", code, b)
+	if code != 200 || len(b) < 44 || string(b[0:4]) != "RIFF" || string(b[8:12]) != "WAVE" {
+		t.Errorf("audio %d, %d bytes", code, len(b))
 	}
 	// Temp files are gone.
 	if left, _ := filepath.Glob(filepath.Join(e.cfg.DataDir, "tmp", "*")); len(left) != 0 {

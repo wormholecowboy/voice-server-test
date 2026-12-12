@@ -15,9 +15,10 @@ class El {
   fire(t, ev = {}) { for (const f of this.handlers[t] || []) f({ preventDefault() {}, stopPropagation() {}, button: 0, pointerId: 1, ...ev }); }
   querySelector(sel) { if (sel === '.talk-label') return (this.label ||= new El()); return null; }
   setPointerCapture() {}
-  play() { this.playing = true; return Promise.resolve(); }
+  play() { this.playing = true; if (this.id === 'player' && !this.src.startsWith('data:')) plays.push(this.src); return Promise.resolve(); }
   pause() { this.playing = false; }
 }
+export const plays = []; // what the player played, the silent unlock left out
 const els = {};
 const body = new El('body');
 const main = new El('main');
@@ -31,7 +32,29 @@ globalThis.document = {
 globalThis.window = globalThis;
 globalThis.confirm = () => true;
 const store = {};
-globalThis.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
+globalThis.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; }, removeItem: (k) => { delete store[k]; } };
+export { store };
+globalThis.location = { search: '' };
+globalThis.requestAnimationFrame = (f) => setTimeout(f, 0);
+
+// Fake EventSource: tests push events with ids, or fail it as the browser would.
+export const sources = [];
+globalThis.EventSource = class {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSED = 2;
+  constructor(url) { this.url = url; this.readyState = 0; this.onmessage = null; this.onerror = null; sources.push(this); }
+  close() { this.readyState = 2; }
+  push(ev, id) {
+    if (this.readyState === 2) throw new Error('push to a closed EventSource');
+    this.readyState = 1;
+    this.onmessage?.({ data: JSON.stringify(ev), lastEventId: id === undefined ? '' : String(id) });
+  }
+  fail(st) { this.readyState = st === 'CLOSED' ? 2 : 0; this.onerror?.({}); }
+};
+export const revoked = [];
+URL.createObjectURL = (b) => `blob:${b.path}`;
+URL.revokeObjectURL = (u) => { revoked.push(u); };
 Object.defineProperty(globalThis, "navigator", { value: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } }, configurable: true });
 globalThis.MediaRecorder = class {
   static isTypeSupported(t) { return t === 'audio/mp4'; }
@@ -52,13 +75,17 @@ globalThis.XMLHttpRequest = class {
 export const net = { history: () => [], calls: [] };
 globalThis.fetch = async (path, opts = {}) => {
   net.calls.push(path);
+  if (path.startsWith('/audio/')) {
+    if (net.audioFail) return { ok: false, status: 404, blob: async () => ({}) };
+    return { ok: true, status: 200, blob: async () => ({ path }) };
+  }
   let status = 200, body;
   if (path === '/api/info') body = { turnTimeoutMs: 950000 };
   else if (path === '/api/repos') body = [{ id: 'r1' }, { id: 'r2' }];
   else if (path.startsWith('/api/history')) body = await net.history(path);
   else if (path.includes('new-session')) { status = 204; body = undefined; }
   else status = 404;
-  return { status, statusText: '', text: async () => (body === undefined ? '' : JSON.stringify(body)) };
+  return { ok: status < 300, status, statusText: '', text: async () => (body === undefined ? '' : JSON.stringify(body)) };
 };
 
 export const tick = () => new Promise((r) => setTimeout(r, 0));

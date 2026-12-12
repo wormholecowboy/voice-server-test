@@ -9,10 +9,19 @@
 #   FAKE_CLAUDE_SLEEP      seconds to sleep before answering
 #   FAKE_CLAUDE_HOOK_LINE  if set, printed on stdout before the JSON (like a chatty repo hook)
 #   FAKE_CLAUDE_RESULT     reply text (default "Fake reply about **the repo**."; no quotes)
+# With --output-format stream-json it prints a recorded stream instead of the one json line:
+#   FAKE_CLAUDE_STREAM_FILE   lines to print (default testdata/claude-stream-text.jsonl)
+#   FAKE_CLAUDE_STREAM_DELAY  seconds between lines (default 0.05)
 if [ "$1" = "--version" ]; then
   echo "${FAKE_CLAUDE_VERSION:-2.1.300} (Claude Code)"
   exit 0
 fi
+stream=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--output-format" ] && [ "$a" = "stream-json" ]; then stream=1; fi
+  prev=$a
+done
 stdin=$(cat)
 if [ -n "$FAKE_CLAUDE_ARGS_FILE" ]; then
   for a in "$@"; do printf '%s\n' "$a" >> "$FAKE_CLAUDE_ARGS_FILE"; done
@@ -39,4 +48,13 @@ case "$FAKE_CLAUDE_MODE" in
     ;;
 esac
 if [ -n "$FAKE_CLAUDE_HOOK_LINE" ]; then echo "$FAKE_CLAUDE_HOOK_LINE"; fi
+if [ -n "$stream" ]; then
+  file=${FAKE_CLAUDE_STREAM_FILE:-$(dirname "$0")/../claude-stream-text.jsonl}
+  delay=${FAKE_CLAUDE_STREAM_DELAY:-0.05}
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '%s\n' "$line"
+    sleep "$delay" >/dev/null 2>&1 & wait $!
+  done < "$file"
+  exit 0
+fi
 echo '{"type":"result","subtype":"success","is_error":false,"result":"'"${FAKE_CLAUDE_RESULT:-Fake reply about **the repo**.}"'","session_id":"'"${FAKE_CLAUDE_SESSION:-sess-fake-1}"'","total_cost_usd":0.03,"usage":{"input_tokens":120,"output_tokens":30,"cache_read_input_tokens":1000,"cache_creation_input_tokens":50}}'

@@ -3,6 +3,7 @@ package turnlog
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -105,7 +106,7 @@ func TestLineShape(t *testing.T) {
 	vol := -12.5
 	ev := finished("ernie", "t_1", "s1")
 	ev.Result.MaxVolumeDB = &vol
-	ev.Usage = &agui.TokenUsage{InputTokens: 10, OutputTokens: 5}
+	ev.Usage = agui.TokenUsageList{{InputTokens: 10, OutputTokens: 5}}
 	Append(d, "ernie", ev)
 	Append(d, "ernie", failed("ernie", "t_2"))
 	ResetSession(d, "ernie")
@@ -127,6 +128,9 @@ func TestLineShape(t *testing.T) {
 			t.Errorf("RUN_FINISHED lacks %s", k)
 		}
 	}
+	if !strings.Contains(lines[0], `"usage":[{"inputTokens":10,"outputTokens":5}]`) {
+		t.Errorf("usage is not a list: %s", lines[0])
+	}
 	if !strings.Contains(lines[1], `"type":"RUN_ERROR"`) || !strings.Contains(lines[1], `"code":"stt"`) ||
 		!strings.Contains(lines[1], `"metadata":{"threadId":"ernie","runId":"t_2"`) {
 		t.Errorf("RUN_ERROR line: %s", lines[1])
@@ -146,5 +150,34 @@ func TestNewTurnID(t *testing.T) {
 	a, b := NewTurnID(), NewTurnID()
 	if !re.MatchString(a) || a == b {
 		t.Errorf("ids %q %q", a, b)
+	}
+}
+
+// A line written before Phase 3 has usage as one object. It must still
+// load, or history and --resume would lose it (review P15).
+func TestPhase1UsageObjectStillLoads(t *testing.T) {
+	d := t.TempDir()
+	old := `{"type":"RUN_FINISHED","timestamp":1765500000000,"threadId":"ernie","runId":"t_20251212T000000_abcd",` +
+		`"result":{"sessionId":"sess-old","transcript":"hi","reply":"yo","audio":"t_20251212T000000_abcd.wav","ms":{"total":5},"sessionCostUsd":0.01,"note":""},` +
+		`"usage":{"inputTokens":120,"outputTokens":30,"cachedInputTokens":1000}}`
+	os.MkdirAll(filepath.Dir(Path(d, "ernie")), 0o700)
+	os.WriteFile(Path(d, "ernie"), []byte(old+"\n"), 0o600)
+	got, err := Recent(d, "ernie", 10)
+	if err != nil || len(got) != 1 || len(got[0].Usage) != 1 || got[0].Usage[0].CachedInputTokens != 1000 {
+		t.Fatalf("recent = %+v, %v", got, err)
+	}
+	if s, _ := LastSession(d, "ernie"); s != "sess-old" {
+		t.Errorf("session = %q", s)
+	}
+	// A new line next to it writes a list.
+	ev := finished("ernie", "t_2", "sess-new")
+	ev.Usage = agui.TokenUsageList{{InputTokens: 1}}
+	Append(d, "ernie", ev)
+	data, _ := os.ReadFile(Path(d, "ernie"))
+	if !strings.Contains(string(data), `"usage":[{"inputTokens":1,"outputTokens":0}]`) {
+		t.Errorf("new line: %s", data)
+	}
+	if got, _ := Recent(d, "ernie", 10); len(got) != 2 {
+		t.Errorf("recent = %d lines", len(got))
 	}
 }

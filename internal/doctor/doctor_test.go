@@ -89,11 +89,34 @@ func TestTinyModelFails(t *testing.T) {
 
 func TestOldClaudeFails(t *testing.T) {
 	cfg, o, out := goodSetup(t)
-	t.Setenv("FAKE_CLAUDE_VERSION", "2.1.258")
+	t.Setenv("FAKE_CLAUDE_VERSION", "2.1.289")
 	if n := Run(context.Background(), cfg, o); n != 1 {
 		t.Fatalf("failed = %d:\n%s", n, out)
 	}
-	if !strings.Contains(out.String(), "older than 2.1.259") {
+	if !strings.Contains(out.String(), "older than 2.1.290") {
+		t.Errorf("output:\n%s", out)
+	}
+	out.Reset()
+	t.Setenv("FAKE_CLAUDE_VERSION", "2.1.290")
+	if n := Run(context.Background(), cfg, o); n != 0 {
+		t.Fatalf("2.1.290 failed = %d:\n%s", n, out)
+	}
+}
+
+func TestToolPaths(t *testing.T) {
+	cfg, o, out := goodSetup(t)
+	if Run(context.Background(), cfg, o); !strings.Contains(out.String(), "PASS  tool paths: all absolute") || strings.Contains(out.String(), "WARN  tool paths") {
+		t.Errorf("absolute paths:\n%s", out)
+	}
+	// A bare name that is on PATH still runs, but gets a WARN.
+	out.Reset()
+	t.Setenv("PATH", filepath.Dir(bin("claude"))+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cfg.Tools.Claude = "claude"
+	if n := Run(context.Background(), cfg, o); n != 0 {
+		t.Fatalf("WARN counted as a failure: %d\n%s", n, out)
+	}
+	want := `WARN  tool paths: claude is "claude", not an absolute path; launchd's PATH may not find it`
+	if !strings.Contains(out.String(), want) || strings.Count(out.String(), "tool paths") != 1 {
 		t.Errorf("output:\n%s", out)
 	}
 }
@@ -147,7 +170,7 @@ func TestCompareVersions(t *testing.T) {
 	cases := []struct {
 		a, b string
 		want int
-	}{{"2.1.259", "2.1.259", 0}, {"2.1.300", "2.1.259", 1}, {"2.10.0", "2.9.9", 1}, {"1.99.999", "2.0.0", -1}}
+	}{{"2.1.290", "2.1.290", 0}, {"2.1.300", "2.1.290", 1}, {"2.10.0", "2.9.9", 1}, {"1.99.999", "2.0.0", -1}}
 	for _, c := range cases {
 		if got := compareVersions(c.a, c.b); got != c.want {
 			t.Errorf("%s vs %s = %d", c.a, c.b, got)

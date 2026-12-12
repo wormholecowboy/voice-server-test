@@ -20,8 +20,10 @@ import (
 	"github.com/wormholecowboy/voice-server-test/internal/tts"
 )
 
-// MinClaudeVersion is the first Claude Code release with --permission-prompts none.
-const MinClaudeVersion = "2.1.259"
+// MinClaudeVersion is the oldest Claude Code the server supports: from
+// 2.1.290 a cut stream-json stream always ends with message_stop (2.1.259
+// added --permission-prompts none).
+const MinClaudeVersion = "2.1.290"
 
 // Smallest believable sizes for the model files, to catch an HTML error
 // page or a half download saved under the right name.
@@ -70,6 +72,7 @@ func Run(ctx context.Context, cfg *config.Config, o Opts) int {
 		{"kokoro model", fileCheck(cfg.Kokoro.Model, minKokoroModel)},
 		{"kokoro voices", fileCheck(cfg.Kokoro.Voices, minKokoroVoices)},
 	}
+	checks = append(checks, toolPathChecks(cfg.Tools)...)
 	for _, r := range cfg.Repos {
 		checks = append(checks, check{"repo " + r.ID + " is a git checkout", repoCheck(r.Path)})
 	}
@@ -131,6 +134,24 @@ func loginsCheck(logins []string) func(context.Context) (string, error) {
 		}
 		return fmt.Sprintf("%d login(s)", n), nil
 	}
+}
+
+// toolPathChecks warns for each tool given as a bare name. launchd does
+// not read shell profiles, so its PATH may not find it.
+func toolPathChecks(t config.Tools) []check {
+	var out []check
+	for _, tool := range []struct{ key, value string }{
+		{"ffmpeg", t.FFmpeg}, {"whisper", t.Whisper}, {"claude", t.Claude}, {"uv", t.UV},
+	} {
+		if !filepath.IsAbs(tool.value) {
+			msg := fmt.Sprintf("%s is %q, not an absolute path; launchd's PATH may not find it", tool.key, tool.value)
+			out = append(out, check{"tool paths", func(context.Context) (string, error) { return "", warning{msg} }})
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, check{"tool paths", func(context.Context) (string, error) { return "all absolute", nil }})
+	}
+	return out
 }
 
 // toolCheck runs path with one probe flag. If okWord is set, output that
