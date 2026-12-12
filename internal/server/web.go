@@ -4,6 +4,7 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 
@@ -20,16 +21,64 @@ func init() {
 
 // staticHandler serves the embedded app. index.html (at /) and sw.js are
 // sent with no-cache so a new build reaches the phone; everything else
-// may be cached, and the service worker refreshes it.
+// may be cached, and the service worker refreshes it. Paths under /api/
+// and /audio/ that no API route matched, and folder paths other than /,
+// get a JSON 404 instead of a file or a folder listing.
 func staticHandler() http.Handler {
 	fs := http.FileServerFS(web.Files)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/" || r.URL.Path == "/sw.js" {
+		p := r.URL.Path
+		if strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/audio/") || (p != "/" && strings.HasSuffix(p, "/")) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+			return
+		}
+		if p == "/" || p == "/sw.js" {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
 		fs.ServeHTTP(w, r)
 	})
 }
+
+// sameSite refuses requests that change something (any method but GET and
+// HEAD) when they come from another web site, so a page open in Safari on
+// the phone cannot start a turn through Tailscale Serve with Brian's login.
+// Browsers send Sec-Fetch-Site (Safari from 16.4); without it, an Origin
+// header must name this host. curl and scripts send neither and pass.
+func sameSite(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && crossSite(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-site request refused"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func crossSite(r *http.Request) bool {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
+		return site != "same-origin" && site != "none"
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return true // includes "null", sent by sandboxed and file pages
+	}
+	// Serve may pass the public host in X-Forwarded-Host and the local
+	// address in Host, so either may match.
+	for _, h := range []string{r.Host, r.Header.Get("X-Forwarded-Host")} {
+		if h != "" && strings.EqualFold(u.Host, h) {
+			return false
+		}
+	}
+	return true
+}
+
+// maxLoggedLogins caps how many refused logins are remembered for the log,
+// so random headers from a local process cannot grow memory without limit.
+const maxLoggedLogins = 100
 
 // LoginHeader is the header Tailscale Serve adds with the tailnet user's login.
 const LoginHeader = "Tailscale-User-Login"
@@ -48,7 +97,8 @@ func loginCheck(allowed []string, next http.Handler) http.Handler {
 	if len(set) == 0 {
 		return next
 	}
-	var logged sync.Map
+	var mu sync.Mutex
+	logged := map[string]bool{}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 			next.ServeHTTP(w, r)
@@ -60,9 +110,12 @@ func loginCheck(allowed []string, next http.Handler) http.Handler {
 			if key == "" {
 				key = "(no login header)"
 			}
-			if _, seen := logged.LoadOrStore(key, true); !seen {
-				log.Printf("server: refused login %s", key)
+			mu.Lock()
+			if !logged[key] && len(logged) < maxLoggedLogins {
+				logged[key] = true
+				log.Printf("server: refused login %q", key)
 			}
+			mu.Unlock()
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "not allowed"})
 			return
 		}

@@ -42,6 +42,9 @@ const maxField = 64 << 10
 
 var audioName = regexp.MustCompile(`^t_[0-9A-Za-z_]+\.wav$`)
 
+// clientIDPattern bounds the id the app sends with a turn.
+var clientIDPattern = regexp.MustCompile(`^[0-9A-Za-z_-]{1,64}$`)
+
 // Speaker makes reply audio. *tts.Sidecar implements it.
 type Speaker interface {
 	Speak(ctx context.Context, text, outPath string) (float64, error)
@@ -151,7 +154,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/turn", s.handleTurn)
 	mux.HandleFunc("GET /api/history", s.handleHistory)
 	mux.HandleFunc("GET /audio/{name}", s.handleAudio)
-	return loginCheck(s.cfg.AllowedLogins, mux)
+	return sameSite(loginCheck(s.cfg.AllowedLogins, mux))
 }
 
 type infoResponse struct {
@@ -271,6 +274,7 @@ type turnInput struct {
 	repo      string
 	text      string
 	audioPath string // upload saved in tmp/, "" for a text turn
+	clientID  string // optional id from the app, written into the log line
 }
 
 func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
@@ -333,6 +337,8 @@ func (s *Server) readTurnForm(r *http.Request) (turnInput, int, error) {
 			in.repo, err = readField(part)
 		case "text":
 			in.text, err = readField(part)
+		case "clientId":
+			in.clientID, err = readField(part)
 		case "audio":
 			if in.audioPath != "" {
 				err = errors.New("more than one audio file")
@@ -354,6 +360,9 @@ func (s *Server) readTurnForm(r *http.Request) (turnInput, int, error) {
 	}
 	if in.audioPath != "" && in.text != "" {
 		return in, http.StatusBadRequest, errors.New("send audio or text, not both")
+	}
+	if in.clientID != "" && !clientIDPattern.MatchString(in.clientID) {
+		return in, http.StatusBadRequest, errors.New("clientId must be 1 to 64 letters, digits, - or _")
 	}
 	return in, 0, nil
 }
@@ -408,7 +417,7 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput) (t
 		}
 		ms.Total = time.Since(start).Milliseconds()
 		ev := agui.Event{Type: agui.RunError, Message: err.Error(), Code: stage.Of(err),
-			Metadata: &agui.ErrorMetadata{ThreadID: repo.ID, RunID: runID, Transcript: resp.Transcript, MS: ms, MaxVolumeDB: maxVol}}
+			Metadata: &agui.ErrorMetadata{ThreadID: repo.ID, RunID: runID, Transcript: resp.Transcript, MS: ms, MaxVolumeDB: maxVol, ClientID: in.clientID}}
 		if lerr := turnlog.Append(s.cfg.DataDir, repo.ID, ev); lerr != nil {
 			log.Printf("server: %s %s: log failed turn: %v", repo.ID, runID, lerr)
 		}
@@ -496,7 +505,8 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput) (t
 	resp.MS = ms
 	ev := agui.Event{Type: agui.RunFinished, ThreadID: repo.ID, RunID: runID, Usage: res.Usage,
 		Result: &agui.TurnResult{SessionID: res.SessionID, Transcript: resp.Transcript, Reply: res.Reply,
-			Audio: audioFile, MS: ms, SessionCostUSD: res.SessionCostUSD, Note: resp.Note, MaxVolumeDB: maxVol}}
+			Audio: audioFile, MS: ms, SessionCostUSD: res.SessionCostUSD, Note: resp.Note, MaxVolumeDB: maxVol,
+			ClientID: in.clientID}}
 	if err := turnlog.Append(s.cfg.DataDir, repo.ID, ev); err != nil {
 		// Without the log line the next turn cannot resume this session.
 		log.Printf("server: %s %s: %v", repo.ID, runID, err)

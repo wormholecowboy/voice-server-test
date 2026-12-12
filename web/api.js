@@ -78,11 +78,13 @@ export function newSession(repo) {
 // sendTurn uploads one recording. It uses XMLHttpRequest, not fetch,
 // because only XHR says when the upload has finished: onUploaded fires
 // then, and the turn runs to the end on the server even if this request
-// is lost afterwards.
-export function sendTurn(repo, blob, mimeType, { onUploaded = () => {}, timeoutMs } = {}) {
+// is lost afterwards. clientId is written into the turn's history line,
+// so a lost request can find its own answer there (review C2).
+export function sendTurn(repo, blob, mimeType, { onUploaded = () => {}, timeoutMs, clientId } = {}) {
   return new Promise((resolve, reject) => {
     const form = new FormData();
     form.append('repo', repo);
+    if (clientId) form.append('clientId', clientId);
     form.append('audio', blob, (mimeType || blob.type).includes('mp4') ? 'turn.m4a' : 'turn.webm');
 
     const xhr = new XMLHttpRequest();

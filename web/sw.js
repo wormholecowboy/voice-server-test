@@ -2,18 +2,23 @@
 // cannot be reached. Bump CACHE_VERSION on every change to the web files,
 // or the phone keeps the old shell.
 //
+// The scripts and the stylesheet are fetched with ?v=<CACHE_VERSION>, so a
+// fresh app.js never runs against a stale api.js (review C9). Bump these
+// together: CACHE_VERSION and SHELL here, the ?v= in index.html, and the
+// ?v= on the import in app.js. A Go test checks that they match.
+//
 // Only GET requests for the shell are handled. /api/ and /audio/ are never
 // touched (no respondWith), so they go straight to the network: the Cache
 // API cannot store a POST, a turn can take 15 minutes, Safari's <audio>
 // sends Range requests, and Phase 3's event stream lives under /api/.
 
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v2';
 const CACHE = `shell-${CACHE_VERSION}`;
 const SHELL = [
   '/',
-  '/style.css',
-  '/app.js',
-  '/api.js',
+  '/style.css?v=2',
+  '/app.js?v=2',
+  '/api.js?v=2',
   '/manifest.webmanifest',
   '/icons/icon-180.png',
   '/icons/icon-192.png',
@@ -53,7 +58,7 @@ self.addEventListener('fetch', (event) => {
 // launch), it waits for the network.
 async function shell(event, req, url) {
   const cache = await caches.open(CACHE);
-  const key = url.pathname === '/index.html' ? '/' : url.pathname;
+  const key = url.pathname === '/index.html' ? '/' : url.pathname + url.search;
   const network = fetch(req).then((res) => {
     if (res.ok) {
       const copy = res.clone();
@@ -65,7 +70,9 @@ async function shell(event, req, url) {
   const cached = await cache.match(key);
   if (!cached) return network;
   const timer = new Promise((resolve) => setTimeout(() => resolve(cached), TIMEOUT_MS));
-  // A 5xx (Serve's 502 when voiceserver is down) counts as no network.
-  const fresh = network.then((res) => (res.status >= 500 ? cached : res), () => cached);
+  // A 5xx (Serve's 502 when voiceserver is down) counts as no network, and
+  // so does a 403 (a login that is not allowed), so the saved app opens and
+  // shows the reason (review C7).
+  const fresh = network.then((res) => (res.status >= 500 || res.status === 403 ? cached : res), () => cached);
   return Promise.race([fresh, timer]);
 }

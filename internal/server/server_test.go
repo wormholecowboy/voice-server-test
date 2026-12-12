@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -609,5 +611,105 @@ func TestLoginCheckOffWhenEmpty(t *testing.T) {
 	e := newEnv(t, failSpeaker{}) // no allowed_logins
 	if code, _ := get(t, e.srv.URL+"/api/repos"); code != 200 {
 		t.Errorf("no list but %d", code)
+	}
+}
+
+func TestCrossSiteRefused(t *testing.T) {
+	e := newEnv(t, failSpeaker{})
+	send := func(hdr map[string]string) int {
+		body, ct := form(t, map[string]string{"repo": "ernie", "text": "hi"}, nil)
+		req, _ := http.NewRequest("POST", e.srv.URL+"/api/turn", body)
+		req.Header.Set("Content-Type", ct)
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	host := strings.TrimPrefix(e.srv.URL, "http://")
+	cases := []struct {
+		name string
+		hdr  map[string]string
+		want int
+	}{
+		{"curl, no headers", nil, 200},
+		{"the app (same-origin)", map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": e.srv.URL}, 200},
+		{"another site", map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}, 403},
+		{"another tailnet host", map[string]string{"Sec-Fetch-Site": "same-site"}, 403},
+		{"old browser, other origin", map[string]string{"Origin": "https://evil.example"}, 403},
+		{"old browser, null origin", map[string]string{"Origin": "null"}, 403},
+		{"old browser, own origin", map[string]string{"Origin": "http://" + host}, 200},
+		{"behind Serve, forwarded host", map[string]string{"Origin": "https://mini.tail1.ts.net", "X-Forwarded-Host": "mini.tail1.ts.net"}, 200},
+	}
+	for _, c := range cases {
+		if got := send(c.hdr); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+	// New conversation is protected too; GETs are not affected.
+	req, _ := http.NewRequest("POST", e.srv.URL+"/api/repos/ernie/new-session", nil)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	resp, _ := http.DefaultClient.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Errorf("cross-site new-session %d", resp.StatusCode)
+	}
+	req, _ = http.NewRequest("GET", e.srv.URL+"/api/repos", nil)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	resp, _ = http.DefaultClient.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Errorf("cross-site GET %d", resp.StatusCode)
+	}
+}
+
+func TestClientIDLogged(t *testing.T) {
+	e := newEnv(t, failSpeaker{})
+	if code, _ := post(t, e, map[string]string{"repo": "ernie", "text": "hi", "clientId": "c-123_abc"}, nil); code != 200 {
+		t.Fatalf("turn %d", code)
+	}
+	t.Setenv("FAKE_CLAUDE_MODE", "error")
+	if code, _ := post(t, e, map[string]string{"repo": "ernie", "text": "hi", "clientId": "c-456"}, nil); code != 502 {
+		t.Fatalf("failing turn %d", code)
+	}
+	evs, _ := turnlog.Recent(e.cfg.DataDir, "ernie", 10)
+	if len(evs) != 2 || evs[0].Metadata == nil || evs[0].Metadata.ClientID != "c-456" || evs[1].Result.ClientID != "c-123_abc" {
+		t.Errorf("history = %+v", evs)
+	}
+	if code, m := post(t, e, map[string]string{"repo": "ernie", "text": "hi", "clientId": "bad id!"}, nil); code != 400 || m["stage"] != "upload" {
+		t.Errorf("bad clientId %d %v", code, m)
+	}
+}
+
+func TestStaticRefusesAPIAndFolders(t *testing.T) {
+	e := newEnv(t, failSpeaker{})
+	for _, p := range []string{"/api/nope", "/api/turn", "/audio/", "/icons/", "/audio/x/y"} {
+		code, b := get(t, e.srv.URL+p)
+		if code != 404 || !strings.Contains(string(b), `"error"`) {
+			t.Errorf("%s: %d %s", p, code, b)
+		}
+	}
+}
+
+func TestRefusedLoginLogCapped(t *testing.T) {
+	cfg := &config.Config{DataDir: t.TempDir(), Repos: []config.Repo{{ID: "ernie", Path: t.TempDir()}},
+		AllowedLogins: []string{"brian@example.com"}}
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	h := New(cfg, failSpeaker{}).Handler()
+	for i := 0; i < maxLoggedLogins+50; i++ {
+		for j := 0; j < 2; j++ { // the same login twice is logged once
+			req := httptest.NewRequest("GET", "/api/repos", nil)
+			req.Header.Set(LoginHeader, fmt.Sprintf("x%d@example.com", i))
+			h.ServeHTTP(httptest.NewRecorder(), req)
+		}
+	}
+	if n := strings.Count(buf.String(), "refused login"); n != maxLoggedLogins {
+		t.Errorf("logged %d refused logins, want %d", n, maxLoggedLogins)
 	}
 }

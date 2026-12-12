@@ -41,6 +41,7 @@ Open http://localhost:8089 in Safari or Chrome on the Mac, allow the mic, hold t
    Expect **200**: Serve replaced the made-up header with your login. **403** means a client's header got through; stop and tell Claude.
    If a request you expect to pass gets 403, the server log shows the refused login once (`refused login ...`), which tells you the exact spelling to put in `allowed_logins`.
 7. Local scripts now need your login: `LOGIN=you@example.com ./scripts/phase1-timing.sh`.
+8. Check that the app's own requests get through Serve: open `https://<mini-name>.<tailnet>.ts.net` in a browser on the laptop and press **New conversation**. Expect "New conversation started". If it shows an error and the server log shows a 403 with "cross-site request refused", Serve passed a different host than the page's own; tell Claude. The server refuses a POST whose `Origin` does not match the host, so other web pages cannot start turns (review C1).
 
 ## Task 8: iPhone test
 

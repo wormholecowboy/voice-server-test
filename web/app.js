@@ -2,7 +2,7 @@
 // Every UI change goes through setState. Nothing from the server or Claude
 // is ever parsed as HTML: rows are built with createElement and textContent.
 
-import { ApiError, getHistory, getInfo, getRepos, newSession, sendTurn } from './api.js';
+import { ApiError, getHistory, getInfo, getRepos, newSession, sendTurn } from './api.js?v=2';
 
 const STATES = ['idle', 'recording', 'sending', 'thinking', 'speaking', 'error'];
 const TYPES = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'];
@@ -11,7 +11,6 @@ const MAX_RECORDING_MS = 120000;
 const FALLBACK_TURN_TIMEOUT_MS = 950000; // the server's WriteTimeout at the default settings
 const CLIENT_MARGIN_MS = 30000;
 const CATCH_UP_EVERY_MS = 5000;
-const CLOCK_SLACK_MS = 3000; // the phone's and the mini's clocks can differ a little
 const HISTORY_N = 50;
 // 50 ms of silence, used once to let later replies play without a new tap.
 const SILENT_WAV =
@@ -37,9 +36,11 @@ let state = 'idle';
 let turnTimeoutMs = FALLBACK_TURN_TIMEOUT_MS;
 let repos = [];
 let historyRepo = '';
-let newestSeenTs = 0; // newest history timestamp shown for historyRepo
-// pending is the turn being waited on: {repo, pressedAt, uploaded, done}.
+let localAdds = 0; // rows this app added to the history list itself (review C6)
+// pending is the turn being waited on:
+// {repo, clientId, pressedAt, uploaded, done, lost, prev}.
 let pending = null;
+let playing = null; // the clip playing: {kind: 'reply'|'history', label?}
 
 // ---------- state machine ----------
 
@@ -62,7 +63,7 @@ function render(detail) {
     error: detail.status ?? 'Something went wrong',
   }[state];
   el.status.textContent = text;
-  el.stop.hidden = state !== 'speaking';
+  syncStop();
   el.talk.disabled = repos.length === 0;
   el.talk.querySelector('.talk-label').textContent =
     state === 'recording' ? 'Release to send' : 'Hold to talk';
@@ -70,6 +71,12 @@ function render(detail) {
 
 function setStatus(text) {
   el.status.textContent = text;
+}
+
+// Stop follows the clip, not the state: a history clip can play while a
+// turn is still thinking (review C4).
+function syncStop() {
+  el.stop.hidden = !playing;
 }
 
 // ---------- screen wake lock (Task 5) ----------
@@ -170,16 +177,22 @@ async function loadHistory() {
   const repo = currentRepo();
   if (!repo) return;
   historyRepo = repo;
+  const addsBefore = localAdds;
   let evs;
   try {
     evs = await getHistory(repo, HISTORY_N);
   } catch (err) {
-    if (repo === currentRepo()) setStatus(`History: ${errorText(err)}`);
+    if (repo === currentRepo() && !micBusy() && (state === 'idle' || state === 'error')) setStatus(`History: ${errorText(err)}`);
     return;
   }
   if (repo !== currentRepo()) return; // picked another repo meanwhile
+  // A row added while this load was out may be missing from its answer, so
+  // ask again rather than drop that row (review C6).
+  if (localAdds !== addsBefore) {
+    loadHistory();
+    return;
+  }
   el.history.replaceChildren();
-  newestSeenTs = 0;
   for (const ev of (evs || []).slice().reverse()) addHistoryRow(ev, false);
   scrollToEnd();
 }
@@ -232,9 +245,16 @@ function addHistoryRow(ev, scroll = true) {
   } else {
     return;
   }
-  if (ev.timestamp > newestSeenTs) newestSeenTs = ev.timestamp;
   el.history.append(li);
   if (scroll) scrollToEnd();
+}
+
+// addLocalRow adds a row this app knows about before history does: a
+// turn's answer or a new conversation.
+function addLocalRow(repo, ev) {
+  if (repo !== historyRepo) return;
+  localAdds++;
+  addHistoryRow(ev);
 }
 
 function rowMeta(ts, audioName) {
@@ -286,7 +306,7 @@ el.newSession.addEventListener('click', async () => {
   if (!confirm(`Start a new conversation for ${repo}?`)) return;
   try {
     await newSession(repo);
-    if (repo === historyRepo) addHistoryRow({ type: 'CUSTOM', name: 'voice.sessionReset', timestamp: Date.now() });
+    addLocalRow(repo, { type: 'CUSTOM', name: 'voice.sessionReset', timestamp: Date.now() });
     if (state === 'idle' || state === 'error') setState('idle', { status: 'New conversation started' });
   } catch (err) {
     if (state === 'idle' || state === 'error') setState('error', { status: errorText(err) });
@@ -303,9 +323,14 @@ function clearTurnView() {
   el.reply.replaceChildren();
 }
 
-function showTranscript(t) {
-  el.transcript.textContent = t ? `You: ${t}` : '';
-  el.transcript.hidden = !t;
+// showTranscript labels an answer from a repo other than the one picked
+// now, so repo A's answer never reads as repo B's (review C5).
+function showTranscript(t, repo) {
+  const other = repo && repo !== currentRepo() ? repo : '';
+  let text = t ? `You: ${t}` : '';
+  if (other) text = t ? `In ${other}. ${text}` : `Answer from ${other}`;
+  el.transcript.textContent = text;
+  el.transcript.hidden = !text;
 }
 
 function showReply(text, note, audioMissing) {
@@ -345,6 +370,24 @@ let recTimer = 0;
 let discardRecording = false;
 let audioUnlocked = false;
 
+// micBusy is true from a press until its recording has been handed off.
+// An answer that lands then goes to history only, so it never plays over
+// the new recording or changes its state (review C3).
+function micBusy() {
+  return pressing || recorder !== null || state === 'recording';
+}
+
+// settle ends a press that sent nothing. If an earlier turn is still being
+// waited on, the screen goes back to it rather than to idle (review C3).
+function settle(next, status) {
+  if (pending && !pending.done) {
+    const wait = `Thinking in ${pending.repo}…`;
+    setState('thinking', { status: status ? `${status}. ${wait}` : wait });
+    return;
+  }
+  setState(next, { status });
+}
+
 function pickType() {
   if (typeof MediaRecorder === 'undefined') return null;
   return TYPES.find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
@@ -363,7 +406,7 @@ el.talk.addEventListener('pointerdown', async (e) => {
   if (!repo) return;
   const mimeType = pickType();
   if (mimeType === null || !navigator.mediaDevices?.getUserMedia) {
-    setState('error', { status: 'This browser cannot record audio' });
+    settle('error', 'This browser cannot record audio');
     return;
   }
   pressing = true;
@@ -373,9 +416,9 @@ el.talk.addEventListener('pointerdown', async (e) => {
   } catch {
     // capture is a nicety; recording still works without it
   }
-  stopCatchUp();
+  // A turn still being waited on is kept: it is replaced only when this
+  // press actually sends a recording (review C3).
   stopAudio();
-  pending = null; // a new press replaces any turn still being waited on
 
   let stream;
   try {
@@ -385,7 +428,7 @@ el.talk.addEventListener('pointerdown', async (e) => {
   } catch (err) {
     if (press !== pressSeq) return; // a newer press owns the button now
     pressing = false;
-    setState('error', { status: `Microphone: ${err.message || err.name}` });
+    settle('error', `Microphone: ${err.message || err.name}`);
     return;
   }
   if (press !== pressSeq) {
@@ -396,7 +439,7 @@ el.talk.addEventListener('pointerdown', async (e) => {
   if (!pressing) {
     // Released (or the permission prompt took the touch) before the mic opened.
     closeMic(stream);
-    setState('idle');
+    settle('idle');
     return;
   }
   micStream = stream;
@@ -408,7 +451,7 @@ el.talk.addEventListener('pointerdown', async (e) => {
     closeMic(stream);
     micStream = null;
     pressing = false;
-    setState('error', { status: `Recorder: ${err.message}` });
+    settle('error', `Recorder: ${err.message}`);
     return;
   }
   recorder.addEventListener('dataavailable', (ev) => {
@@ -467,11 +510,11 @@ function onRecorderStop(repo) {
   closeMic(micStream); // before any reply plays (iOS earpiece bug)
   micStream = null;
   if (discardRecording) {
-    setState('idle', { status: 'Recording stops if the app is closed' });
+    settle('idle', 'Recording stops if the app is closed');
     return;
   }
   if (ms < MIN_RECORDING_MS || blob.size === 0) {
-    setState('idle', { status: 'Hold to talk (hold the button while you speak)' });
+    settle('idle', pending && !pending.done ? 'Too short to send' : 'Hold to talk (hold the button while you speak)');
     return;
   }
   sendRecording(repo, blob, type);
@@ -483,11 +526,30 @@ function pendingRepo() {
   return pending ? pending.repo : '';
 }
 
+function newClientId() {
+  if (window.crypto.randomUUID) return window.crypto.randomUUID();
+  const b = window.crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
 function sendRecording(repo, blob, type) {
-  const turn = { repo, pressedAt: Date.now(), uploaded: false, done: false };
+  // The turn being waited on, if any, stays known as prev: if this send is
+  // refused because that turn is still running, the screen goes back to it.
+  const prev = pending && !pending.done ? pending : null;
+  const turn = {
+    repo,
+    clientId: newClientId(),
+    pressedAt: Date.now(),
+    uploaded: false,
+    done: false,
+    lost: false,
+    prev,
+  };
+  if (prev) stopCatchUp();
   pending = turn;
   setState('sending');
   sendTurn(repo, blob, type, {
+    clientId: turn.clientId,
     timeoutMs: turnTimeoutMs + CLIENT_MARGIN_MS,
     onUploaded: () => {
       turn.uploaded = true;
@@ -499,62 +561,88 @@ function sendRecording(repo, blob, type) {
   );
 }
 
-function turnAnswered(turn, resp) {
-  const name = resp.audioUrl ? resp.audioUrl.replace(/^\/audio\//, '') : '';
-  const ev = {
-    type: 'RUN_FINISHED',
-    timestamp: Date.now(),
-    runId: resp.runId,
-    result: { transcript: resp.transcript, reply: resp.reply, audio: name, note: resp.note },
-  };
-  if (turn.done) return;
+// finishTurn marks a turn done. It returns true when the turn owns the
+// screen and may show its answer: it is the one being waited on and no
+// press is recording over it.
+function finishTurn(turn) {
   turn.done = true;
-  if (turn.repo === historyRepo) addHistoryRow(ev);
-  if (pending !== turn) return; // a newer press took over the screen
+  turn.prev = null;
+  if (pending !== turn) return false; // a newer send took over the screen
   pending = null;
   stopCatchUp();
-  showTranscript(resp.transcript);
-  showReply(resp.reply, resp.note, !resp.audioUrl);
-  if (resp.audioUrl) playAudio(resp.audioUrl, { kind: 'reply' });
+  if (micBusy()) return false; // the answer is in history; the press goes on
+  return true;
+}
+
+function showAnswer(turn, r) {
+  showTranscript(r.transcript, turn.repo);
+  showReply(r.reply, r.note, !r.audio);
+  if (r.audio) playAudio(`/audio/${encodeURIComponent(r.audio)}`, { kind: 'reply' });
   else setState('idle');
+}
+
+function showFailure(turn, transcript, err) {
+  if (transcript || turn.repo !== currentRepo()) showTranscript(transcript, turn.repo);
+  setState('error', { status: errorText(err) });
+}
+
+function turnAnswered(turn, resp) {
+  if (turn.done) return;
+  const name = resp.audioUrl ? resp.audioUrl.replace(/^\/audio\//, '') : '';
+  const result = { transcript: resp.transcript, reply: resp.reply, audio: name, note: resp.note, clientId: turn.clientId };
+  addLocalRow(turn.repo, { type: 'RUN_FINISHED', timestamp: Date.now(), runId: resp.runId, result });
+  if (!finishTurn(turn)) return;
+  showAnswer(turn, result);
 }
 
 function turnFailed(turn, err) {
   if (turn.done) return;
-  if (err instanceof ApiError && err.stage === 'network') {
+  const api = err instanceof ApiError;
+  if (api && err.stage === 'network') {
     if (turn.uploaded) {
       // The mini has the recording and runs the turn to the end, so the
       // answer will show up in history (review P10).
+      turn.lost = true;
       if (pending === turn) startCatchUp(turn);
       return;
     }
-    turn.done = true;
-    if (pending !== turn) return;
-    pending = null;
+    if (!finishTurn(turn)) return;
     setState('error', { status: `Couldn't send: ${errorText(err)}` });
     return;
   }
-  turn.done = true;
-  if (err instanceof ApiError && err.runId && turn.repo === historyRepo) {
-    addHistoryRow({
+  // Refused because the earlier turn in this repo is still running: go back
+  // to waiting on that one (review C3).
+  const prev = turn.prev;
+  if (api && err.status === 409 && pending === turn && prev && !prev.done) {
+    turn.done = true;
+    turn.prev = null;
+    pending = prev;
+    if (!micBusy()) setState('thinking', { status: errorText(err) });
+    if (prev.lost) startCatchUp(prev);
+    return;
+  }
+  if (api && err.runId) {
+    addLocalRow(turn.repo, {
       type: 'RUN_ERROR',
       timestamp: Date.now(),
       code: err.stage,
       message: err.message,
-      metadata: { transcript: err.transcript },
+      metadata: { transcript: err.transcript, clientId: turn.clientId },
     });
   }
-  if (pending !== turn) return;
-  pending = null;
-  if (err instanceof ApiError && err.transcript) showTranscript(err.transcript);
-  if (err instanceof ApiError && err.status === 409) {
+  if (!finishTurn(turn)) return;
+  if (api && err.status === 409) {
+    if (err.transcript) showTranscript(err.transcript, turn.repo);
     setState('idle', { status: errorText(err) });
     return;
   }
-  setState('error', { status: errorText(err) });
+  showFailure(turn, api ? err.transcript : '', err);
 }
 
 // ---------- catching up on a lost turn (review P10) ----------
+// The answer is found by the clientId the app sent with the turn, which the
+// server writes into the turn's history line (review C2), so neither
+// clock nor a history reload can make it miss or take another turn's line.
 
 let catchUpTimer = 0;
 let catchUpTurn = null;
@@ -564,7 +652,7 @@ function startCatchUp(turn) {
   if (catchUpTurn === turn) return;
   stopCatchUp();
   catchUpTurn = turn;
-  setState('thinking', { status: `Waiting for the answer in ${turn.repo}…` });
+  if (!micBusy()) setState('thinking', { status: `Waiting for the answer in ${turn.repo}…` });
   catchUpTimer = setInterval(catchUpTick, CATCH_UP_EVERY_MS);
   catchUpTick();
 }
@@ -583,54 +671,48 @@ async function catchUpTick() {
     return;
   }
   if (Date.now() - turn.pressedAt > turnTimeoutMs) {
-    stopCatchUp();
-    turn.done = true;
-    pending = null;
+    if (!finishTurn(turn)) return;
     setState('error', { status: 'No answer yet. Check history later' });
     return;
   }
   catchUpBusy = true;
   let evs;
   try {
-    evs = await getHistory(turn.repo, 5);
+    evs = await getHistory(turn.repo, 10);
   } catch {
     return; // still unreachable; try again next tick
   } finally {
     catchUpBusy = false;
   }
   if (catchUpTurn !== turn || turn.done) return;
-  const after = Math.max(turn.pressedAt - CLOCK_SLACK_MS, turn.repo === historyRepo ? newestSeenTs : 0);
   const ev = (evs || []).find(
-    (e) => (e.type === 'RUN_FINISHED' || e.type === 'RUN_ERROR') && e.timestamp > after,
+    (e) =>
+      (e.type === 'RUN_FINISHED' && e.result?.clientId === turn.clientId) ||
+      (e.type === 'RUN_ERROR' && e.metadata?.clientId === turn.clientId),
   );
   if (!ev) return;
-  stopCatchUp();
-  turn.done = true;
-  pending = null;
-  if (turn.repo === historyRepo) addHistoryRow(ev);
+  addLocalRow(turn.repo, ev);
+  if (!finishTurn(turn)) return;
   if (ev.type === 'RUN_FINISHED') {
-    const r = ev.result || {};
-    showTranscript(r.transcript);
-    showReply(r.reply, r.note, !r.audio);
-    if (r.audio) playAudio(`/audio/${encodeURIComponent(r.audio)}`, { kind: 'reply' });
-    else setState('idle');
+    showAnswer(turn, ev.result || {});
   } else {
     const md = ev.metadata || {};
-    showTranscript(md.transcript);
-    const err = new ApiError(ev.message || 'failed', { stage: ev.code || '' });
-    setState('error', { status: errorText(err) });
+    showFailure(turn, md.transcript, new ApiError(ev.message || 'failed', { stage: ev.code || '' }));
   }
 }
 
 // ---------- playback (Task 5) ----------
 
-let playing = null; // {kind: 'reply'|'history', label?}
 
+// A reply plays in the speaking state. A history clip changes the state only
+// when nothing else is going on, so a turn's "Thinking…" and wake lock stay
+// while it plays (review C4).
 function playAudio(url, what) {
   playing = what;
   const a = el.player;
   a.src = url;
-  setState('speaking');
+  if (what.kind === 'reply' || state === 'idle' || state === 'error' || state === 'speaking') setState('speaking');
+  else syncStop();
   const p = a.play();
   // A newer playAudio aborts this play(); its rejection is not the new clip's.
   if (p && p.catch) p.catch(() => {
@@ -639,30 +721,37 @@ function playAudio(url, what) {
 }
 
 function audioFailed() {
-  if (state !== 'speaking' || !playing) return;
+  if (!playing) return;
   const what = playing;
   playing = null;
+  syncStop();
   if (what.kind === 'history') {
     if (what.label) what.label.textContent = 'Audio expired';
-    setState('idle');
-    return;
+  } else {
+    el.note.textContent = [el.note.textContent, '(audio failed)'].filter(Boolean).join(' ');
+    el.note.hidden = false;
   }
-  el.note.textContent = [el.note.textContent, '(audio failed)'].filter(Boolean).join(' ');
-  el.note.hidden = false;
-  setState('idle');
+  clipEnded();
+}
+
+// clipEnded leaves the speaking state; any other state belongs to a turn.
+function clipEnded() {
+  if (state === 'speaking') setState('idle');
 }
 
 function stopAudio() {
   if (!playing) return;
   playing = null;
   el.player.pause();
-  if (state === 'speaking') setState('idle');
+  syncStop();
+  clipEnded();
 }
 
 el.player.addEventListener('ended', () => {
   if (!playing) return;
   playing = null;
-  if (state === 'speaking') setState('idle');
+  syncStop();
+  clipEnded();
 });
 el.player.addEventListener('error', () => {
   if (playing) audioFailed();

@@ -76,6 +76,9 @@ type TurnResult struct {
 	SessionCostUSD float64  `json:"sessionCostUsd"`
 	Note           string   `json:"note"`
 	MaxVolumeDB    *float64 `json:"maxVolumeDb,omitempty"`
+	// ClientID is the id the app sent with the turn, so it can find this
+	// line in history when the phone lost the answer.
+	ClientID string `json:"clientId,omitempty"`
 }
 
 // ErrorMetadata carries a failed turn's details. RUN_ERROR has no
@@ -86,6 +89,7 @@ type ErrorMetadata struct {
 	Transcript  string   `json:"transcript"`
 	MS          Timings  `json:"ms"`
 	MaxVolumeDB *float64 `json:"maxVolumeDb,omitempty"`
+	ClientID    string   `json:"clientId,omitempty"`
 }
 
 // Timings are milliseconds per stage. A stage that did not run is absent.
