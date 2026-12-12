@@ -1,7 +1,7 @@
 # Phase 2 Implementation Plan: iPhone PWA and Tailscale Serve
 
 **PRD Reference:** `../main.md`
-**Status:** Ready for Implementation. Updated 2026-12-12 to match the Phase 1 code as built (commit 73a684c). Reviewed 2026-12-12: `../reviews/phase2-review.md` (open concerns P10-P14).
+**Status:** Ready for Implementation. Updated 2026-12-12 to match the Phase 1 code as built (commit 73a684c). Reviewed 2026-12-12: `../reviews/phase2-review.md` (open concerns P10-P14). Screen wake lock added 2026-12-12 on Brian's ask (Task 5).
 
 ## Overview
 
@@ -19,7 +19,7 @@ Still whole-reply-at-once. Streaming comes in Phase 3.
 **Dependencies:**
 - Phase 1 built: `POST /api/turn`, `GET /api/repos`, `GET /api/history`, `GET /audio/{name}`, `GET /healthz` (see "Phase 1 as built" below)
 - Tailscale on the mini and the iPhone, same tailnet, MagicDNS and HTTPS certificates turned on in the tailnet admin console
-- iPhone Safari (iOS 17 or later assumed)
+- iPhone Safari (iOS 17 or later assumed). The screen wake lock (Task 5) only works in a home-screen app from iOS 18.4; on older versions the app still works and the screen may dim and lock as usual
 - No JS framework, no bundler, no npm. Plain HTML, CSS and ES modules
 
 **Needs Mac mini:** Task 7 (Tailscale Serve). **Needs iPhone:** Task 8 (real-device test). Tasks 1 to 6 can be built anywhere and checked in a desktop browser against `localhost`.
@@ -93,6 +93,8 @@ voice-server-test/
 - [MDN MediaRecorder](https://developer.mozilla.org/en-US/docs/Web/API/MediaRecorder) -- `isTypeSupported`, `dataavailable`, `stop`
 - [Tailscale Serve](https://tailscale.com/kb/1312/serve) -- `tailscale serve --bg`, HTTPS on `*.ts.net`
 - [Tailscale HTTPS certificates](https://tailscale.com/kb/1153/enabling-https) -- turning on certificates in the admin console
+- [MDN Screen Wake Lock API](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Wake_Lock_API) -- `navigator.wakeLock.request('screen')`, the `release` event, re-requesting on `visibilitychange`
+- [Safari 18.4 release notes](https://developer.apple.com/documentation/safari-release-notes/safari-18_4-release-notes) -- "Fixed Wake Lock API for Home Screen Web Apps" (WebKit bug 254545)
 - [WebKit: web apps on the home screen](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/) -- manifest and standalone behaviour on iOS
 
 ---
@@ -267,10 +269,16 @@ grep -q 'setPointerCapture' web/app.js && echo "PASS: pointer capture"
 - IMPLEMENT: a Stop button that pauses audio and returns to `idle`.
 - IMPLEMENT: if `play()` rejects or the `<audio>` element fires `error`, show "(audio failed)" next to the reply and go back to `idle`, so the UI never stays in `speaking`. (With the fake tools the audio is always a placeholder that fails to play.)
 - GOTCHA: on iOS the ring/silent switch mutes Web Audio but not an `<audio>` element, so play replies through the `<audio>` element, never Web Audio. The unlock above is about autoplay, not the switch. Check both switch positions in Task 8.
+- IMPLEMENT: screen wake lock (Brian, 2026-12-12), so the screen does not dim and lock during a long turn. Hold it from `recording` through `sending`, `thinking` and `speaking`, and release it when the state goes back to `idle` or `error`. Do this in `setState`, in one place: `wantLock = state not in {idle, error}`; if `wantLock` and no lock is held, call `navigator.wakeLock.request('screen')` and keep the sentinel; if not `wantLock`, call `sentinel.release()` and drop it. Clear the sentinel in its `release` event, because iOS releases it by itself whenever the app is hidden.
+- IMPLEMENT: on `visibilitychange` to visible, if `wantLock` is still true (a turn is still pending, which is the case P10's history check covers), request the lock again. Recording is discarded when the app is hidden (Task 4), so a return never resumes `recording`.
+- IMPLEMENT: feature-check `'wakeLock' in navigator`, and catch a rejected `request()` (the page must be visible, and the browser may refuse it): log it to the console and go on with no lock. Never show an error for it.
+- GOTCHA: the lock only keeps the screen on while the app is in front. It does not stop iOS from suspending the app when Brian switches away or presses the side button, so it lowers the chance of losing an answer but does not replace the history check for P10.
+- GOTCHA: in a home-screen app the lock only works from iOS 18.4 (WebKit bug 254545, fixed in Safari 18.4). Before that, `request()` can succeed and still not keep the screen on. Nothing to work around; Task 8 notes the iOS version.
 
 **Validation:**
 ```bash
 grep -q 'textContent' web/app.js && ! grep -nE 'innerHTML|outerHTML|insertAdjacentHTML|document\.write' web/*.js && echo "PASS: no HTML injection"
+grep -q "wakeLock.request('screen')" web/app.js && grep -q 'visibilitychange' web/app.js && echo "PASS: wake lock held and re-requested"
 ```
 
 ---
@@ -368,7 +376,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'Tailscale-User-Login: <brian-login>
 
 **Implementation Details:**
 - IMPLEMENT: with Tailscale on, open the `ts.net` address in Safari, Share -> Add to Home Screen, open from the icon.
-- IMPLEMENT: run the checklist below and write results to `docs/plan/benchmarks/phase2-device.md` (iOS version, what worked, any quirks, time from release to first sound for 5 turns).
+- IMPLEMENT: run the checklist below and write results to `docs/plan/benchmarks/phase2-device.md` (iOS version, which decides whether the wake lock works, what worked, any quirks, time from release to first sound for 5 turns).
 
 **Validation (manual checklist):**
 - Opens full screen from the home-screen icon (no Safari bar)
@@ -383,6 +391,8 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'Tailscale-User-Login: <brian-login>
 - "New conversation": the divider shows, and the next answer does not remember the earlier turns
 - A turn that takes over a minute (ask Claude to read several files) still comes back; then lock the screen during one and note what the app shows on return (review P10)
 - Switching to another app while recording stops the recording with the message
+- During a turn that takes longer than the phone's Auto-Lock time (Settings -> Display & Brightness), the screen stays on; once the reply has played and the app is idle, the screen dims and locks as usual
+- Switch to another app during a long turn and come back: the screen stays on again for the rest of the turn
 - With Tailscale off on the phone, the app shows a clear network error
 
 ---

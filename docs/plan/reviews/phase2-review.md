@@ -44,6 +44,10 @@ Checked by running: Go 1.22 `ServeMux` with `GET /` next to the Phase 1 routes (
 - Task 8: added a long turn (over a minute) and a screen lock mid-turn.
 - Status line: links this review.
 
+## Added after the review
+
+- 2026-12-12, on Brian's ask: screen wake lock in Task 5. It is held from `recording` until the app is back to `idle` or `error`, and requested again on `visibilitychange` to visible while a turn is pending. It works in a home-screen app from iOS 18.4 (Safari 18.4 release notes, WebKit bug 254545). It goes with P10's history check and does not replace it, since iOS still suspends a hidden app. Task 8 gained two checks.
+
 ## Open concerns
 
 - **P10 (medium):** a long turn can lose its answer on the phone. The POST waits minutes with no bytes; iOS may drop it, or the phone locks and the app is suspended. The plan reloads history once, but a turn still running is not there yet and the repo answers 409 until it ends, with nothing telling Brian when. Options: (a) after a network error, a timeout or a return to the app (`visibilitychange` to visible) with a turn pending, poll `/api/history` every 5 s until a line newer than the press appears (up to `turnTimeoutMs`); (b) leave it and let Brian pull history by hand; (c) bring Phase 3's turn registry (`?stream=1`, events by `runId`) forward. **Suggested: (a)**, small and client-only; Phase 3 replaces it.
