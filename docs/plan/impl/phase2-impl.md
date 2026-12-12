@@ -99,17 +99,18 @@ const mimeType = TYPES.find(t => MediaRecorder.isTypeSupported(t)) ?? '';
 Embed `web/` in the binary and serve it at `/`.
 
 **Files:**
-- CREATE: `web/embed.go` -- `//go:embed index.html style.css app.js api.js manifest.webmanifest sw.js icons/*`
+- CREATE: `web/embed.go` -- `//go:embed index.html style.css` for now. Go refuses to build when an embed pattern matches no file, so each later task adds its own files to this line (Task 2: `manifest.webmanifest sw.js icons/*`; Task 3: `app.js api.js`)
 - UPDATE: `internal/server/server.go` -- `GET /` serves the embedded FS; `sw.js` sent with `Cache-Control: no-cache`
 - CREATE: `web/index.html` -- repo picker, big talk button, status line, reply area, history list, stop-audio button; `<link rel="manifest">`, `<link rel="apple-touch-icon" href="icons/icon-180.png">`, `<meta name="apple-mobile-web-app-capable" content="yes">`, viewport with `viewport-fit=cover`
 - CREATE: `web/style.css` -- large touch targets (talk button at least 120 px), dark theme, `env(safe-area-inset-*)` padding, `user-select:none` and `-webkit-touch-callout:none` on the talk button
 
 **Validation:**
 ```bash
-go build ./... && ./voiceserver serve -config testdata/config.fake.json &
-sleep 1; curl -s localhost:8080/ | grep -q 'apple-touch-icon' && echo "PASS: index served"
-curl -sI localhost:8080/sw.js | grep -qi 'no-cache' && echo "PASS: sw not cached"
-kill %1
+go build -o voiceserver ./cmd/voiceserver
+./voiceserver serve -config testdata/config.fake.json & PID=$!
+until curl -sf localhost:8080/healthz >/dev/null; do sleep 1; done
+curl -s localhost:8080/ | grep -q 'apple-touch-icon' && echo "PASS: index served"
+kill $PID   # the sw.js Cache-Control check is in Task 2, once sw.js exists
 ```
 
 ---
@@ -124,6 +125,7 @@ kill %1
 - CREATE: `web/manifest.webmanifest` -- `name` "Voice to Repos", `short_name` "Repos", `display` "standalone", `start_url` "/", dark `background_color`/`theme_color`, icons 192 and 512
 - CREATE: `web/sw.js` -- cache the shell files on install; network-first for everything; never cache `/api/` or `/audio/`
 - CREATE: `tools/mkicon/main.go` -- draws a simple mic glyph on a solid background with `image/draw`, writes the three PNGs
+- UPDATE: `web/embed.go` -- add `manifest.webmanifest sw.js icons/*` to the embed line
 
 **Implementation Details:**
 - GOTCHA: iOS uses `apple-touch-icon`, not the manifest icons, for the home screen.
@@ -133,6 +135,11 @@ kill %1
 ```bash
 go run ./tools/mkicon && file web/icons/icon-180.png | grep -q '180 x 180' && echo "PASS: icon"
 python3 -c "import json;json.load(open('web/manifest.webmanifest'))" && echo "PASS: manifest JSON"
+go build -o voiceserver ./cmd/voiceserver
+./voiceserver serve -config testdata/config.fake.json & PID=$!
+until curl -sf localhost:8080/healthz >/dev/null; do sleep 1; done
+curl -sI localhost:8080/sw.js | grep -qi 'no-cache' && echo "PASS: sw not cached"
+kill $PID
 ```
 
 ---
@@ -141,14 +148,15 @@ python3 -c "import json;json.load(open('web/manifest.webmanifest'))" && echo "PA
 
 **ID:** `phase2-task3`
 **Complexity:** S
-**Blocked By:** [`phase2-task1`]
+**Blocked By:** [`phase2-task1`, `phase2-task2`]
 
 **Files:**
 - CREATE: `web/api.js` -- `getRepos()`, `sendTurn(repo, blob, mimeType)`, `getHistory(repo, n)`; each throws `Error` with `stage` from the server body
-- UPDATE: `web/app.js` -- load repos on start; remember the last pick in `localStorage`; reload history when the pick changes
+- CREATE: `web/app.js` -- the state machine from Patterns; register `sw.js`; load repos on start; remember the last pick in `localStorage`; reload history when the pick changes
+- UPDATE: `web/embed.go` -- add `app.js api.js` to the embed line
 
 **Implementation Details:**
-- IMPLEMENT: `sendTurn` posts `FormData` with `repo` and `audio` (file name `turn.m4a` or `turn.webm` by type) and a client timeout of `claude.timeout_seconds + 30` via `AbortController`.
+- IMPLEMENT: `sendTurn` posts `FormData` with `repo` and `audio` (file name `turn.m4a` or `turn.webm` by type) and a client timeout via `AbortController` a little longer than the server's `WriteTimeout` (default `claude.timeout_seconds + 60` = 360 s). The PWA cannot read config, so set it as a constant in `api.js` (for example 390 s) and keep it in step with config.
 - IMPLEMENT: on 409, show "Still working on the last one" and stay idle.
 
 **Validation:**
@@ -172,7 +180,7 @@ Hold to record, release to send. Keep the mic stream open between turns so iOS d
 
 **Implementation Details:**
 - IMPLEMENT: on first `pointerdown`, `getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})`; keep the stream in a module variable.
-- IMPLEMENT: `pointerdown` -> new `MediaRecorder(stream, {mimeType})`, `start()`, `setState('recording')`, show elapsed seconds; `pointerup`/`pointercancel`/`pointerleave` -> `stop()`; on `stop`, build the `Blob` and send.
+- IMPLEMENT: `pointerdown` -> new `MediaRecorder(stream, {mimeType})`, `start()`, `setState('recording')`, show elapsed seconds; `pointerup`/`pointercancel`/`lostpointercapture` -> `stop()` (with pointer capture on, `pointerleave` does not fire until release); on `stop`, build the `Blob` and send.
 - IMPLEMENT: ignore recordings shorter than 0.4 s ("Hold to talk").
 - IMPLEMENT: cap recordings at 120 s; stop and send automatically.
 - IMPLEMENT: `setPointerCapture` on the button so a small finger slide does not end the recording.
@@ -256,11 +264,12 @@ Give the mini an HTTPS address inside the tailnet that proxies to `127.0.0.1:808
 - GOTCHA: use `serve`, never `funnel`. Funnel would put it on the public internet.
 - GOTCHA: `--bg` keeps the config across reboots; check after a restart in Phase 3 Task 7.
 - GOTCHA: the first HTTPS request can take a few seconds while the certificate is issued.
+- GOTCHA: with the Tailscale Mac app, the `tailscale` command may not be on `PATH`. Turn on the CLI in the app's settings, or call `/Applications/Tailscale.app/Contents/MacOS/Tailscale`.
 
 **Validation:**
 ```bash
 tailscale serve status | grep -q '127.0.0.1:8080' && echo "PASS: serve configured"
-tailscale funnel status 2>&1 | grep -qi 'no' && echo "PASS: funnel off"
+tailscale serve status | grep -qi 'funnel on' && echo "FAIL: funnel is on" || echo "PASS: funnel off"
 ```
 
 ---
@@ -281,6 +290,7 @@ tailscale funnel status 2>&1 | grep -qi 'no' && echo "PASS: funnel off"
 - First hold asks for the mic once; note whether it asks again on the next launch
 - Hold, speak, release: transcript appears and is correct
 - Reply audio plays with the silent switch on and off
+- Reply audio comes from the loudspeaker at normal volume, not quietly from the earpiece (iOS can route output to the earpiece while a mic stream is open)
 - Stop button stops audio
 - Picking another repo shows that repo's history
 - Two quick turns in a row: the second waits or shows "Still working"

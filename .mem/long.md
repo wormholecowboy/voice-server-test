@@ -23,4 +23,5 @@
 ## reference
 - [plan] Voice-to-repos plan → docs/plan/main.md
 - [plan] Implementation plans → docs/plan/impl/phase1-impl.md, phase2-impl.md, phase3-impl.md
+- [plan] Impl plan review (2 rounds, open concerns P1-P9) → docs/plan/reviews/impl-review.md
 - [plan] Source copy: Claude Doc "Voice to repos: plan so far" (2026-12-11).

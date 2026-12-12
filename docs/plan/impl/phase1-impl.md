@@ -20,7 +20,7 @@ Phase 1 returns the whole reply at once. Streaming and first-sentence TTS come i
 - No prior phases required (this is Phase 1)
 - Go 1.22+ (uses `net/http` method patterns such as `"POST /api/turn"`)
 - ffmpeg, whisper.cpp (`whisper-cli`), uv (to run the Kokoro sidecar), Claude Code CLI logged in with Brian's subscription
-- Models: `ggml-small.en.bin` (about 470 MB), `kokoro-v1.0.onnx` + `voices-v1.0.bin` (about 300 MB together)
+- Models: `ggml-small.en.bin` (about 470 MB), `kokoro-v1.0.onnx` + `voices-v1.0.bin` (about 350 MB together)
 - Python 3.10 to 3.13 for kokoro-onnx (uv fetches one if needed)
 
 **Needs Mac mini:** Tasks 11 and 12 (installs, model downloads, real end-to-end run and timing). Tasks 1 to 10 can be built and unit-tested anywhere with fake tools.
@@ -53,6 +53,7 @@ voice-server-test/
 │   ├── agent/claude.go             # claude -p wrapper, JSON result parsing
 │   ├── turnlog/turnlog.go          # per-repo JSONL append/read
 │   ├── tts/kokoro.go               # client + supervisor for the Python sidecar
+│   ├── doctor/doctor.go            # setup checks for the "doctor" subcommand
 │   ├── server/server.go            # HTTP handlers, per-repo lock
 │   └── */..._test.go               # unit tests, using fake tools
 ├── tts/
@@ -60,7 +61,8 @@ voice-server-test/
 │   └── kokoro_server.py            # long-running sidecar, JSON lines on stdin/stdout
 └── testdata/
     ├── bin/                        # fake ffmpeg, whisper-cli, claude, python sidecar (shell scripts)
-    └── sample.m4a                  # tiny AAC clip for tests (made with `say` + ffmpeg on the mini)
+    ├── config.fake.json            # points every tool at testdata/bin/*; used by doctor and serve smoke tests
+    └── sample.m4a                  # optional tiny clip; the fake ffmpeg ignores content, so tests can upload any bytes
 ```
 
 Runtime data (not in the repo), default `~/.voice-server/`:
@@ -141,8 +143,8 @@ Create the Go module, the command entry point with `serve` and `doctor` subcomma
 
 **Files:**
 - CREATE: `go.mod` -- `module github.com/wormholecowboy/voice-server-test`, `go 1.22`
-- CREATE: `cmd/voiceserver/main.go` -- parses `-config` (default `~/.voice-server/config.json`); `voiceserver serve`, `voiceserver doctor`
-- CREATE: `.gitignore` -- `/voiceserver`, `*.wav`, `.venv/`, `__pycache__/`, `.DS_Store`
+- CREATE: `cmd/voiceserver/main.go` -- `voiceserver serve` and `voiceserver doctor`, each with its own flag set that takes `-config` (default `~/.voice-server/config.json`) after the subcommand, e.g. `voiceserver doctor -config x.json`; `-h` prints the subcommands
+- CREATE: `.gitignore` -- `/voiceserver`, `*.wav`, `.venv/`, `__pycache__/`, `.DS_Store`, `testdata/.data/`
 - CREATE: `config.example.json`
 
 **Implementation Details:**
@@ -182,6 +184,7 @@ Create the Go module, the command entry point with `serve` and `doctor` subcomma
 ```bash
 go build ./... && echo "PASS: builds" || echo "FAIL: build"
 go vet ./... && echo "PASS: vet" || echo "FAIL: vet"
+go build -o voiceserver ./cmd/voiceserver   # `go build ./...` alone writes no binary
 ./voiceserver -h 2>&1 | grep -q serve && echo "PASS: serve listed" || echo "FAIL: no serve"
 python3 -c "import json;json.load(open('config.example.json'))" && echo "PASS: example config is JSON"
 ```
@@ -205,14 +208,15 @@ Load `config.json`, expand `~`, apply defaults, and validate. Fail fast with a m
 - IMPLEMENT: `type Config struct` mirroring the example; `type Repo struct { ID, Path, PermissionMode, AllowedTools string }`.
 - IMPLEMENT: `Load(path string) (*Config, error)`; defaults: `listen` `127.0.0.1:8080`, `data_dir` `~/.voice-server`, `claude.timeout_seconds` 300, `max_upload_mb` 25, `kokoro.voice` `af_heart`, `kokoro.speed` 1.0, `claude.permission_mode` `acceptEdits` (only when the field is absent; an empty string means read-only).
 - IMPLEMENT: `Repo(id string) (Repo, bool)`; `EffectiveClaude(repo) (permissionMode, allowedTools string)` (repo value wins, else global).
-- IMPLEMENT: validation: repo ids match `^[a-z0-9][a-z0-9-]*$` and are unique; repo paths are absolute after expansion. Do not check that files exist here; `doctor` does that.
+- IMPLEMENT: a path value that starts with `./` or `../` (or is `.` or `..`) resolves against the config file's folder, so `testdata/config.fake.json` can point at `./bin/ffmpeg` and the checkout. A bare name such as `claude` is looked up on `PATH`.
+- IMPLEMENT: validation: repo ids match `^[a-z0-9][a-z0-9-]*$` and are unique; repo paths are absolute after expansion and resolution. Do not check that files exist here; `doctor` does that.
 - GOTCHA: the repo id is used in file names (`logs/<id>.jsonl`). The regex keeps path traversal out.
 
 **Validation:**
 ```bash
 go test ./internal/config/ -run . -v 2>&1 | tail -5
 # Tests cover: defaults applied, ~ expanded, duplicate id rejected, bad id ("../x") rejected,
-# repo override of permission_mode wins over global.
+# repo override of permission_mode wins over global; ./ path resolved against the config folder.
 ```
 
 ---
@@ -255,7 +259,7 @@ Turn any upload (Safari gives MP4/AAC, other browsers WebM/Opus) into 16 kHz mon
 **Files:**
 - CREATE: `internal/audio/convert.go`
 - CREATE: `internal/audio/convert_test.go`
-- CREATE: `testdata/bin/ffmpeg` (fake: copies a fixed wav to the last argument)
+- CREATE: `testdata/bin/ffmpeg` (fake: writes a placeholder file to the last argument; the fake whisper-cli never reads it, so no wav fixture is committed)
 
 **Implementation Details:**
 - IMPLEMENT: `ToWav16k(ctx, ffmpegPath, in, out string) error` running
@@ -320,7 +324,7 @@ Append one JSON line per turn to `logs/<repo-id>.jsonl`, read the last session i
    "session_id":"…","transcript":"what changed in the last commit","reply":"…",
    "audio":"t_20261212T091502_3fa9.wav",
    "ms":{"convert":180,"stt":900,"claude":7400,"tts":1100,"total":9600},
-   "cost_usd":0.03,"error":"","error_stage":""}
+   "session_cost_usd":0.03,"note":"","error":"","error_stage":""}
   ```
 - IMPLEMENT: `Append(dataDir, line)` opens with `O_APPEND|O_CREATE|O_WRONLY`, writes one marshalled line plus `\n`, under a package mutex.
 - IMPLEMENT: `LastSession(dataDir, repo) string` reads lines from the end and returns the newest non-empty `session_id` with empty `error`.
@@ -348,7 +352,7 @@ Run `claude -p` in the repo folder, resuming that repo's session, and parse the 
 **Files:**
 - CREATE: `internal/agent/claude.go`
 - CREATE: `internal/agent/claude_test.go`
-- CREATE: `testdata/bin/claude` (fake: prints canned JSON; echoes received args to a file so tests can check flags)
+- CREATE: `testdata/bin/claude` (fake: prints canned JSON; prints `2.1.300 (Claude Code)` for `--version`; echoes received args to a file so tests can check flags)
 
 **Implementation Details:**
 - IMPLEMENT: `Ask(ctx, opts) (Result, error)` where `opts` has `ClaudePath, RepoDir, Prompt, SessionID, PermissionMode, AllowedTools, Timeout`.
@@ -359,6 +363,8 @@ Run `claude -p` in the repo folder, resuming that repo's session, and parse the 
 - GOTCHA: do not pass `--bare`. Bare mode skips the subscription login and needs an API key. Brian uses his subscription.
 - GOTCHA: without `--bare`, `claude -p` runs the repo's own hooks and `.mcp.json` servers without a trust prompt. Only list repos Brian owns.
 - GOTCHA: `--permission-prompts none` needs Claude Code v2.1.259 or later. `doctor` checks the version.
+- GOTCHA: with `--resume`, `total_cost_usd` is the whole conversation's total so far, not this turn's (headless docs). Log it as `session_cost_usd`; a turn's own cost is the difference from the previous line. On a subscription it is only an estimate.
+- GOTCHA: a failure inside the run (for example a lapsed login) is printed as the `result` on stdout with `is_error` true, not only on stderr. Show that text as the error.
 - GOTCHA: the prompt is user speech. Pass it as one argument (no shell), never interpolated into a command string.
 
 **Validation:**
@@ -384,7 +390,7 @@ A small Python process that loads Kokoro once and makes wav files on request. Go
 - CREATE: `tts/kokoro_server.py`
 - CREATE: `internal/tts/kokoro.go`
 - CREATE: `internal/tts/kokoro_test.go`
-- CREATE: `testdata/bin/fake_tts.sh` (fake sidecar: reads a line, writes a tiny wav, replies ok)
+- CREATE: `testdata/bin/fake_tts.sh` (fake sidecar: prints a version line and exits for `--version`; otherwise ignores its arguments, prints ready, reads a line, writes a tiny wav, replies ok). Tests set `tools.uv` to it.
 
 **Implementation Details:**
 - IMPLEMENT: `kokoro_server.py`:
@@ -392,11 +398,12 @@ A small Python process that loads Kokoro once and makes wav files on request. Go
   - loads `Kokoro(model, voices)` once, prints `{"ready": true}` on stdout
   - loop: read one JSON line `{"id","text","voice","speed","out"}`; `samples, sr = kokoro.create(text, voice=voice, speed=speed, lang="en-us")`; `soundfile.write(out, samples, sr)`; print `{"id", "ok": true, "seconds": len(samples)/sr}`; on exception print `{"id","ok":false,"error":str(e)}`
   - flush stdout after every line; all logging to stderr
-- IMPLEMENT: Go `Sidecar` started with `uv run --project <repo>/tts python tts/kokoro_server.py --model … --voices …`; waits up to 60 s for `ready`; `Speak(ctx, text, outPath) (seconds float64, err error)`; one request at a time (mutex); on broken pipe or exit, restart once and retry.
+- IMPLEMENT: Go `Sidecar` started with `uv run --project tts python tts/kokoro_server.py --model … --voices …` from the server's working directory, which must be this repo's checkout (Phase 3 sets `WorkingDirectory` in launchd); waits up to 60 s for `ready`; `Speak(ctx, text, outPath) (seconds float64, err error)`; one request at a time (mutex); on broken pipe or exit, restart once and retry.
 - IMPLEMENT: text cleanup before TTS: strip Markdown (code fences become "code block omitted", backticks, `#`, `*`, links to their text), collapse whitespace, cap at about 1,200 characters (Phase 3 replaces this with the spoken block).
-- GOTCHA: confirm the `create()` signature against kokoro-onnx `examples/save.py` at build time; this plan could not check it.
+- GOTCHA: the calls above match kokoro-onnx 0.6.1 `examples/save.py` (checked 2026-12-12): `Kokoro(model_path, voices_path)` and `samples, sample_rate = kokoro.create(text, voice=..., speed=..., lang="en-us")`. Recheck if a newer release changes them.
 - GOTCHA: output is 24 kHz wav. Safari plays wav. If file size matters over the tailnet, Phase 3 can convert to AAC with ffmpeg.
-- GOTCHA: first run of `uv run` creates `tts/.venv`; that is gitignored.
+- GOTCHA: first run of `uv run` creates `tts/.venv` and downloads onnxruntime and friends, which can take longer than the 60 s ready wait. Task 11 runs `uv sync --project tts` first. `tts/.venv` is gitignored.
+- GOTCHA: `tts/pyproject.toml` is a `[project]` table (`name`, `version`, `requires-python`, `dependencies`) with no `[build-system]`, so uv installs the dependencies without trying to build `tts/` as a package.
 
 **Validation:**
 ```bash
@@ -449,22 +456,29 @@ go test ./internal/server/ -v 2>&1 | tail -5
 
 **ID:** `phase1-task10`
 **Complexity:** S
-**Blocked By:** [`phase1-task2`]
+**Blocked By:** [`phase1-task2`, `phase1-task3`, `phase1-task8`]
 
 **Description:**
 One command that checks the mini is ready and prints PASS/FAIL per item.
 
 **Files:**
 - UPDATE: `cmd/voiceserver/main.go`
-- CREATE: `internal/doctor/doctor.go`
+- CREATE: `internal/doctor/doctor.go`, `internal/doctor/doctor_test.go`
+- CREATE: `testdata/config.fake.json` -- tools at `./bin/*` (fake uv is `./bin/fake_tts.sh`), repo `ernie` at `..` (the checkout), `data_dir` `./.data`
+- UPDATE: the fakes in `testdata/bin/` answer doctor's probes (`ffmpeg -version`, `whisper-cli --help`, `uv --version`, `claude --version`) with one line and exit 0, instead of doing their normal fake work
 
 **Implementation Details:**
-- IMPLEMENT: checks: each tool path runs (`ffmpeg -version`, `whisper-cli --help`, `uv --version`, `claude --version` >= 2.1.259); whisper model and Kokoro files exist and are not tiny; each repo path exists and is a git repo; data dir writable; sidecar reaches `ready`.
+- IMPLEMENT: checks: each tool path runs (`ffmpeg -version`, `whisper-cli --help`, `uv --version`, `claude --version` >= 2.1.259); whisper model and Kokoro files exist and are not tiny; each repo path exists and is a git repo; data dir writable; `tts/pyproject.toml` exists in the working directory; sidecar reaches `ready`. Exit code 1 if anything fails.
 - IMPLEMENT: `-live` flag also runs one real `claude -p "Reply with the word ok." --output-format json` in the first repo to prove login works (costs a little usage, so it is opt-in).
 
 **Validation:**
 ```bash
-./voiceserver doctor -config testdata/config.fake.json && echo "PASS: doctor with fakes"
+go test ./internal/doctor/ -v 2>&1 | tail -3
+# Tests (fake tools, temp dir with `git init`): good setup -> all PASS; missing tool path -> FAIL naming it;
+# tiny model file -> FAIL; claude version below 2.1.259 -> FAIL.
+go build -o voiceserver ./cmd/voiceserver
+./voiceserver doctor -config testdata/config.fake.json; echo "exit $?"
+# One PASS/FAIL line per item. With fakes, the model-size checks FAIL (expected); every tool check should PASS.
 ```
 
 ---
@@ -487,8 +501,13 @@ Install tools, download models, write the real config, and pass `doctor`.
   # whisper small.en (about 470 MB)
   curl -L -o ~/models/whisper/ggml-small.en.bin \
     https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin
-  # Kokoro v1.0 files from the kokoro-onnx GitHub release "model-files-v1.0"
-  #   kokoro-v1.0.onnx and voices-v1.0.bin -> ~/models/kokoro/
+  # Kokoro v1.0 files (about 325 MB + 28 MB), links as in the kokoro-onnx README
+  curl -L -o ~/models/kokoro/kokoro-v1.0.onnx \
+    https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/kokoro-v1.0.onnx
+  curl -L -o ~/models/kokoro/voices-v1.0.bin \
+    https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin
+  # run the rest from this repo's checkout
+  uv sync --project tts            # first install of kokoro-onnx, so the sidecar starts within 60 s
   mkdir -p ~/.voice-server && cp config.example.json ~/.voice-server/config.json
   # edit repos[] to the real checkout paths on the mini
   go build -o voiceserver ./cmd/voiceserver
@@ -520,6 +539,7 @@ Make realistic test audio with macOS `say`, convert it to AAC the way Safari wou
   say -o /tmp/q1.aiff "What does this repo do, in two sentences?"
   ffmpeg -y -i /tmp/q1.aiff -c:a aac /tmp/q1.m4a
   ./voiceserver serve &
+  until curl -sf localhost:8080/healthz >/dev/null; do sleep 1; done   # sidecar loads Kokoro first
   curl -s -F repo=ernie -F audio=@/tmp/q1.m4a localhost:8080/api/turn | jq .
   say -o /tmp/q2.aiff "Which file handles the JSONL event log?"
   ffmpeg -y -i /tmp/q2.aiff -c:a aac /tmp/q2.m4a
@@ -580,7 +600,7 @@ echo "5. Two curls at once to the same repo: the second gets 409"
 **Score: 8/10**
 
 **What would make this 10/10?**
-- Gap 1: kokoro-onnx `create()` signature and whisper-cli flags were not checked against the installed versions. **Resolution: both are confirmed in Task 11 on the mini; the wrappers are small.**
+- Gap 1: whisper-cli flags were not checked against the installed version (the kokoro-onnx calls were checked against its 0.6.1 example). **Resolution: confirmed in Task 11 on the mini; the wrapper is small.**
 - Gap 2: with edits allowed, a misheard request can change files. **Resolution: every repo is a git checkout, so `git diff` / `git restore` undo it; the transcript shows on screen before the reply (Phase 2).**
 
 ## Escalation Notes

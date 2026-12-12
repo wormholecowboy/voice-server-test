@@ -81,8 +81,9 @@ the spoken text.
 ```
 event: transcript   data: {"text":"what changed in the last commit"}
 event: delta        data: {"text":"…"}                # display text only, spoken tags removed
+event: reset        data: {}                          # Claude called a tool; clear the reply text shown so far
 event: audio        data: {"seq":0,"url":"/audio/t_…_0.wav"}
-event: done         data: {"reply":"…","spoken":"…","ms":{…},"cost_usd":0.03}
+event: done         data: {"reply":"…","spoken":"…","ms":{…},"session_cost_usd":0.03}
 event: error        data: {"stage":"claude","error":"…"}
 ```
 
@@ -147,10 +148,10 @@ go test ./internal/speech/ -run Sentence -v 2>&1 | tail -3
 - CREATE: `testdata/claude-stream.jsonl` (recorded or hand-made sample), `testdata/bin/claude-stream` (fake that prints it slowly)
 
 **Implementation Details:**
-- IMPLEMENT: `AskStream(ctx, opts, onDelta func(string)) (Result, error)` running `claude -p … --output-format stream-json --verbose --include-partial-messages` with the Phase 1 flags.
+- IMPLEMENT: `AskStream(ctx, opts, onDelta func(string)) (Result, error)` running `claude -p … --output-format stream-json --verbose --include-partial-messages` with the Phase 1 flags, except that `--append-system-prompt` now carries the spoken-block contract from Patterns (it replaces the Phase 1 prompt for every turn, `?sync=1` included).
 - IMPLEMENT: read stdout line by line (`bufio.Scanner` with a 1 MB buffer); call `onDelta` for `type=="stream_event"` with `event.delta.type=="text_delta"` and `parent_tool_use_id == null`.
 - IMPLEMENT: take `session_id`, `result`, `total_cost_usd`, `is_error` from the `type=="result"` line. Use the last `result` line if more than one appears.
-- IMPLEMENT: text from turns before a tool call also streams; only the text after the last tool call is the final answer. Reset the `Spoken` parser when an `assistant` message with a `tool_use` block arrives, and send a `delta` reset event to the PWA.
+- IMPLEMENT: text from turns before a tool call also streams; only the text after the last tool call is the final answer. Reset the `Spoken` parser when a tool call starts, and send a `reset` event to the PWA. The earliest sign is a `stream_event` whose `event.type` is `content_block_start` with `event.content_block.type == "tool_use"`; the full `assistant` message with the `tool_use` block arrives after it.
 - GOTCHA: the spoken block can only be trusted once Claude stops using tools. Do not start TTS until the stream shows the reply text has begun after the last tool use. In practice: buffer spoken sentences, and flush them to TTS only when the next event is not a tool call (or at `result`).
 
 **Validation:**
@@ -173,12 +174,14 @@ go test ./internal/agent/ -run Stream -v 2>&1 | tail -3
 - UPDATE: `internal/server/server.go`, `internal/tts/kokoro.go`
 
 **Implementation Details:**
-- IMPLEMENT: `POST /api/turn` starts the turn in a goroutine and returns `{"turn_id"}`; `?sync=1` keeps the Phase 1 behaviour.
+- IMPLEMENT: `POST /api/turn` checks what it can before answering (unknown repo 404, busy repo 409, upload too big 413, no `audio` or `text` 400), then starts the turn in a goroutine and returns `{"turn_id"}`. Errors after that arrive as an `error` event. `?sync=1` keeps the Phase 1 behaviour.
 - IMPLEMENT: an in-memory turn registry keeps each turn's events (buffered, so a client that connects late gets all of them) for 10 minutes after `done`.
 - IMPLEMENT: `GET /api/turns/{id}/events` writes `text/event-stream`, flushes after each event, sends a `: ping` comment every 15 s.
 - IMPLEMENT: TTS queue per turn: spoken sentences -> `Speak` -> `audio/<turn>_<seq>.wav` -> `audio` event. The sidecar mutex keeps one synthesis at a time.
+- IMPLEMENT: `?sync=1` also speaks only the spoken block (or the fallback), as one file, so `curl` and the PWA hear the same thing.
 - IMPLEMENT: the JSONL line gains `"spoken"`, `"segments": n`, `"spoken_fallback"`, and `ms.first_audio` (time from upload received to first segment ready).
 - GOTCHA: Tailscale Serve proxies SSE fine, but set `X-Accel-Buffering: no` and `Cache-Control: no-cache` anyway.
+- GOTCHA: the server-wide `WriteTimeout` from Phase 1 also caps an SSE stream. In the events handler, use `http.NewResponseController(w).SetWriteDeadline` to push the deadline forward on each write.
 - GOTCHA: the per-repo lock is held until `done`, not until the POST returns.
 
 **Validation:**
@@ -202,6 +205,7 @@ go test ./internal/server/ -v 2>&1 | tail -5
 **Implementation Details:**
 - IMPLEMENT: after upload, open `EventSource('/api/turns/<id>/events')`; show transcript, append deltas to the reply area, queue audio URLs by `seq`, close on `done` or `error`.
 - IMPLEMENT: play the queue on the shared `<audio>` element: on `ended`, play the next segment; state stays `speaking` until the queue is empty and `done` has arrived.
+- IMPLEMENT: on `reset`, clear the reply text shown so far (audio already queued keeps playing).
 - IMPLEMENT: Stop button clears the queue.
 - IMPLEMENT: if `EventSource` errors before `done`, fall back to fetching the turn from `/api/history` once and show it.
 - GOTCHA: iOS may pause between segments for a moment; if gaps are noticeable in Task 8, have the server join the last segments into one file instead.
@@ -246,16 +250,17 @@ go test ./internal/stt/ -v 2>&1 | tail -3
 
 **Implementation Details:**
 - IMPLEMENT: LaunchAgent (runs as Brian, in his login session, so Claude's login is available): `ProgramArguments` = full path to `voiceserver serve -config …`; `KeepAlive` true; `RunAtLoad` true; `WorkingDirectory` = the repo checkout (for `tts/`); `StandardOutPath`/`StandardErrorPath` under `~/.voice-server/`; `EnvironmentVariables.PATH` including `/opt/homebrew/bin`.
-- IMPLEMENT: install:
+- IMPLEMENT: install (on reinstall, run `launchctl bootout gui/$(id -u)/com.wormholecowboy.voiceserver` first, or `bootstrap` fails because it is already loaded):
   ```bash
   cp deploy/com.wormholecowboy.voiceserver.plist ~/Library/LaunchAgents/
   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.wormholecowboy.voiceserver.plist
   launchctl kickstart -k gui/$(id -u)/com.wormholecowboy.voiceserver
   ```
-- IMPLEMENT: cleanup on startup and every 24 h: delete audio older than 14 days.
+- IMPLEMENT: cleanup: Phase 1 already deletes audio older than 14 days at startup; add the same every 24 h, and clear leftover files in `tmp/` at startup.
 - IMPLEMENT: README sections: what it is, mini setup (Phase 1 Task 11), Tailscale Serve, add to home screen, config fields, `doctor`, logs, permission modes per repo.
 - GOTCHA: launchd does not read shell profiles; every tool path in config should be absolute.
 - GOTCHA: the mini must not sleep. System Settings -> Energy -> prevent automatic sleeping when the display is off.
+- GOTCHA: a LaunchAgent in `gui/<uid>` starts only once Brian is logged in to the Mac, and the Claude login lives in his login keychain. For the server to come back after a reboot with nobody at the mini, turn on automatic login (System Settings -> Users & Groups), which macOS does not allow while FileVault is on, and set the Tailscale app to open at login.
 
 **Validation:**
 ```bash
