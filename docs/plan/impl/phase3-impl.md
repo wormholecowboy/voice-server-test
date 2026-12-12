@@ -1,7 +1,7 @@
 # Phase 3 Implementation Plan: Spoken Replies, Streaming and Daily Use
 
 **PRD Reference:** `../main.md`
-**Status:** Not built. Plan matched 2026-12-12 to the Phase 1 and Phase 2 code as built (Phase 2 code review C1-C10 included), then reviewed twice the same day: `../reviews/phase3-review.md`. P15-P20 open (in that file); the places they touch say "open: P..".
+**Status:** Not built. Plan matched 2026-12-12 to the Phase 1 and Phase 2 code as built (Phase 2 code review C1-C10 included), then reviewed twice the same day: `../reviews/phase3-review.md`. P15-P20 resolved 2026-12-12 on Brian's "Take all six" (suggested options), written into the tasks below.
 
 ## Overview
 
@@ -115,7 +115,7 @@ voice-server-test/
 ├── cmd/voiceserver/main.go      # UPDATE: wait for async turns on shutdown; daily cleanup
 ├── testdata/
 │   ├── bin/claude               # UPDATE: stream-json mode
-│   ├── bin/fake_tts.sh          # UPDATE if P18 (a): write a valid WAV
+│   ├── bin/fake_tts.sh          # UPDATE (P18): write a valid 24 kHz mono 16-bit WAV
 │   └── claude-stream-*.jsonl    # hand-made streams (recorded ones later, on the mini)
 ├── web/app.js, api.js, sw.js, index.html   # UPDATE (version v3)
 ├── tools/webtest/harness.mjs, run.mjs      # UPDATE: fake EventSource, stream flows
@@ -160,7 +160,7 @@ would not want read aloud in a spoken block.
 - `parent_tool_use_id` on `stream_event` is always null: subagent deltas are not forwarded. Subagent `assistant` and `user` messages do come through, with a non-null `parent_tool_use_id`; skip them, so a subagent's tool calls never show as Brian's turn.
 - A cut stream (interrupt, dropped connection) still ends the message with `message_stop` (Claude Code 2.1.290 or later), but `content_block_stop` can be missing for an open `tool_use` block. Close every open text message and tool call at `message_stop`.
 - Tool results come in the next `user` message as `tool_result` blocks (`tool_use_id`, `content` as a string or a list of blocks, `is_error`).
-- Find `result` lines by `type`: a task notification can follow a result and start another turn, so the last one wins (as `LastJSONLine` does today). Claude Code can also stay open after its result while background work it started runs, up to 10 minutes (P20).
+- Find `result` lines by `type`: a task notification can follow a result and start another turn, so the last one wins (as `LastJSONLine` does today). Claude Code can also stay open after its result while background work it started runs, up to 10 minutes. Decided (P20 a): the turn ends when the process exits, as in Phase 1; the answer's text and audio still stream at once. Revisit if the logs show long tails.
 - SIGINT ends the turn cleanly; SIGTERM leaves the turn unfinished and records no result (exit 143). `run` already sends SIGINT. Whether a SIGINT-ended run still prints a `result` line is not documented; treat a missing one like a timeout today.
 
 **SSE events use AG-UI shapes (decided 2026-12-11), with no AG-UI SDK.** Each SSE frame is `id: <n>` then `data: <one JSON event>` then a blank line, with no `event:` field, so the type is in the JSON as AG-UI clients expect. `n` counts the turn's events from 0; it is what the browser sends back as `Last-Event-ID` when it reconnects, and it is not part of the JSON. Field names and types follow the [AG-UI events reference](https://docs.ag-ui.com/sdk/js/core/events); structs come from `internal/agui/events.go`. `threadId` = repo id, `runId` = turn id (`t_…`), `timestamp` = Unix ms on every event.
@@ -182,7 +182,7 @@ would not want read aloud in a spoken block.
 ```
 - Each assistant text block Claude writes is its own text message with a new `messageId`. A new message after a tool call replaces the old "reset" event: the PWA shows the newest assistant message as the reply.
 - `voice.transcript` and `voice.audio` are `CUSTOM` because AG-UI has no event for a user's speech transcript or an audio clip.
-- The last `RUN_FINISHED` or `RUN_ERROR` is also the turn's JSONL line: the same struct as Phase 1, plus the fields Task 4 adds. `usage` is one object today; AG-UI wants a list (open: P15).
+- The last `RUN_FINISHED` or `RUN_ERROR` is also the turn's JSONL line: the same struct as Phase 1, plus the fields Task 4 adds. `usage` becomes a list as AG-UI has it (P15 a); old lines with one object still load.
 - `TOOL_CALL_ARGS` deltas stop after 2 KB per tool call (a `Write` call streams the whole file as arguments); `TOOL_CALL_END` is still sent. The PWA needs only the start (`file_path`, `pattern`, `command`).
 - Never set `Access-Control-Allow-Origin`: another web site can open the stream (a `GET` passes `sameSite`), but without CORS it cannot read it.
 
@@ -269,7 +269,7 @@ go test ./internal/speech/ -run Sentence -v 2>&1 | tail -3
 - IMPLEMENT: keep `Ask`'s session retry: if the run fails with `sessionGone` and `--resume` was given, run once more without it and set note `new session`. Retry only if nothing has been emitted yet (a lost session fails at startup, before any text).
 - IMPLEMENT: `doctor.MinClaudeVersion` becomes `2.1.290` (cut streams end with `message_stop` from that version); update `TestOldClaudeFails` and the fake's default version stays above it (2.1.300).
 - IMPLEMENT: text from turns before a tool call also streams. Each text message gets a fresh `Spoken` parser; spoken sentences from every message go straight to `speak` (see Patterns). Only the display text after the last tool call is the final answer shown on screen and logged as `reply`. Start a new parser when a tool call starts; the PWA sees this as `TOOL_CALL_START` followed later by a new `TEXT_MESSAGE_START`. The earliest sign is a `stream_event` whose `event.type` is `content_block_start` with `event.content_block.type == "tool_use"`; the full `assistant` message with the `tool_use` block arrives after it.
-- IMPLEMENT: `usage`: AG-UI's `RunFinished.usage` is a list of `TokenUsage`, the Phase 1 log line has one object. Open: P15. Whatever is chosen, a log line written before the change must still load: `turnlog.read` skips a line that does not unmarshal, and `LastSession` would then lose the session.
+- IMPLEMENT: `usage` (P15 a): `agui.Event.Usage` becomes a `TokenUsageList` (`[]TokenUsage`) with a custom `UnmarshalJSON` that accepts both a list and the old single object (turned into a one-item list), and marshals as a list, in the log and on the stream. A log line written before the change must still load: `turnlog.read` skips a line that does not unmarshal, and `LastSession` would then lose the session. Test: a Phase 1 line with `"usage":{...}` loads in `Recent` and `LastSession`; a new line has `"usage":[...]`. Update the PWA nowhere: it does not read `usage`.
 - GOTCHA: do not hold spoken sentences back waiting for the last tool call; the stream gives no signal for it until the message ends (review P1). Spoken text without `<spoken>` tags in a pre-tool message is not spoken; only the end-of-run fallback speaks untagged text.
 
 **Validation:**
@@ -311,8 +311,8 @@ go test ./internal/doctor/ -run OldClaude -v 2>&1 | tail -3   # 2.1.289 fails, 2
   - Headers `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`; write `retry: 2000` first; then each event as `id: <n>` + `data: <json>`; a `: ping` comment every 15 s; `Flush` after each write.
   - Return after writing `RUN_FINISHED` or `RUN_ERROR`, on a write error, or when the request context ends.
 - IMPLEMENT: events in order: `RUN_STARTED`; `STEP_STARTED`/`STEP_FINISHED` around each stage, named like the `ms` keys (`convert`, `loudness`, `stt`, `claude`, `tts`); `voice.transcript` once the transcript is known (at once for a text turn); then Task 3's text and tool events and `voice.audio` as segments are ready; `RUN_FINISHED` or `RUN_ERROR` last. A silent memo skips Claude: one text message with `NoSpeechReply` and one segment.
-- IMPLEMENT: TTS queue per turn (one clip per sentence, or batched while Kokoro is busy: open, P19): one goroutine takes spoken sentences in order -> `s.tts.Speak(s.turns, tts.SpeechText(sentence), …)` -> `audio/<runId>_<seq>.wav` -> `CUSTOM voice.audio` `{seq, url, text}`. The sidecar mutex keeps one synthesis at a time (across repos too). After Claude ends, wait for the queue to drain before `RUN_FINISHED`. A failed segment logs, sets note `no audio: …` and stops speaking the rest of that turn; the text goes on. `ms.tts` is the sum of synthesis times; in stream mode it overlaps `ms.claude`, and `ms.total` stays wall-clock.
-- IMPLEMENT: history replay for a stream turn: `result.audio` must name one file, since history rows play `/audio/<result.audio>`. Open: P18. If the choice is to join the segment files, the fake sidecar (`testdata/bin/fake_tts.sh`) must write a valid WAV header instead of `RIFF-fake-tts`, or the join fails in every test; and a failed join must not fail the turn (fall back to the first segment and a note).
+- IMPLEMENT: TTS queue per turn, batched while Kokoro is busy (P19 b): the first spoken sentence is a clip of its own; after that, each time Kokoro is free the queue takes every sentence that is already complete as one clip. No sentence waits for one that has not arrived, so P1 holds. One goroutine takes the batches in order -> `s.tts.Speak(s.turns, tts.SpeechText(batch), …)` -> `audio/<runId>_<seq>.wav` -> `CUSTOM voice.audio` `{seq, url, text}`. The sidecar mutex keeps one synthesis at a time (across repos too). After Claude ends, wait for the queue to drain before `RUN_FINISHED`. A failed segment logs, sets note `no audio: …` and stops speaking the rest of that turn; the text goes on. `ms.tts` is the sum of synthesis times; in stream mode it overlaps `ms.claude`, and `ms.total` stays wall-clock.
+- IMPLEMENT: history replay for a stream turn: `result.audio` must name one file, since history rows play `/audio/<result.audio>`. Decided (P18 a): at the end of the turn, join the segment WAVs (Kokoro writes 24 kHz mono 16-bit, so the data chunks concatenate under one new header) into `audio/<runId>.wav` with the standard library, set `result.audio` to it, and delete the segment files when the turn leaves the registry (10 minutes), so audio is not stored twice. A segment with a different format fails the join. The fake sidecar (`testdata/bin/fake_tts.sh`) must write a valid WAV header instead of `RIFF-fake-tts`, or the join fails in every test; and a failed join must not fail the turn (fall back to the first segment and a note).
 - IMPLEMENT: the default (non-stream) request keeps `agent.Ask` and also speaks only the spoken block (or the fallback), as one file `audio/<runId>.wav`, so `curl` and the PWA hear the same thing. Its `reply` is the display part (`speech.Split`), so the Phase 2 PWA and history never show the tags.
 - IMPLEMENT: the JSONL line's `result` (`agui.TurnResult`) gains `spoken`, `segments` (count), `spokenFallback`, `toolCalls` (names only, in order), and `ms.firstAudio` (`agui.Timings.FirstAudio`, from upload received to first segment ready; absent on the sync path). The streamed events are not written to the log; only the final event is, through the same `turnlog.Append`.
 - GOTCHA: Tailscale Serve proxies with Go's `httputil.ReverseProxy`, which flushes a `text/event-stream` response at once (checked 2026-12-12 with a `ReverseProxy` in front of a test SSE server: each event arrived as written; Serve itself was not tested). `X-Accel-Buffering: no` and `Cache-Control: no-cache` cost nothing.
@@ -330,7 +330,9 @@ go test -race ./internal/server/ -v 2>&1 | tail -5
 # the upload is still there for convert; 409 for a second turn and for new-session while a stream turn runs;
 # Stop during a stream turn -> RUN_ERROR on the stream and in the log, and Wait returns; firstAudio recorded;
 # every event has type + timestamp and camelCase fields; the log line equals the last event;
-# events endpoint needs the login header when allowed_logins is set; a cross-site POST ?stream=1 is 403.
+# events endpoint needs the login header when allowed_logins is set; a cross-site POST ?stream=1 is 403;
+# P19: sentences that arrive while Kokoro is busy go out as one clip; P18: result.audio is <runId>.wav, a valid WAV whose
+# length is the sum of the segments, and the segment files are gone after the turn leaves the registry.
 ```
 
 ---
@@ -358,8 +360,8 @@ go test -race ./internal/server/ -v 2>&1 | tail -5
 - IMPLEMENT: a second send during a stream turn: `sendRecording` keeps the running turn as `prev` and must leave its `EventSource` open. If the new send gets 409, the app is back on `prev` with its stream still live.
 - IMPLEMENT: stream errors. `EventSource` does not show the HTTP status. On `error` with `readyState === EventSource.CONNECTING` the browser is retrying with `Last-Event-ID`; do nothing. On `CLOSED` (a 404 for an expired turn, a 204, or a refused connect) before `RUN_FINISHED`, fall back to the Phase 2 catch-up (`startCatchUp`, history by `clientId`), which also handles a turn that is still running.
 - IMPLEMENT: a lost `202` (a network error after `onUploaded`, so no `runId`) is the Phase 2 case: the turn runs on the mini, `turnFailed` marks it lost and the catch-up finds its line by `clientId`.
-- IMPLEMENT: back in front (`visibilitychange` to visible) with a stream turn pending: iOS will likely have dropped the connection while the app was suspended. If its `EventSource` is `CLOSED`, open a new one with `?after=<lastEventId>`; if that one closes before any event arrives, use the catch-up. What to play of the segments that came in meanwhile: open, P16.
-- IMPLEMENT: a way back to the Phase 2 mode if streaming misbehaves on the phone: open, P17.
+- IMPLEMENT: back in front (`visibilitychange` to visible) with a stream turn pending: iOS will likely have dropped the connection while the app was suspended. If its `EventSource` is `CLOSED`, open a new one with `?after=<lastEventId>`; if that one closes before any event arrives, use the catch-up. What to play of the segments that came in meanwhile (P16 a): if the turn is still running, play the missed segments not yet played, in order, then go on live; if it has finished, show the reply and play nothing (the history row's Play has the joined file).
+- IMPLEMENT: a way back to the Phase 2 mode if streaming misbehaves on the phone (P17 a): the app streams by default. Opening it once with `?stream=0` stores `stream=off` in `localStorage`, and `?stream=1` takes it off again; the app reads the setting at start and passes `stream` to `sendTurn` only when it is on. No visible switch.
 - GOTCHA: `sw.js` never touches `/api/` or `/audio/`, so the stream and the segment fetches need no service-worker change, only the version bump.
 - GOTCHA: iOS may pause between segments for a moment even with prefetched clips; Task 8 measures the gaps.
 
@@ -370,7 +372,9 @@ if command -v node >/dev/null; then node --check web/app.js && node --check web/
 # goes speaking -> thinking -> speaking -> idle; a new TEXT_MESSAGE_START replaces the text; Stop mutes the rest;
 # RUN_ERROR shows the stage text; CLOSED before RUN_FINISHED starts the clientId catch-up; CONNECTING does not;
 # return to the app reopens with ?after=<last id>; a 409 on a second send keeps the first turn's stream;
-# segments of a turn answered while recording are not played. The 10 Phase 2 flows still pass.
+# segments of a turn answered while recording are not played; P16: back in front mid-turn plays only the missed
+# segments not yet played, after the turn finished plays nothing; P17: ?stream=0 stores off and the next turn uses the
+# plain POST, ?stream=1 turns it back on. The 10 Phase 2 flows still pass.
 go test ./web/ -v 2>&1 | tail -3   # versions match (v3)
 grep -q 'EventSource' web/app.js web/api.js && echo "PASS: stream client"
 ```
@@ -533,5 +537,5 @@ curl -sN --max-time 120 localhost:8080/api/turns/$ID/events
 
 - **SSE replaces "text and audio URL together"** from `../main.md` step 6. Brian should know this before Phase 3 starts; the sync endpoint stays for scripts.
 - **If Kokoro sounds slow to start a sentence,** consider a shorter first spoken sentence in the prompt before changing code.
-- **If the gaps between segments are distracting** (Task 8), batch sentences while Kokoro is busy (P19 b) before anything bigger, such as Web Audio, which the silent switch mutes.
+- **If the gaps between segments are distracting** (Task 8), first check that the batching in Task 4 (P19 b) is working before anything bigger, such as Web Audio, which the silent switch mutes.
 - **If a long tool-using turn plays its pre-tool cue and then nothing for a minute,** that is expected; the status line shows the tool. Tune the prompt if Brian wants fewer or more cues.
