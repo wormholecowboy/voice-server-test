@@ -39,3 +39,15 @@ Talk to my repos by voice from my iPhone. The M1 Mac mini (16 GB) does the speec
 - ~~Piper or Kokoro for TTS.~~ Resolved (Dec 11): Kokoro.
 - ~~whisper.cpp model size: base.en or small.en.~~ Resolved (Dec 11): small.en.
 - ~~Repo name and where this project lives on GitHub.~~ Resolved (2026-12-12): this repo, wormholecowboy/voice-server-test.
+
+## Implementation phases
+
+Plans written 2026-12-12. Each phase file has tasks with validation steps, and marks the tasks that need the Mac mini or the iPhone.
+
+| Phase | File | What it delivers |
+|-------|------|------------------|
+| 1 | [impl/phase1-impl.md](impl/phase1-impl.md) | Go server pipeline on the mini: audio in, spoken reply out, driven by `curl`. Config, ffmpeg, whisper.cpp, `claude -p` with one session per repo, Kokoro sidecar, JSONL log, `doctor`, real timings. |
+| 2 | [impl/phase2-impl.md](impl/phase2-impl.md) | iPhone PWA served by the Go server: push-to-talk, repo picker, history, playback. Tailscale Serve HTTPS. Real-device test. |
+| 3 | [impl/phase3-impl.md](impl/phase3-impl.md) | Spoken `<spoken>` summary for TTS, streaming with first-sentence TTS over SSE, launchd service, cleanup, README, latency check. |
+
+Decision needed before Phase 1 Task 7: what Claude may do in a repo by voice (read-only, edits allowed, or auto). See phase1-impl.md, Escalation Notes.

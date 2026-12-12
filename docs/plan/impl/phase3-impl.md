@@ -1,0 +1,329 @@
+# Phase 3 Implementation Plan: Spoken Replies, Streaming and Daily Use
+
+**PRD Reference:** `../main.md`
+**Status:** Ready for Implementation (after Phases 1 and 2)
+
+## Overview
+
+Make replies sound natural and start quickly, then make the server run on its own. Three changes:
+
+1. **Spoken block:** Claude starts each reply with a short spoken version in `<spoken>…</spoken>`, then the full answer. Only the spoken part goes to Kokoro; the full answer shows on screen.
+2. **Streaming:** the server reads `claude -p --output-format stream-json`, cuts the spoken block into sentences as they arrive, and makes audio for the first sentence while the rest is still coming. The PWA gets events over Server-Sent Events (SSE) and plays audio segments in order.
+3. **Daily use:** launchd keeps the server running after reboots and crashes; old audio is cleaned up; a README covers setup.
+
+The critical path is: **POST /api/turn returns turn_id at once -> PWA opens GET /api/turns/{id}/events -> transcript event -> Claude text deltas stream -> each finished spoken sentence -> Kokoro segment -> audio event -> PWA queues and plays -> done event with full reply**.
+
+## Feature Metadata
+
+**Feature Type:** Enhancement (Latency + Voice Quality) and Operations
+**Complexity:** Large
+**Primary Systems Affected:** `internal/agent/`, `internal/server/`, `internal/tts/`, `web/app.js`, new `internal/speech/`, new `deploy/`
+**Dependencies:**
+- Phases 1 and 2 complete
+- Phase 1 timings in `../benchmarks/phase1.md`, Phase 2 device notes in `../benchmarks/phase2-device.md`
+- Claude Code `--output-format stream-json --verbose --include-partial-messages`
+- Go standard library `http.Flusher` for SSE; browser `EventSource`
+
+**Needs Mac mini:** Tasks 7 and 8. **Needs iPhone:** Task 8.
+
+**Change from the plan in `../main.md`:** step 6 said the server returns text and an audio URL together. Starting TTS on the first sentence (also in `../main.md`) needs a stream instead, so Phase 3 adds SSE. The Phase 1 synchronous response stays available with `?sync=1` for `curl`.
+
+---
+
+## Context References
+
+### Mandatory Reading (MUST read before implementing)
+
+- `../main.md` -- constraints: shorten long answers for speech; TTS on the first sentence
+- `phase1-impl.md` -- agent wrapper, sidecar, log line format
+- `phase2-impl.md` -- PWA state machine and single `<audio>` element
+- `../benchmarks/phase1.md` -- which stage is slowest decides whether Task 6 is needed
+
+### Files to Create
+
+```
+voice-server-test/
+├── internal/
+│   ├── speech/
+│   │   ├── spoken.go            # <spoken> block extraction from a stream
+│   │   ├── sentences.go         # sentence splitter for streaming text
+│   │   └── *_test.go
+│   ├── agent/stream.go          # stream-json reader
+│   └── server/events.go         # turn registry + SSE handler
+├── deploy/
+│   └── com.wormholecowboy.voiceserver.plist
+└── README.md                    # setup on the mini, phone install, daily use
+```
+
+### External Documentation (SHOULD read)
+
+- [Claude Code headless: stream responses](https://code.claude.com/docs/en/headless#stream-responses) -- `stream_event` with `event.delta.type == "text_delta"`, final `result` message
+- [MDN Server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events)
+- [launchd.plist man page](https://www.manpagez.com/man/5/launchd.plist/) -- `KeepAlive`, `EnvironmentVariables`, `StandardErrorPath`
+
+---
+
+## Patterns to Follow
+
+**Spoken block contract (appended system prompt):**
+```
+You are being spoken to by voice from a phone. The prompt is a speech transcript and may
+contain misheard words; if a file name or command is unclear, ask.
+Start every reply with <spoken>…</spoken>: one to three short sentences that a person would
+say out loud, under 60 words, no code, no file paths spelled character by character, no lists.
+After </spoken>, give the full answer as normal. If the full answer is short, it may repeat
+the spoken text.
+```
+
+**Fallback when Claude leaves out the block:** speak the first two sentences of the cleaned reply (the Phase 1 cleanup). Log `"spoken_fallback": true` so it shows in the JSONL.
+
+**SSE event shapes (one JSON object per `data:` line):**
+```
+event: transcript   data: {"text":"what changed in the last commit"}
+event: delta        data: {"text":"…"}                # display text only, spoken tags removed
+event: audio        data: {"seq":0,"url":"/audio/t_…_0.wav"}
+event: done         data: {"reply":"…","spoken":"…","ms":{…},"cost_usd":0.03}
+event: error        data: {"stage":"claude","error":"…"}
+```
+
+**Audio segments are numbered and played strictly in `seq` order.** A late segment waits for the earlier one.
+
+---
+
+## Tasks
+
+### Task 1: Spoken Block Extraction
+
+**ID:** `phase3-task1`
+**Complexity:** S
+**Blocked By:** []
+
+**Files:**
+- CREATE: `internal/speech/spoken.go`, `internal/speech/spoken_test.go`
+
+**Implementation Details:**
+- IMPLEMENT: `type Spoken struct` fed with text chunks via `Write(chunk string)`; it emits two streams: spoken text (between the tags) and display text (everything else).
+- IMPLEMENT: handle tags split across chunks (`<spo` + `ken>`).
+- IMPLEMENT: if no `<spoken>` appears in the first 40 characters, switch to fallback mode.
+- GOTCHA: never pass the literal tags to the screen or to TTS.
+
+**Validation:**
+```bash
+go test ./internal/speech/ -run Spoken -v 2>&1 | tail -3
+# Tests: tag split across chunks; missing block -> fallback; text after </spoken> goes to display only.
+```
+
+---
+
+### Task 2: Streaming Sentence Splitter
+
+**ID:** `phase3-task2`
+**Complexity:** S
+**Blocked By:** []
+
+**Files:**
+- CREATE: `internal/speech/sentences.go`, `internal/speech/sentences_test.go`
+
+**Implementation Details:**
+- IMPLEMENT: emit a sentence when `.`, `?` or `!` is followed by whitespace, or at end of input.
+- IMPLEMENT: do not split on `e.g.`, `i.e.`, `vs.`, decimals (`3.5`), file names (`main.go`), or version numbers (`v1.0`).
+- IMPLEMENT: merge a sentence shorter than 20 characters with the next one, so Kokoro is not called for "Sure."
+
+**Validation:**
+```bash
+go test ./internal/speech/ -run Sentence -v 2>&1 | tail -3
+```
+
+---
+
+### Task 3: Claude Stream Reader
+
+**ID:** `phase3-task3`
+**Complexity:** M
+**Blocked By:** []
+
+**Files:**
+- CREATE: `internal/agent/stream.go`, `internal/agent/stream_test.go`
+- CREATE: `testdata/claude-stream.jsonl` (recorded or hand-made sample), `testdata/bin/claude-stream` (fake that prints it slowly)
+
+**Implementation Details:**
+- IMPLEMENT: `AskStream(ctx, opts, onDelta func(string)) (Result, error)` running `claude -p … --output-format stream-json --verbose --include-partial-messages` with the Phase 1 flags.
+- IMPLEMENT: read stdout line by line (`bufio.Scanner` with a 1 MB buffer); call `onDelta` for `type=="stream_event"` with `event.delta.type=="text_delta"` and `parent_tool_use_id == null`.
+- IMPLEMENT: take `session_id`, `result`, `total_cost_usd`, `is_error` from the `type=="result"` line. Use the last `result` line if more than one appears.
+- IMPLEMENT: text from turns before a tool call also streams; only the text after the last tool call is the final answer. Reset the `Spoken` parser when an `assistant` message with a `tool_use` block arrives, and send a `delta` reset event to the PWA.
+- GOTCHA: the spoken block can only be trusted once Claude stops using tools. Do not start TTS until the stream shows the reply text has begun after the last tool use. In practice: buffer spoken sentences, and flush them to TTS only when the next event is not a tool call (or at `result`).
+
+**Validation:**
+```bash
+go test ./internal/agent/ -run Stream -v 2>&1 | tail -3
+# Tests: deltas in order; result fields parsed; subagent text (non-null parent_tool_use_id) ignored;
+# text before a tool call is discarded from the spoken stream.
+```
+
+---
+
+### Task 4: Async Turns and SSE Endpoint
+
+**ID:** `phase3-task4`
+**Complexity:** M
+**Blocked By:** [`phase3-task1`, `phase3-task2`, `phase3-task3`]
+
+**Files:**
+- CREATE: `internal/server/events.go`
+- UPDATE: `internal/server/server.go`, `internal/tts/kokoro.go`
+
+**Implementation Details:**
+- IMPLEMENT: `POST /api/turn` starts the turn in a goroutine and returns `{"turn_id"}`; `?sync=1` keeps the Phase 1 behaviour.
+- IMPLEMENT: an in-memory turn registry keeps each turn's events (buffered, so a client that connects late gets all of them) for 10 minutes after `done`.
+- IMPLEMENT: `GET /api/turns/{id}/events` writes `text/event-stream`, flushes after each event, sends a `: ping` comment every 15 s.
+- IMPLEMENT: TTS queue per turn: spoken sentences -> `Speak` -> `audio/<turn>_<seq>.wav` -> `audio` event. The sidecar mutex keeps one synthesis at a time.
+- IMPLEMENT: the JSONL line gains `"spoken"`, `"segments": n`, `"spoken_fallback"`, and `ms.first_audio` (time from upload received to first segment ready).
+- GOTCHA: Tailscale Serve proxies SSE fine, but set `X-Accel-Buffering: no` and `Cache-Control: no-cache` anyway.
+- GOTCHA: the per-repo lock is held until `done`, not until the POST returns.
+
+**Validation:**
+```bash
+go test ./internal/server/ -v 2>&1 | tail -5
+# httptest + fake streaming claude: events arrive in order; late subscriber gets all events;
+# sync=1 still works; first_audio recorded.
+```
+
+---
+
+### Task 5: PWA Streaming Playback
+
+**ID:** `phase3-task5`
+**Complexity:** M
+**Blocked By:** [`phase3-task4`]
+
+**Files:**
+- UPDATE: `web/app.js`, `web/api.js`, `web/sw.js` (bump `CACHE_VERSION`)
+
+**Implementation Details:**
+- IMPLEMENT: after upload, open `EventSource('/api/turns/<id>/events')`; show transcript, append deltas to the reply area, queue audio URLs by `seq`, close on `done` or `error`.
+- IMPLEMENT: play the queue on the shared `<audio>` element: on `ended`, play the next segment; state stays `speaking` until the queue is empty and `done` has arrived.
+- IMPLEMENT: Stop button clears the queue.
+- IMPLEMENT: if `EventSource` errors before `done`, fall back to fetching the turn from `/api/history` once and show it.
+- GOTCHA: iOS may pause between segments for a moment; if gaps are noticeable in Task 8, have the server join the last segments into one file instead.
+
+**Validation:**
+```bash
+node --check web/app.js && grep -q 'EventSource' web/app.js && echo "PASS"
+```
+
+---
+
+### Task 6: Warm Whisper (Only If Needed)
+
+**ID:** `phase3-task6`
+**Complexity:** S
+**Blocked By:** []
+
+**Description:**
+Do this task only if `../benchmarks/phase1.md` shows model load is a large part of `stt` (for example `stt` over about 1.5 s on short memos). whisper.cpp's `whisper-server` keeps small.en loaded.
+
+**Implementation Details:**
+- IMPLEMENT: config `whisper_mode: "cli" | "server"`; in server mode Go starts `whisper-server -m <model> --host 127.0.0.1 --port 8178` at startup (supervised like the Kokoro sidecar) and posts the wav to its `/inference` endpoint.
+- GOTCHA: check the endpoint and form fields with `whisper-server --help` on the mini.
+
+**Validation:**
+```bash
+go test ./internal/stt/ -v 2>&1 | tail -3
+```
+
+---
+
+### Task 7: launchd, Cleanup and README
+
+**ID:** `phase3-task7`
+**Complexity:** S
+**Blocked By:** [`phase3-task4`]
+**Needs Mac mini:** yes
+
+**Files:**
+- CREATE: `deploy/com.wormholecowboy.voiceserver.plist`
+- CREATE: `README.md`
+
+**Implementation Details:**
+- IMPLEMENT: LaunchAgent (runs as Brian, in his login session, so Claude's login is available): `ProgramArguments` = full path to `voiceserver serve -config …`; `KeepAlive` true; `RunAtLoad` true; `WorkingDirectory` = the repo checkout (for `tts/`); `StandardOutPath`/`StandardErrorPath` under `~/.voice-server/`; `EnvironmentVariables.PATH` including `/opt/homebrew/bin`.
+- IMPLEMENT: install:
+  ```bash
+  cp deploy/com.wormholecowboy.voiceserver.plist ~/Library/LaunchAgents/
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.wormholecowboy.voiceserver.plist
+  launchctl kickstart -k gui/$(id -u)/com.wormholecowboy.voiceserver
+  ```
+- IMPLEMENT: cleanup on startup and every 24 h: delete audio older than 14 days.
+- IMPLEMENT: README sections: what it is, mini setup (Phase 1 Task 11), Tailscale Serve, add to home screen, config fields, `doctor`, logs, permission modes per repo.
+- GOTCHA: launchd does not read shell profiles; every tool path in config should be absolute.
+- GOTCHA: the mini must not sleep. System Settings -> Energy -> prevent automatic sleeping when the display is off.
+
+**Validation:**
+```bash
+plutil -lint deploy/com.wormholecowboy.voiceserver.plist
+launchctl print gui/$(id -u)/com.wormholecowboy.voiceserver | grep -q 'state = running' && echo "PASS: running"
+# Reboot the mini; healthz answers over the ts.net address without logging in to a terminal.
+```
+
+---
+
+### Task 8: Latency Check on the iPhone
+
+**ID:** `phase3-task8`
+**Complexity:** S
+**Blocked By:** [`phase3-task5`, `phase3-task7`]
+**Needs Mac mini and iPhone:** yes
+
+**Implementation Details:**
+- IMPLEMENT: 10 turns from the phone: 5 quick questions, 5 that make Claude read several files. Record `ms.first_audio`, `ms.total`, whether the spoken block was used, and how the voice sounded.
+- IMPLEMENT: write results to `docs/plan/benchmarks/phase3.md`, next to the Phase 1 numbers.
+- Target: on quick questions, first audio within about 1.5 s of Claude's first spoken sentence finishing. Long tool-using turns are bound by Claude's own time.
+
+**Validation:** results file exists and lists 10 turns.
+
+---
+
+## Validation Commands
+
+### Level 1: Build and Syntax
+```bash
+go build ./... && go vet ./... && gofmt -l . | (! grep .)
+for f in web/*.js; do node --check "$f" || echo "FAIL: $f"; done
+plutil -lint deploy/*.plist   # macOS only
+```
+
+### Level 2: Unit Tests
+```bash
+go test ./... 2>&1 | tail -15
+```
+
+### Level 3: Streaming Smoke Test (Mac mini)
+```bash
+ID=$(curl -s -F repo=ernie -F text="Say hello in two sentences." localhost:8080/api/turn | jq -r .turn_id)
+curl -sN localhost:8080/api/turns/$ID/events | head -20
+```
+
+### Level 4: iPhone (Task 8)
+
+---
+
+## Phase Validation
+
+- Replies start speaking before the full answer has finished
+- Spoken audio is short and natural; the screen shows the full answer
+- The server survives a reboot and a crash without manual steps
+- Latency results written to `docs/plan/benchmarks/phase3.md`
+
+---
+
+## Confidence Score
+
+**Score: 7/10**
+
+**What would make this 10/10?**
+- Gap 1: Claude may not always follow the `<spoken>` contract. **Resolution: fallback is built in and logged; tune the prompt from the logs.**
+- Gap 2: tool-using turns stream text that is later superseded. **Resolution: Task 3 only speaks text after the last tool call.**
+
+## Escalation Notes
+
+- **SSE replaces "text and audio URL together"** from `../main.md` step 6. Brian should know this before Phase 3 starts; the sync endpoint stays for scripts.
+- **If Kokoro sounds slow to start a sentence,** consider a shorter first spoken sentence in the prompt before changing code.
