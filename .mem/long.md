@@ -23,7 +23,8 @@
 - [log] Stream and JSONL log use AG-UI event shapes (RUN_*, TEXT_MESSAGE_*, TOOL_CALL_*, CUSTOM voice.*), camelCase, no AG-UI SDK (decided 2026-12-11). threadId = repo id, runId = turn id.
 - [claude] "New conversation" button per repo writes a `voice.sessionReset` log line; the next turn starts a fresh session (decided 2026-12-11, review P5).
 - [stt] ffmpeg loudness check before whisper skips near-silent memos (decided 2026-12-11, review P6).
-- [claude] On timeout, claude gets SIGINT and 10 s to stop cleanly (review P7).
+- [claude] On timeout, claude gets SIGINT and 10 s to stop cleanly (review P7). Server shutdown does the same and logs RUN_ERROR (code review C3).
+- [claude] The prompt goes to `claude -p` on stdin, never as an argument, so speech starting with "-" is safe (code review C1, 2026-12-12).
 - [arch] POST /api/turn stays synchronous by default; streaming is `?stream=1` (decided 2026-12-11, review P9).
 - [perf] Keep FileVault, no auto-login: after a reboot Brian logs in once and launchd starts the server (decided 2026-12-11, review P3).
 - [log] One JSONL line per turn per repo. The log also feeds the history view.
@@ -34,7 +35,7 @@
 - [perf] Mac mini setup → scripts/setup-mac.sh; timing run → scripts/phase1-timing.sh; results go in docs/plan/benchmarks/phase1.md.
 - [plan] Voice-to-repos plan → docs/plan/main.md
 - [plan] Implementation plans → docs/plan/impl/phase1-impl.md, phase2-impl.md, phase3-impl.md
-- [plan] Phase 1 code review (C1-C5) → docs/plan/reviews/phase1-code-review.md
+- [plan] Phase 1 code review (C1-C5, all fixed 2026-12-12) → docs/plan/reviews/phase1-code-review.md
 - [plan] Impl plan review (2 rounds, P1-P9 all resolved 2026-12-11) → docs/plan/reviews/impl-review.md
 - [log] AG-UI spec → https://docs.ag-ui.com/sdk/js/core/events
 - [plan] Source copy: Claude Doc "Voice to repos: plan so far" (2026-12-11).

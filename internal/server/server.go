@@ -47,16 +47,25 @@ type Speaker interface {
 	Speak(ctx context.Context, text, outPath string) (float64, error)
 }
 
+// ErrShuttingDown ends a turn that was running when the server stopped.
+var ErrShuttingDown = errors.New("server shutting down")
+
 // Server handles the HTTP API.
 type Server struct {
 	cfg   *config.Config
 	tts   Speaker
 	locks map[string]*sync.Mutex
+
+	// turns is the parent of every turn's context. Stop cancels it, which
+	// sends claude SIGINT so it ends its turn cleanly.
+	turns context.Context
+	stop  context.CancelCauseFunc
 }
 
 // New returns a server for cfg. It does not create folders; call Prepare first.
 func New(cfg *config.Config, speaker Speaker) *Server {
 	s := &Server{cfg: cfg, tts: speaker, locks: map[string]*sync.Mutex{}}
+	s.turns, s.stop = context.WithCancelCause(context.Background())
 	for _, r := range cfg.Repos {
 		s.locks[r.ID] = &sync.Mutex{}
 	}
@@ -94,18 +103,33 @@ func CleanOldAudio(dir string, maxAge time.Duration, now time.Time) error {
 	return nil
 }
 
-// HTTPServer returns an http.Server with timeouts that fit a Claude turn.
+// TurnBudget is the longest one turn can take, from the limits of every
+// stage: convert and the loudness check, whisper, claude run twice (the
+// --resume retry) with its SIGINT grace each time, and TTS with one
+// sidecar restart (a stuck request, then ready, then the retried request).
+func TurnBudget(claudeTimeoutSeconds int) time.Duration {
+	claude := time.Duration(claudeTimeoutSeconds)*time.Second + agent.WaitDelay
+	return 2*audio.ConvertTimeout + stt.Timeout + 2*claude +
+		2*tts.DefaultRequestTimeout + tts.DefaultReadyTimeout
+}
+
+// HTTPServer returns an http.Server whose write timeout outlasts the
+// longest possible turn, so the phone always gets the answer.
 func (s *Server) HTTPServer() *http.Server {
 	return &http.Server{
 		Addr:              s.cfg.Listen,
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       2 * time.Minute,
-		// claude can take minutes; leave room for convert, STT and TTS.
-		WriteTimeout: time.Duration(s.cfg.Claude.TimeoutSeconds)*time.Second + 60*time.Second,
-		IdleTimeout:  2 * time.Minute,
+		WriteTimeout:      TurnBudget(s.cfg.Claude.TimeoutSeconds) + 30*time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 }
+
+// Stop ends running turns: claude gets SIGINT and its grace period, and
+// each turn is logged as a RUN_ERROR. Call it before http.Server.Shutdown,
+// which then waits for those handlers to answer.
+func (s *Server) Stop() { s.stop(ErrShuttingDown) }
 
 // Handler returns the API routes.
 func (s *Server) Handler() http.Handler {
@@ -227,9 +251,13 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 	defer lock.Unlock()
 
 	// The turn runs to the end even if the phone drops the connection, so
-	// Claude is not cut off mid-edit and the result lands in history.
-	ctx := context.WithoutCancel(r.Context())
-	resp, status, err := s.runTurn(ctx, repo, in)
+	// Claude is not cut off mid-edit and the result lands in history. Only
+	// Stop (server shutdown) cancels it.
+	if s.turns.Err() != nil {
+		writeErr(w, http.StatusServiceUnavailable, ErrShuttingDown.Error(), "")
+		return
+	}
+	resp, status, err := s.runTurn(s.turns, repo, in)
 	if err != nil {
 		writeJSON(w, status, errorResponse{Error: err.Error(), Stage: stage.Of(err), RunID: resp.RunID, Transcript: resp.Transcript})
 		return
@@ -276,6 +304,9 @@ func (s *Server) readTurnForm(r *http.Request) (turnInput, int, error) {
 	}
 	if in.audioPath == "" && in.text == "" {
 		return in, http.StatusBadRequest, errors.New("send audio or text")
+	}
+	if in.audioPath != "" && in.text != "" {
+		return in, http.StatusBadRequest, errors.New("send audio or text, not both")
 	}
 	return in, 0, nil
 }
@@ -324,6 +355,10 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput) (t
 	var maxVol *float64
 
 	fail := func(status int, err error) (turnResponse, int, error) {
+		if cause := context.Cause(ctx); cause != nil {
+			err = &stage.Error{Stage: stage.Of(err), Err: fmt.Errorf("%w (%v)", cause, err)}
+			status = http.StatusServiceUnavailable
+		}
 		ms.Total = time.Since(start).Milliseconds()
 		ev := agui.Event{Type: agui.RunError, Message: err.Error(), Code: stage.Of(err),
 			Metadata: &agui.ErrorMetadata{ThreadID: repo.ID, RunID: runID, Transcript: resp.Transcript, MS: ms, MaxVolumeDB: maxVol}}

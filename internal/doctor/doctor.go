@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wormholecowboy/voice-server-test/internal/agent"
 	"github.com/wormholecowboy/voice-server-test/internal/config"
 	"github.com/wormholecowboy/voice-server-test/internal/run"
 	"github.com/wormholecowboy/voice-server-test/internal/tts"
@@ -223,7 +224,7 @@ func liveCheck(cfg *config.Config) func(context.Context) (string, error) {
 			Result  string `json:"result"`
 			IsError bool   `json:"is_error"`
 		}
-		jerr := json.Unmarshal(out, &res)
+		jerr := json.Unmarshal(agent.LastJSONLine(out), &res)
 		if err != nil {
 			if jerr == nil && res.Result != "" {
 				return "", fmt.Errorf("%s (is the subscription login current? run `claude` once)", res.Result)

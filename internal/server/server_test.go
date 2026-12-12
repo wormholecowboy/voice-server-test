@@ -351,9 +351,98 @@ func TestCleanOldAudio(t *testing.T) {
 	}
 }
 
-func TestWriteTimeoutCoversClaude(t *testing.T) {
+func TestWriteTimeoutCoversWholeTurn(t *testing.T) {
 	cfg := &config.Config{Listen: "127.0.0.1:8080", Claude: config.Claude{TimeoutSeconds: 300}}
-	if got := New(cfg, failSpeaker{}).HTTPServer().WriteTimeout; got != 360*time.Second {
-		t.Errorf("WriteTimeout = %s", got)
+	got := New(cfg, failSpeaker{}).HTTPServer().WriteTimeout
+	// convert 30 + loudness 30 + stt 60 + claude 2x(300+10) + tts 60+60+60, plus 30 s margin.
+	if want := 950 * time.Second; got != want {
+		t.Errorf("WriteTimeout = %s, want %s", got, want)
+	}
+	if TurnBudget(300) >= got {
+		t.Error("no margin over the turn budget")
+	}
+}
+
+func TestAudioAndTextTogetherRejected(t *testing.T) {
+	e := newEnv(t, nil)
+	code, m := post(t, e, map[string]string{"repo": "ernie", "text": "typed"}, []byte("audio"))
+	if code != 400 || m["stage"] != "upload" || !strings.Contains(m["error"].(string), "not both") {
+		t.Fatalf("code %d %v", code, m)
+	}
+	if evs, _ := turnlog.Recent(e.cfg.DataDir, "ernie", 10); len(evs) != 0 {
+		t.Errorf("rejected request was logged: %+v", evs)
+	}
+	if left, _ := filepath.Glob(filepath.Join(e.cfg.DataDir, "tmp", "*")); len(left) != 0 {
+		t.Errorf("tmp not cleaned: %v", left)
+	}
+}
+
+func TestStopEndsRunningTurnAndLogsIt(t *testing.T) {
+	data := t.TempDir()
+	argsFile := filepath.Join(t.TempDir(), "claude-args")
+	t.Setenv("FAKE_CLAUDE_ARGS_FILE", argsFile)
+	t.Setenv("FAKE_CLAUDE_SLEEP", "20")
+	cfg := &config.Config{DataDir: data, Repos: []config.Repo{{ID: "ernie", Path: t.TempDir()}},
+		Tools:  config.Tools{Claude: bin("claude")},
+		Claude: config.Claude{TimeoutSeconds: 60}, MaxUploadMB: 1}
+	Prepare(data)
+	srv := New(cfg, failSpeaker{})
+	hs := httptest.NewServer(srv.Handler())
+	defer hs.Close()
+
+	type result struct {
+		code int
+		m    map[string]any
+	}
+	done := make(chan result, 1)
+	go func() {
+		body, ct := form(t, map[string]string{"repo": "ernie", "text": "long job"}, nil)
+		resp, err := http.Post(hs.URL+"/api/turn", ct, body)
+		if err != nil {
+			done <- result{}
+			return
+		}
+		defer resp.Body.Close()
+		var m map[string]any
+		json.NewDecoder(resp.Body).Decode(&m)
+		done <- result{resp.StatusCode, m}
+	}()
+	// Wait until claude has started.
+	for i := 0; i < 50; i++ {
+		if _, err := os.Stat(argsFile); err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	start := time.Now()
+	srv.Stop()
+	var r result
+	select {
+	case r = <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("turn did not end after Stop")
+	}
+	if time.Since(start) > 12*time.Second {
+		t.Errorf("took %s to stop", time.Since(start))
+	}
+	if r.code != http.StatusServiceUnavailable || r.m["stage"] != "claude" || !strings.Contains(r.m["error"].(string), "shutting down") {
+		t.Errorf("response %d %v", r.code, r.m)
+	}
+	evs, _ := turnlog.Recent(data, "ernie", 10)
+	if len(evs) != 1 || evs[0].Type != agui.RunError || evs[0].Code != "claude" || !strings.Contains(evs[0].Message, "shutting down") {
+		t.Errorf("log = %+v", evs)
+	}
+	// New turns are refused once stopped.
+	code, _ := func() (int, error) {
+		body, ct := form(t, map[string]string{"repo": "ernie", "text": "x"}, nil)
+		resp, err := http.Post(hs.URL+"/api/turn", ct, body)
+		if err != nil {
+			return 0, err
+		}
+		resp.Body.Close()
+		return resp.StatusCode, nil
+	}()
+	if code != http.StatusServiceUnavailable {
+		t.Errorf("turn after Stop: %d", code)
 	}
 }

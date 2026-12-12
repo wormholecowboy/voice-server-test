@@ -372,7 +372,7 @@ Run `claude -p` in the repo folder, resuming that repo's session, and parse the 
 
 **Implementation Details:**
 - IMPLEMENT: `Ask(ctx, opts) (Result, error)` where `opts` has `ClaudePath, RepoDir, Prompt, SessionID, PermissionMode, AllowedTools, Timeout`.
-- IMPLEMENT: args: `-p <prompt> --output-format json --permission-prompts none`; add `--resume <id>` when `SessionID != ""`; add `--permission-mode <m>` and `--allowedTools <list>` when set.
+- IMPLEMENT: args: `-p --output-format json --permission-prompts none`, with the prompt sent on stdin (code review C1, 2026-12-12); add `--resume <id>` when `SessionID != ""`; add `--permission-mode <m>` and `--allowedTools <list>` when set.
 - IMPLEMENT: parse `{"result": string, "session_id": string, "total_cost_usd": number, "is_error": bool, "subtype": string}`. Treat `is_error` or a subtype other than `success` as `StageError{Stage:"claude"}`.
 - IMPLEMENT: if `--resume` fails because the session is gone (non-zero exit and stderr or result mentions the session), retry once without `--resume` and say so in the reply log (`error` stays empty, add `"note":"new session"`).
 - IMPLEMENT: append a short system prompt with `--append-system-prompt`: "You are being spoken to by voice from a phone. The prompt is a speech transcript and may have misheard words; ask if a file name or command is unclear. Keep replies short and plain." (Phase 3 replaces this with the spoken-block prompt.)
@@ -381,7 +381,7 @@ Run `claude -p` in the repo folder, resuming that repo's session, and parse the 
 - GOTCHA: `--permission-prompts none` needs Claude Code v2.1.259 or later. `doctor` checks the version.
 - GOTCHA: with `--resume`, `total_cost_usd` is the whole conversation's total so far, not this turn's (headless docs). Log it as `result.sessionCostUsd`; a turn's own cost is the difference from the previous line. On a subscription it is only an estimate.
 - GOTCHA: a failure inside the run (for example a lapsed login) is printed as the `result` on stdout with `is_error` true, not only on stderr. Show that text as the error.
-- GOTCHA: the prompt is user speech. Pass it as one argument (no shell), never interpolated into a command string.
+- GOTCHA: the prompt is user speech. Send it on stdin (no shell), never as an argument: a transcript that starts with `-` (whisper writes "- Yeah." on a speaker change) would be read as an option (code review C1). Check on the mini that `echo hi | claude -p --output-format json` answers.
 
 **Validation:**
 ```bash
@@ -458,7 +458,9 @@ Wire the stages into endpoints. One turn per repo at a time.
 - IMPLEMENT: on `ErrNoSpeech` (from the loudness check or from whisper), return `200` with `reply` "I didn't catch that. Try again?" and audio for it, and skip Claude.
 - IMPLEMENT: always append a log line, success or failure.
 - IMPLEMENT: on startup, delete `audio/*.wav` older than 14 days.
-- GOTCHA: `claude` can take minutes. Set the server `WriteTimeout` to `claude.timeout_seconds + 60`.
+- GOTCHA: `claude` can take minutes. `WriteTimeout` is the longest possible turn (every stage limit, claude twice for the resume retry, TTS with one sidecar restart) plus 30 s (code review C2): 950 s with the default 300 s claude timeout.
+- IMPLEMENT: on shutdown, `Server.Stop` cancels running turns (claude gets SIGINT and 10 s), each is logged as `RUN_ERROR` and answered 503; then `http.Server.Shutdown` waits up to 30 s (code review C3).
+- IMPLEMENT: a form with both `audio` and `text` gets 400 (code review C4).
 
 **Validation:**
 ```bash

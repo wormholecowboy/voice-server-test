@@ -30,6 +30,17 @@ func calls(t *testing.T, file string) [][]string {
 	return out
 }
 
+// stdinOf returns what the fake recorded from stdin (its STDIN: lines).
+func stdinOf(args []string) string {
+	var lines []string
+	for _, a := range args {
+		if strings.HasPrefix(a, "STDIN:") {
+			lines = append(lines, strings.TrimPrefix(a, "STDIN:"))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 func flag(args []string, name string) (string, bool) {
 	for i, a := range args {
 		if a == name && i+1 < len(args) {
@@ -66,8 +77,11 @@ func TestFirstTurnNoResume(t *testing.T) {
 	if _, ok := flag(args, "--resume"); ok {
 		t.Error("first turn passed --resume")
 	}
-	if p, _ := flag(args, "-p"); p != "what changed?" {
-		t.Errorf("-p = %q", p)
+	if args[0] != "-p" || args[1] != "--output-format" {
+		t.Errorf("prompt passed as an argument: %q", args)
+	}
+	if in := stdinOf(args); in != "what changed?" {
+		t.Errorf("stdin = %q", in)
 	}
 	if v, _ := flag(args, "--output-format"); v != "json" {
 		t.Errorf("--output-format = %q", v)
@@ -177,8 +191,23 @@ func TestTimeout(t *testing.T) {
 }
 
 func TestLastJSONLine(t *testing.T) {
-	got := string(lastJSONLine([]byte("warning: hook said hi\n{\"result\":\"x\"}\n")))
+	got := string(LastJSONLine([]byte("warning: hook said hi\n{\"result\":\"x\"}\n")))
 	if got != `{"result":"x"}` {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestPromptStartingWithDash(t *testing.T) {
+	o, argsFile := setup(t)
+	o.Prompt = "- Yeah. --resume what changed?"
+	if _, err := Ask(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	args := calls(t, argsFile)[0]
+	if _, ok := flag(args, "--resume"); ok {
+		t.Error("prompt text was read as a flag")
+	}
+	if in := stdinOf(args); in != o.Prompt {
+		t.Errorf("stdin = %q", in)
 	}
 }

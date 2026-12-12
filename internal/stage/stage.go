@@ -1,10 +1,7 @@
 // Package stage names the pipeline stage an error came from.
 package stage
 
-import (
-	"errors"
-	"fmt"
-)
+import "errors"
 
 // Stage names, used in errors, HTTP responses and RUN_ERROR codes.
 const (
@@ -25,7 +22,9 @@ type Error struct {
 	Err   error
 }
 
-func (e *Error) Error() string { return fmt.Sprintf("%s: %v", e.Stage, e.Err) }
+// Error returns the underlying message. The stage travels separately (the
+// "stage" field of an HTTP error, the "code" of a RUN_ERROR line).
+func (e *Error) Error() string { return e.Err.Error() }
 func (e *Error) Unwrap() error { return e.Err }
 
 // Wrap tags err with a stage. It returns nil for a nil err and leaves an

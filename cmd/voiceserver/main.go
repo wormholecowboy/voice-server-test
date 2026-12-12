@@ -114,7 +114,8 @@ func serve(args []string) int {
 	}
 	log.Printf("Kokoro ready in %.1fs", time.Since(start).Seconds())
 
-	hs := server.New(cfg, sidecar).HTTPServer()
+	srv := server.New(cfg, sidecar)
+	hs := srv.HTTPServer()
 	errc := make(chan error, 1)
 	go func() { errc <- hs.ListenAndServe() }()
 	log.Printf("listening on http://%s (%d repos)", cfg.Listen, len(cfg.Repos))
@@ -126,7 +127,10 @@ func serve(args []string) int {
 			return 1
 		}
 	case <-ctx.Done():
-		log.Print("shutting down; waiting up to 30s for running turns")
+		// Running turns get SIGINT so Claude ends cleanly (10 s grace), and
+		// each is logged as a RUN_ERROR; then Shutdown waits for their answers.
+		log.Print("shutting down: stopping running turns")
+		srv.Stop()
 		sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := hs.Shutdown(sctx); err != nil {

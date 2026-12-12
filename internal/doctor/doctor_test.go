@@ -130,6 +130,12 @@ func TestLive(t *testing.T) {
 	if n := Run(context.Background(), cfg, o); n != 0 || !strings.Contains(out.String(), "PASS  claude answers") {
 		t.Fatalf("failed = %d:\n%s", n, out)
 	}
+	// A repo hook that prints first does not break the check.
+	out.Reset()
+	t.Setenv("FAKE_CLAUDE_HOOK_LINE", "hook: loaded project settings")
+	if n := Run(context.Background(), cfg, o); n != 0 {
+		t.Fatalf("with hook line, failed = %d:\n%s", n, out)
+	}
 	out.Reset()
 	t.Setenv("FAKE_CLAUDE_MODE", "error")
 	if n := Run(context.Background(), cfg, o); n != 1 || !strings.Contains(out.String(), "Not logged in") {

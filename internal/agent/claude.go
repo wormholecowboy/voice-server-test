@@ -66,10 +66,11 @@ type output struct {
 // sessionGone matches Claude Code's messages for a session it cannot resume.
 var sessionGone = regexp.MustCompile(`(?i)no conversation found|session.*(not found|does not exist|no longer exists)|(invalid|unknown).*session`)
 
-// Args returns the claude arguments for a turn. The prompt is one argument
-// and never goes through a shell.
+// Args returns the claude arguments for a turn. The prompt is not among
+// them: Ask sends it on stdin, so a transcript that starts with "-" (whisper
+// writes "- Yeah." on a speaker change) is never read as an option.
 func Args(o Opts) []string {
-	args := []string{"-p", o.Prompt, "--output-format", "json", "--permission-prompts", "none"}
+	args := []string{"-p", "--output-format", "json", "--permission-prompts", "none"}
 	if o.SessionID != "" {
 		args = append(args, "--resume", o.SessionID)
 	}
@@ -102,11 +103,12 @@ func ask(ctx context.Context, o Opts) (res Result, sessionGoneErr bool, err erro
 		Path:      o.ClaudePath,
 		Args:      Args(o),
 		Dir:       o.RepoDir,
+		Stdin:     strings.NewReader(o.Prompt),
 		Timeout:   o.Timeout,
 		WaitDelay: WaitDelay,
 	})
 	var out output
-	parseErr := json.Unmarshal(lastJSONLine(stdout), &out)
+	parseErr := json.Unmarshal(LastJSONLine(stdout), &out)
 
 	if runErr != nil {
 		msg := runErr.Error()
@@ -140,9 +142,9 @@ func ask(ctx context.Context, o Opts) (res Result, sessionGoneErr bool, err erro
 	return res, false, nil
 }
 
-// lastJSONLine returns the last line of out that looks like a JSON object,
+// LastJSONLine returns the last line of out that looks like a JSON object,
 // in case a hook or warning printed something first.
-func lastJSONLine(out []byte) []byte {
+func LastJSONLine(out []byte) []byte {
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		if l := strings.TrimSpace(lines[i]); strings.HasPrefix(l, "{") {
