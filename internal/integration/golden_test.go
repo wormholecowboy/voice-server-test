@@ -39,12 +39,15 @@ func goldenDir() string { return filepath.Join(repoRoot, "tools", "webtest", "go
 // Normalising: every runId becomes t_20260101T000000_000N in order of first
 // appearance, every timestamp one fixed time, every "ms" timing 1 (the keys
 // stay: which stages ran is part of the format), the temp folder and the
-// listen address fixed strings. clientIds are fixed by the recording.
+// listen address fixed strings, and a keep-alive ": ping" comment (sent
+// every 15 s, invisible to the app) is dropped. clientIds are fixed by the
+// recording.
 var (
 	runIDRe     = regexp.MustCompile(`t_[0-9]{8}T[0-9]{6}_[0-9a-f]{4}`)
 	timestampRe = regexp.MustCompile(`"timestamp":[0-9]+`)
 	msRe        = regexp.MustCompile(`"ms":\{[^{}]*\}`)
 	msValueRe   = regexp.MustCompile(`:[0-9]+`)
+	pingRe      = regexp.MustCompile(`(?m)^: ping\n\n`)
 )
 
 type normaliser struct {
@@ -58,6 +61,7 @@ func newNormaliser(s *instance) *normaliser {
 
 func (n *normaliser) apply(s string) string {
 	s = n.repl.Replace(s)
+	s = pingRe.ReplaceAllString(s, "")
 	s = runIDRe.ReplaceAllStringFunc(s, func(id string) string {
 		if v, ok := n.ids[id]; ok {
 			return v
@@ -146,12 +150,24 @@ func checkScripted(t *testing.T, frames []frame) {
 	t.Helper()
 	ts := types(frames)
 	clips := 0
+	shown := false // a text delta of the current message came already
 	for i, f := range frames {
 		if f.caughtUp() && (i == 0 || ts[i-1] != "STEP_STARTED:claude") {
 			t.Fatalf("voice.caughtUp came after %v, not right after STEP_STARTED claude: the recording ran slower than scripted", ts[:i])
 		}
+		switch f.ev.Type {
+		case agui.TextMessageStart:
+			shown = false
+		case agui.TextMessageContent:
+			shown = true
+		}
 		if f.is(agui.Custom, agui.Audio) {
 			clips++
+			// Each message's spoken part ends 0.2 s before its display
+			// text starts; a clip later than that is a slow Kokoro fake.
+			if shown {
+				t.Fatalf("voice.audio came after its message's text, at %v: the recording ran slower than scripted", ts[:i+1])
+			}
 		}
 	}
 	if clips != 3 || len(frames) == 0 || frames[len(frames)-1].ev.Type != agui.RunFinished {

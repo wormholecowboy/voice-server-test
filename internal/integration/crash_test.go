@@ -115,7 +115,7 @@ func crashAndRestart(t *testing.T, sig syscall.Signal) {
 	s.setClaude(map[string]string{"STREAM_FILE": good, "STREAM_DELAY": "0.05"})
 	a := s.startStream(map[string]string{"repo": "ernie", "clientId": "c-good"}, memo)
 	fa := s.openEvents(a, "", nil).rest(20 * time.Second)
-	if len(fa) == 0 || fa[len(fa)-1].ev.Type != agui.RunFinished || fa[len(fa)-1].ev.Result.SessionID != "sess-good" {
+	if len(fa) == 0 || fa[len(fa)-1].ev.Type != agui.RunFinished || fa[len(fa)-1].ev.Result == nil || fa[len(fa)-1].ev.Result.SessionID != "sess-good" {
 		t.Fatalf("first turn: %v", types(fa))
 	}
 	segsA := s.glob("audio/" + a + "_*.wav")

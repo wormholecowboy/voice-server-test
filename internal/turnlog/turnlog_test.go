@@ -75,8 +75,13 @@ func TestCorruptLineSkipped(t *testing.T) {
 // A partial last line (a crash mid-write) must not swallow the next event.
 func TestPartialLastLineKeepsNextEvent(t *testing.T) {
 	d := t.TempDir()
-	Append(d, "ernie", finished("ernie", "t1", "s1"))
-	f, _ := os.OpenFile(Path(d, "ernie"), os.O_APPEND|os.O_WRONLY, 0)
+	if err := Append(d, "ernie", finished("ernie", "t1", "s1")); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(Path(d, "ernie"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	f.WriteString(`{"type":"RUN_FINISHED","threadId":"ernie","result":{"sessionId":"cut`)
 	f.Close()
 	if s, _ := LastSession(d, "ernie"); s != "s1" {
@@ -95,6 +100,31 @@ func TestPartialLastLineKeepsNextEvent(t *testing.T) {
 	b, _ := os.ReadFile(Path(d, "ernie"))
 	if lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n"); len(lines) != 3 {
 		t.Errorf("want 3 lines, got %q", lines)
+	}
+}
+
+// An empty file gets no leading blank line; a file cut inside a multi-byte
+// character gets a new line before the next event.
+func TestAppendAfterEmptyAndCutRune(t *testing.T) {
+	for _, c := range []struct{ name, before, wantStart string }{
+		{"empty", "", `{"type":"RUN_FINISHED"`},
+		{"cut rune", `{"reply":"caf` + "\xc3", `{"reply":"caf` + "\xc3\n" + `{"type":"RUN_FINISHED"`},
+	} {
+		d := t.TempDir()
+		os.MkdirAll(filepath.Dir(Path(d, "ernie")), 0o700)
+		if err := os.WriteFile(Path(d, "ernie"), []byte(c.before), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := Append(d, "ernie", finished("ernie", "t1", "s1")); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(Path(d, "ernie"))
+		if !strings.HasPrefix(string(b), c.wantStart) || !strings.HasSuffix(string(b), "}\n") {
+			t.Errorf("%s: file %q", c.name, b)
+		}
+		if s, _ := LastSession(d, "ernie"); s != "s1" {
+			t.Errorf("%s: session %q", c.name, s)
+		}
 	}
 }
 

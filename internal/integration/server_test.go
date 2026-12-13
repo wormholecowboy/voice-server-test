@@ -122,7 +122,7 @@ func TestServerScripted(t *testing.T) {
 	}
 	ids := map[string]string{} // clientId -> runId
 
-	t.Run("info", func(t *testing.T) {
+	s.run(t, "info", func(t *testing.T) {
 		r := s.get("/api/info", nil)
 		want := (server.TurnBudget(config.DefaultTimeoutSeconds) + 30*time.Second).Milliseconds()
 		wantJSON(t, r, 200, `{"turnTimeoutMs":`+strconv.FormatInt(want, 10)+`}`)
@@ -131,7 +131,7 @@ func TestServerScripted(t *testing.T) {
 		}
 	})
 
-	t.Run("repos", func(t *testing.T) {
+	s.run(t, "repos", func(t *testing.T) {
 		r := s.get("/api/repos", nil)
 		wantJSON(t, r, 200, `[{"id":"ernie"},{"id":"second"}]`)
 		if bytes.Contains(r.body, []byte(s.dir)) {
@@ -139,7 +139,7 @@ func TestServerScripted(t *testing.T) {
 		}
 	})
 
-	t.Run("plain audio turn", func(t *testing.T) {
+	s.run(t, "plain audio turn", func(t *testing.T) {
 		r := s.postTurn("", map[string]string{"repo": "ernie", "clientId": "c-audio"}, memo, nil)
 		if r.status != 200 {
 			t.Fatalf("status %d: %s", r.status, r.body)
@@ -171,7 +171,7 @@ func TestServerScripted(t *testing.T) {
 		}
 	})
 
-	t.Run("plain text turn", func(t *testing.T) {
+	s.run(t, "plain text turn", func(t *testing.T) {
 		r := s.postTurn("", map[string]string{"repo": "ernie", "clientId": "c-text", "text": "Say hi in one line."}, nil, nil)
 		if r.status != 200 {
 			t.Fatalf("status %d: %s", r.status, r.body)
@@ -189,7 +189,7 @@ func TestServerScripted(t *testing.T) {
 
 	var all []frame // the stream turn's frames, for the resume checks
 	var runID string
-	t.Run("stream turn", func(t *testing.T) {
+	s.run(t, "stream turn", func(t *testing.T) {
 		s.setClaude(map[string]string{"STREAM_FILE": testdata("claude-stream-tool.jsonl"), "STREAM_DELAY": "0.05", "SLEEP": "0.4"})
 		defer s.setClaude(nil)
 		runID = s.startStream(map[string]string{"repo": "ernie", "clientId": "c-stream"}, memo)
@@ -211,6 +211,9 @@ func TestServerScripted(t *testing.T) {
 		}
 
 		res := last.ev.Result
+		if res == nil {
+			t.Fatalf("RUN_FINISHED without a result: %s", last.data)
+		}
 		var texts []string
 		var segData int
 		var fmtChunk []byte
@@ -253,7 +256,7 @@ func TestServerScripted(t *testing.T) {
 		}
 	})
 
-	t.Run("resume and 204", func(t *testing.T) {
+	s.run(t, "resume and 204", func(t *testing.T) {
 		if len(all) == 0 {
 			t.Skip("no stream turn")
 		}
@@ -306,7 +309,7 @@ func TestServerScripted(t *testing.T) {
 		}
 	})
 
-	t.Run("history", func(t *testing.T) {
+	s.run(t, "history", func(t *testing.T) {
 		r := s.get("/api/history?repo=ernie", nil)
 		var evs []agui.Event
 		if err := json.Unmarshal(r.body, &evs); err != nil || r.status != 200 {
@@ -334,7 +337,7 @@ func TestServerScripted(t *testing.T) {
 		wantJSON(t, s.get("/api/history?repo=ernie&n=0", nil), 400, `{"error":"n must be a positive number","stage":""}`)
 	})
 
-	t.Run("busy repo 409", func(t *testing.T) {
+	s.run(t, "busy repo 409", func(t *testing.T) {
 		s.setClaude(map[string]string{"SLEEP": "2"})
 		defer s.setClaude(nil)
 		id := s.startStream(map[string]string{"repo": "ernie", "clientId": "c-busy", "text": "A slow one."}, nil)
@@ -383,7 +386,7 @@ func TestServerScripted(t *testing.T) {
 		}
 	})
 
-	t.Run("new session", func(t *testing.T) {
+	s.run(t, "new session", func(t *testing.T) {
 		if run := runWith(t, s, "A slow one."); resumeOf(run) != "sess-fake-1" {
 			t.Errorf("turn before the reset did not resume: %q", run)
 		}
@@ -409,7 +412,7 @@ func TestServerScripted(t *testing.T) {
 		wantJSON(t, s.do(http.MethodPost, "/api/repos/nope/new-session", nil, nil), 404, `{"error":"unknown repo","stage":""}`)
 	})
 
-	t.Run("cross-site", func(t *testing.T) {
+	s.run(t, "cross-site", func(t *testing.T) {
 		refused := `{"error":"cross-site request refused"}`
 		before := len(s.logLines("ernie"))
 		text := map[string]string{"repo": "ernie", "text": "From a page."}
@@ -485,6 +488,9 @@ func checkStreamFrames(t *testing.T, all []frame, runID string) {
 	}
 	if caught != 1 {
 		t.Errorf("%d voice.caughtUp events, want 1", caught)
+	}
+	if len(ids) == 0 {
+		t.Fatal("no events with an id")
 	}
 	if ids[0].ev.Type != agui.RunStarted || ids[0].ev.ThreadID != "ernie" || ids[0].ev.RunID != runID {
 		t.Errorf("first event %s", ids[0].data)
@@ -676,7 +682,7 @@ func TestSigintDuringTurn(t *testing.T) {
 
 	r := <-plain
 	m := r.json(t)
-	if r.status != http.StatusServiceUnavailable || !strings.HasPrefix(m["error"].(string), "server shutting down") ||
+	if msg, _ := m["error"].(string); r.status != http.StatusServiceUnavailable || !strings.HasPrefix(msg, "server shutting down") ||
 		m["stage"] != "claude" || m["transcript"] != "Take your time." {
 		t.Errorf("plain turn answer %d %s", r.status, r.body)
 	}
@@ -717,6 +723,9 @@ func TestRealFFmpeg(t *testing.T) {
 	}
 	msKeys(t, r.json(t)["ms"], "convert", "loudness", "stt", "claude", "tts", "total")
 	ev, _ := lastEvent(t, s, "ernie")
+	if ev.Result == nil {
+		t.Fatalf("tone: last log line %+v", ev)
+	}
 	if v := ev.Result.MaxVolumeDB; v == nil || *v < -30 || *v > 0 {
 		t.Errorf("tone max volume %v", v)
 	}
@@ -724,7 +733,7 @@ func TestRealFFmpeg(t *testing.T) {
 	runs := len(s.claudeRuns())
 	r = s.postTurn("", map[string]string{"repo": "ernie"}, silence, nil)
 	m := r.json(t)
-	if r.status != 200 || m["reply"] != server.NoSpeechReply || m["note"] != server.NoteNoSpeech || m["audioUrl"] == "" {
+	if u, _ := m["audioUrl"].(string); r.status != 200 || m["reply"] != server.NoSpeechReply || m["note"] != server.NoteNoSpeech || u == "" {
 		t.Errorf("silence: %d %s", r.status, r.body)
 	}
 	msKeys(t, m["ms"], "convert", "loudness", "tts", "total")
@@ -751,7 +760,7 @@ func TestRealFFmpeg(t *testing.T) {
 	if m := r.json(t); r.status != 422 || m["stage"] != "convert" || m["runId"] == nil {
 		t.Errorf("garbage upload: %d %s", r.status, r.body)
 	}
-	if ev, _ := lastEvent(t, s, "ernie"); ev.Type != agui.RunError || ev.Code != "convert" || ev.Metadata.ClientID != "c-garbage" {
+	if ev, _ := lastEvent(t, s, "ernie"); ev.Type != agui.RunError || ev.Code != "convert" || ev.Metadata == nil || ev.Metadata.ClientID != "c-garbage" {
 		t.Errorf("garbage upload log line %+v", ev)
 	}
 }

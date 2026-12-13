@@ -6,6 +6,7 @@
 #   FAKE_TTS_CRASH_FILE  if this file exists, delete it and exit on the first request
 #   FAKE_TTS_NO_READY    if set, never print ready
 #   FAKE_TTS_FAIL        if set, answer every request with ok:false and this error
+#   FAKE_TTS_DELAY       if set, seconds to sleep before each answer
 if [ "$1" = "--version" ]; then
   echo "uv 0.0.0-fake"
   exit 0
@@ -28,6 +29,7 @@ while IFS= read -r line; do
     echo '{"id":"'"$id"'","ok":false,"error":"'"$FAKE_TTS_FAIL"'"}'
     continue
   fi
+  if [ -n "$FAKE_TTS_DELAY" ]; then sleep "$FAKE_TTS_DELAY"; fi
   # RIFF header: data 4800 bytes, fmt PCM, 1 channel, 24000 Hz, 48000 bytes/s, align 2, 16 bits.
   printf 'RIFF\344\022\000\000WAVEfmt \020\000\000\000\001\000\001\000\300\135\000\000\200\273\000\000\002\000\020\000data\300\022\000\000' > "$out"
   head -c 4800 /dev/zero >> "$out"

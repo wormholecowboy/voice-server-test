@@ -17,7 +17,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -75,6 +77,28 @@ func mainRun(m *testing.M) int {
 		return 1
 	}
 
+	// Ctrl-C, a SIGTERM or a closed terminal ends the test binary at once,
+	// with no cleanup, and the servers run in process groups of their own,
+	// so the terminal's SIGINT or SIGHUP does not reach them: stop them
+	// here, or they keep running. (A panic or a -timeout still leaves them.)
+	sigc := make(chan os.Signal, 1)
+	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	go func() {
+		sig := <-sigc
+		fmt.Fprintf(os.Stderr, "%v: stopping the servers under test\n", sig)
+		killGroups()
+		killPIDs(leftovers(root))
+		// Tests still running may write into root meanwhile.
+		for i := 0; i < 10; i++ {
+			os.RemoveAll(root)
+			if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		os.Exit(1)
+	}()
+
 	code := m.Run()
 	if left := leftovers(root); len(left) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: processes still running after the tests: %v\n", left)
@@ -91,11 +115,13 @@ func goTool() string {
 	return filepath.Join(runtime.GOROOT(), "bin", "go")
 }
 
-// leftovers returns the pids of processes whose command line names dir
-// (the server, the Kokoro fake, a claude wrapper). Without pgrep it
+// leftovers returns the pids of processes whose command line names a path
+// inside dir: the server (its -config) and the Kokoro fake (its --model).
+// A fake claude does not: its wrapper execs testdata/bin/claude; the server's
+// process group (killGroup) reaches it and its sleeps. Without pgrep it
 // returns nothing.
 func leftovers(dir string) []int {
-	out, err := exec.Command("pgrep", "-f", dir).Output()
+	out, err := exec.Command("pgrep", "-f", regexp.QuoteMeta(dir+"/")).Output()
 	if err != nil {
 		return nil // exit 1: none; or no pgrep
 	}
@@ -111,6 +137,31 @@ func leftovers(dir string) []int {
 func killPIDs(pids []int) {
 	for _, p := range pids {
 		syscall.Kill(p, syscall.SIGKILL)
+	}
+}
+
+// groups holds the process groups of the servers started and not yet
+// cleaned up, for the signal handler in mainRun.
+var groups = struct {
+	sync.Mutex
+	m map[int]bool
+}{m: map[int]bool{}}
+
+func addGroup(pid int, on bool) {
+	groups.Lock()
+	defer groups.Unlock()
+	if on {
+		groups.m[pid] = true
+	} else {
+		delete(groups.m, pid)
+	}
+}
+
+func killGroups() {
+	groups.Lock()
+	defer groups.Unlock()
+	for pid := range groups.m {
+		syscall.Kill(-pid, syscall.SIGKILL)
 	}
 }
 
@@ -137,6 +188,7 @@ type instance struct {
 	runs       int
 	cmd        *exec.Cmd
 	exited     chan struct{}
+	pids       []int // every server process started, for cleanup
 	client     *http.Client
 }
 
@@ -166,6 +218,19 @@ func newServer(t *testing.T, o opts) *instance {
 	return s
 }
 
+// run runs a subtest with the instance reporting to it, so a harness Fatal
+// ends that subtest only. With the parent's t, it would end the whole test
+// ("subtest may have called FailNow on a parent test") and skip the rest.
+func (s *instance) run(t *testing.T, name string, f func(t *testing.T)) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		parent := s.t
+		s.t = t
+		defer func() { s.t = parent }()
+		f(t)
+	})
+}
+
 func testdata(p ...string) string {
 	return filepath.Join(append([]string{repoRoot, "testdata"}, p...)...)
 }
@@ -181,8 +246,9 @@ func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) 
 
 // writeWrappers puts small scripts in front of the fakes: the claude one
 // reads the per-turn settings file, so one server can run turns that
-// behave differently; ffmpeg and whisper take 10 ms, so no stage ever
-// times 0 ms (an absent key in "ms") and the golden files stay stable.
+// behave differently; ffmpeg and whisper take 10 ms (the Kokoro fake too,
+// see start), so no stage ever times 0 ms (an absent key in "ms") and the
+// golden files stay stable.
 func (s *instance) writeWrappers() {
 	bin := filepath.Join(s.dir, "bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
@@ -207,11 +273,9 @@ func (s *instance) makeRepo(id string) string {
 	for _, args := range [][]string{
 		{"init", "-q"},
 		{"add", "README.md"},
-		{"-c", "user.name=it", "-c", "user.email=it@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"},
+		{"-c", "user.name=it", "-c", "user.email=it@example.com", "commit", "-q", "-m", "init"},
 	} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, err := git(dir, args...).CombinedOutput(); err != nil {
 			s.t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
@@ -289,14 +353,25 @@ func freeAddr(t *testing.T) string {
 	return l.Addr().String()
 }
 
+// cleanEnv is the environment without FAKE_* settings and without GIT_*:
+// run from a git hook, GIT_DIR and GIT_INDEX_FILE would point the temp
+// repos' git commands at the real repo.
 func cleanEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "FAKE_") {
+		if !strings.HasPrefix(kv, "FAKE_") && !strings.HasPrefix(kv, "GIT_") {
 			env = append(env, kv)
 		}
 	}
 	return env
+}
+
+// git runs git in dir with cleanEnv, no global hooks and no signing.
+func git(dir string, args ...string) *exec.Cmd {
+	cmd := exec.Command("git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = cleanEnv()
+	return cmd
 }
 
 // start runs `voiceserver serve` and waits for /healthz. A port taken
@@ -319,7 +394,9 @@ func (s *instance) start() {
 		}
 		cmd := exec.Command(binPath, "serve", "-config", s.cfgPath)
 		cmd.Dir = s.dir
-		cmd.Env = append(cleanEnv(), "FAKE_CLAUDE_ARGS_FILE="+s.argsPath)
+		// The Kokoro fake takes 10 ms a clip, like the ffmpeg and whisper
+		// wrappers, so "ms.tts" is never 0 (and absent).
+		cmd.Env = append(cleanEnv(), "FAKE_CLAUDE_ARGS_FILE="+s.argsPath, "FAKE_TTS_DELAY=0.01")
 		cmd.Stdout, cmd.Stderr = logf, logf
 		// Its own process group, so cleanup reaches every claude it started.
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -328,6 +405,8 @@ func (s *instance) start() {
 		if err != nil {
 			t.Fatal(err)
 		}
+		addGroup(cmd.Process.Pid, true)
+		s.pids = append(s.pids, cmd.Process.Pid)
 		exited := make(chan struct{})
 		go func() { cmd.Wait(); close(exited) }()
 		s.cmd, s.exited = cmd, exited
@@ -347,18 +426,25 @@ func (s *instance) start() {
 	}
 }
 
+// waitHealthy waits for /healthz. Another test's server may have got the
+// same free port: it answers /healthz while this one still starts Kokoro,
+// and this one then fails to bind. So an answer counts only once this
+// server has logged that it listens, and not that the address is in use.
 func (s *instance) waitHealthy(limit time.Duration) bool {
 	deadline := time.Now().Add(limit)
 	for time.Now().Before(deadline) {
 		if !s.running() {
 			return false
 		}
-		resp, err := s.client.Get(s.base + "/healthz")
-		if err == nil {
-			b, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode == 200 && strings.Contains(string(b), `"ok":true`) {
-				return true
+		if strings.Contains(s.log(), "listening on http://"+s.addr) {
+			resp, err := s.client.Get(s.base + "/healthz")
+			if err == nil {
+				b, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if resp.StatusCode == 200 && strings.Contains(string(b), `"ok":true`) &&
+					!strings.Contains(s.log(), "address already in use") {
+					return true
+				}
 			}
 		}
 		time.Sleep(30 * time.Millisecond)
@@ -399,11 +485,13 @@ func (s *instance) waitExit(limit time.Duration) (int, time.Duration) {
 }
 
 // crash kills the server with SIGKILL, then whatever its claude runs left
-// behind (they would die on a broken pipe soon anyway).
+// behind (they would die on a broken pipe soon anyway), and waits for the
+// Kokoro fake to end: it may still finish a segment wav after the kill.
 func (s *instance) crash() {
 	s.signal(syscall.SIGKILL)
 	s.waitExit(10 * time.Second)
 	s.killGroup()
+	eventually(s.t, 5*time.Second, "the Kokoro fake to end after the kill", func() bool { return len(leftovers(s.dir)) == 0 })
 }
 
 func (s *instance) killGroup() {
@@ -418,7 +506,11 @@ func (s *instance) cleanup() {
 		s.killGroup()
 		<-s.exited
 	}
-	s.killGroup() // orphans of a stopped server (a fake claude's sleep)
+	// Orphans of a stopped server (a fake claude's sleep), of every run.
+	for _, pid := range s.pids {
+		syscall.Kill(-pid, syscall.SIGKILL)
+		addGroup(pid, false)
+	}
 	s.client.CloseIdleConnections()
 	// The Kokoro fake runs in a process group of its own; it must end once
 	// the server is gone (its stdin closes).
@@ -444,9 +536,7 @@ func (s *instance) cleanup() {
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
 			continue
 		}
-		cmd := exec.Command("git", "status", "--porcelain")
-		cmd.Dir = dir
-		if out, err := cmd.Output(); err != nil || len(out) > 0 {
+		if out, err := git(dir, "status", "--porcelain").Output(); err != nil || len(out) > 0 {
 			t.Errorf("repo %s changed: %s %v", id, out, err)
 		}
 	}

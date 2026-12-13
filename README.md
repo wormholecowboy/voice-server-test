@@ -114,9 +114,9 @@ go test -tags integration -count=1 ./internal/integration/        # all of them,
 go test -race -tags integration -count=1 ./internal/integration/  # the server binary is built with -race too
 ```
 
-- `TestServerScripted`: every route over real HTTP (info, repos, a plain turn with audio and with text, a stream turn read frame by frame, resume with `Last-Event-ID` and `?after=`, 204 after the end, the WAV files, history, 409, new session, cross-site and curl requests). `TestLoginCheck` does the same with `allowed_logins` set, `TestSigintDuringTurn` stops the server during two turns, and `TestRealFFmpeg` runs audio turns through a real `ffmpeg` if one is on `PATH`.
-- `TestCrashRestart`: kills the server with SIGKILL in the middle of a spoken reply, starts it again on the same data dir and checks the cleanup, history, the repo lock and the resumed session. `TestTermRestart` is the same with SIGTERM.
-- `TestGolden`: records what the server sends for one plain and one stream turn and compares it with `tools/webtest/golden/`, after fixing runIds, timestamps and ms timings. `node tools/webtest/run.mjs` feeds those files into the app, so a format change on either side fails a test.
+- `TestServerScripted`: every route over real HTTP (info, repos, a plain turn with audio and with text, a stream turn read frame by frame, resume with `Last-Event-ID` and `?after=`, 204 after the end, the WAV files, history, 409, new session, cross-site and curl requests). `TestLoginCheck` checks the routes with `allowed_logins` set, `TestSigintDuringTurn` stops the server during two turns, and `TestRealFFmpeg` runs audio turns through a real `ffmpeg` if one is on `PATH`.
+- `TestCrashRestart`: kills the server with SIGKILL in the middle of a spoken reply, starts it again on the same data dir and checks the cleanup, history (also with a cut last log line), the repo lock and the resumed session. `TestTermRestart` is the same with SIGTERM.
+- `TestGolden`: records what the server sends for one plain and one stream turn and compares it with `tools/webtest/golden/`, after fixing runIds, timestamps and ms timings and dropping keep-alive pings. `node tools/webtest/run.mjs` feeds those files into the app, so a format change on either side fails a test.
 
 After a format change you meant to make, refresh the golden files, check the diff, and run the app's flows on them:
 
