@@ -497,6 +497,7 @@ plutil -lint deploy/*.plist   # macOS only
 ### Level 2: Unit Tests
 ```bash
 go test -race ./... 2>&1 | tail -15   # the registry and the TTS queue are concurrent
+go test -race -tags integration -count=1 ./internal/integration/   # the real binary as a process: routes, SSE, SIGINT, crash and restart, golden files (README, Integration tests)
 ```
 
 ### Level 3: Streaming Smoke Test

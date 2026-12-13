@@ -1,5 +1,6 @@
 // Drives web/app.js in node with a fake page (no browser): node tools/webtest/run.mjs
 import { $, xhrs, net, flush, state, record, advance, assert, sources, plays, revoked, store } from './harness.mjs';
+import { recorded, parseSSE } from './golden.mjs';
 const results = [];
 async function t(name, fn) {
   try { await fn(); results.push(`PASS ${name}`); } catch (e) { results.push(`FAIL ${name}: ${e.stack}`); }
@@ -747,6 +748,187 @@ await t('P17 ?stream=0 stores off and uses the plain POST, ?stream=1 turns it ba
   x.upload.onload(); await reply(x); endClip();
   assert.equal(state(), 'idle');
 });
+
+// ---------- golden: the real server's recorded responses ----------
+// tools/webtest/golden/ holds what the real binary sent for one plain and one
+// stream turn (internal/integration TestGolden, which also fails when the
+// server's format drifts from these files). Here they go into the app as
+// recorded, byte for byte: XHR bodies, fetch bodies, SSE data lines and ids.
+const G = {
+  info: recorded('info.json'), repos: recorded('repos.json'), empty: recorded('history-empty.json'),
+  plain: recorded('plain-turn.json'), accepted: recorded('stream-accepted.json'), sse: recorded('stream.sse'),
+  history: recorded('history.json'),
+};
+const frames = parseSSE(G.sse.text);
+const PLAIN_RUN = 't_20260101T000000_0001';
+const STREAM_RUN = 't_20260101T000000_0002';
+const SAID = 'What changed in the last commit?'; // the fake whisper's transcript
+const PLAIN_REPLY = 'Fake reply about **the repo**.';
+const STREAM_REPLY = 'The config sets `listen` to `127.0.0.1:8080`. Tailscale Serve forwards HTTPS to it.';
+let goldenHistory = G.empty;
+
+async function useGolden(search) {
+  net.raw = (path) => {
+    if (path === '/api/info') return G.info;
+    if (path === '/api/repos') return G.repos;
+    if (path.startsWith('/api/history?repo=ernie&')) return goldenHistory;
+    return undefined;
+  };
+  location.search = search;
+  $('retry').fire('click');
+  await flush();
+  location.search = '';
+}
+
+async function startGoldenStream() {
+  await record();
+  const x = xhrs.at(-1);
+  assert.equal(x.url, G.accepted.path);
+  x.upload.onload();
+  const n = sources.length;
+  x.respondRaw(G.accepted.status, G.accepted.text);
+  await flush();
+  assert.equal(sources.length, n + 1);
+  const es = sources.at(-1);
+  assert.equal(es.url, G.sse.path);
+  return es;
+}
+
+await t('golden: the app loads the recorded info, repos and empty history', async () => {
+  const before = net.calls.length;
+  await useGolden('?stream=0');
+  const calls = net.calls.slice(before);
+  for (const g of [G.info, G.repos, G.empty]) assert.ok(calls.includes(g.path), `no request for ${g.path}: ${calls}`);
+  assert.deepEqual($('repo').children.map((o) => o.value), ['ernie', 'second']);
+  assert.equal($('repo').value, 'ernie');
+  assert.equal($('history').children.length, 0);
+  assert.equal(state(), 'idle');
+  assert.equal(store.stream, 'off');
+});
+
+await t('golden: a plain turn shows the recorded answer and plays its audio', async () => {
+  plays.length = 0;
+  await record();
+  const x = xhrs.at(-1);
+  assert.equal(x.url, G.plain.path);
+  assert.equal(x.timeout, JSON.parse(G.info.text).turnTimeoutMs + 30000);
+  assert.equal(x.form.get('repo'), 'ernie');
+  x.upload.onload();
+  x.respondRaw(G.plain.status, G.plain.text);
+  await flush();
+  assert.equal(state(), 'speaking');
+  assert.equal($('transcript').textContent, `You: ${SAID}`);
+  assert.equal($('reply').children[0].textContent, PLAIN_REPLY);
+  assert.equal($('note').hidden, true);
+  assert.deepEqual(plays, [`/audio/${PLAIN_RUN}.wav`]);
+  endClip();
+  assert.equal(state(), 'idle');
+  const row = $('history').children.at(-1);
+  assert.equal(row.className, 'row');
+  assert.equal(row.children[1].textContent, `You: ${SAID}`);
+});
+
+await t('golden: the recorded stream turn shows its text and tool, plays every clip in order, ends idle', async () => {
+  await useGolden('?stream=1');
+  plays.length = 0;
+  const es = await startGoldenStream();
+  const statuses = new Set();
+  const shown = [];
+  for (const f of frames) {
+    es.pushRaw(f.data, f.id);
+    await flush();
+    statuses.add($('status').textContent);
+    const text = $('reply').hidden ? '' : $('reply').children.map((c) => c.textContent).join('\n');
+    if (text && text !== shown.at(-1)) shown.push(text);
+    if (state() === 'speaking') endClip(); // each clip is over at once
+    await flush();
+  }
+  assert.equal(frames.filter((f) => f.id === null).length, 1); // the recorded voice.caughtUp
+  assert.equal(es.readyState, 2);
+  assert.ok(statuses.has('Using Read…') && statuses.has('Reading config.json…'), [...statuses].join(' | '));
+  assert.equal(shown[0], 'Let me check the config files.');
+  assert.equal(shown.at(-1), STREAM_REPLY);
+  assert.deepEqual(played(), [0, 1, 2].map((n) => `/audio/${STREAM_RUN}_${n}.wav`));
+  assert.ok([0, 1, 2].every((n) => revoked.includes(`blob:/audio/${STREAM_RUN}_${n}.wav`)));
+  assert.equal(state(), 'idle');
+  assert.equal($('transcript').textContent, `You: ${SAID}`);
+  assert.equal($('reply').children[0].textContent, STREAM_REPLY);
+  const row = $('history').children.at(-1);
+  assert.equal(row.className, 'row');
+  assert.equal(row.children[2].children[0].textContent, STREAM_REPLY);
+});
+
+await t('golden: the recorded stream with the first clip still playing: the rest wait their turn', async () => {
+  plays.length = 0;
+  const es = await startGoldenStream();
+  for (const f of frames) {
+    es.pushRaw(f.data, f.id);
+    await flush();
+  }
+  assert.equal(state(), 'speaking');
+  assert.deepEqual(played(), [`/audio/${STREAM_RUN}_0.wav`]);
+  assert.equal($('reply').children[0].textContent, STREAM_REPLY);
+  endClip(); await flush();
+  endClip(); await flush();
+  assert.deepEqual(played(), [0, 1, 2].map((n) => `/audio/${STREAM_RUN}_${n}.wav`));
+  endClip(); await flush();
+  assert.equal(state(), 'idle');
+});
+
+await t('golden: the recorded history shows both turns oldest first, a divider and Play buttons', async () => {
+  goldenHistory = G.history;
+  plays.length = 0;
+  $('repo').fire('change');
+  await flush();
+  const rows = $('history').children;
+  assert.deepEqual(rows.map((r) => r.className), ['row', 'divider', 'row']);
+  assert.equal(rows[0].children[1].textContent, `You: ${SAID}`);
+  assert.equal(rows[0].children[2].children[0].textContent, PLAIN_REPLY);
+  assert.match(rows[1].textContent, /^New conversation/);
+  assert.equal(rows[2].children[2].children[0].textContent, STREAM_REPLY);
+  rows[2].children[0].children[1].fire('click');
+  await flush();
+  assert.deepEqual(plays, [`/audio/${STREAM_RUN}.wav`]);
+  endClip(); await flush();
+  assert.equal(state(), 'idle');
+});
+
+const realUUID = crypto.randomUUID;
+await t('golden: a lost plain turn finds its recorded history line by clientId', async () => {
+  crypto.randomUUID = () => 'golden-plain';
+  await useGolden('?stream=0');
+  plays.length = 0;
+  await record();
+  const x = xhrs.at(-1);
+  assert.equal(x.form.get('clientId'), 'golden-plain');
+  x.upload.onload();
+  x.onerror();
+  await flush(); await flush();
+  assert.equal(state(), 'speaking');
+  assert.equal($('reply').children[0].textContent, PLAIN_REPLY);
+  assert.deepEqual(plays, [`/audio/${PLAIN_RUN}.wav`]);
+  endClip();
+  assert.equal(state(), 'idle');
+});
+
+await t('golden: a stream turn whose events are gone finds its recorded line by clientId, plays the joined file', async () => {
+  crypto.randomUUID = () => 'golden-stream';
+  await useGolden('?stream=1');
+  plays.length = 0;
+  const es = await startGoldenStream();
+  es.pushRaw(frames[0].data, frames[0].id);
+  await flush();
+  es.fail('CLOSED');
+  await flush(); await flush();
+  assert.equal($('reply').children[0].textContent, STREAM_REPLY);
+  assert.deepEqual(plays, [`/audio/${STREAM_RUN}.wav`]);
+  endClip(); await flush();
+  assert.equal(state(), 'idle');
+});
+crypto.randomUUID = realUUID;
+net.raw = null;
+$('retry').fire('click');
+await flush();
 
 console.log(results.join('\n'));
 process.exit(results.some((r) => r.startsWith('FAIL')) ? 1 : 0);

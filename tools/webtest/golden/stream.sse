@@ -1,0 +1,88 @@
+retry: 2000
+
+id: 0
+data: {"type":"RUN_STARTED","timestamp":1767225600000,"threadId":"ernie","runId":"t_20260101T000000_0002"}
+
+id: 1
+data: {"type":"STEP_STARTED","timestamp":1767225600000,"stepName":"convert"}
+
+id: 2
+data: {"type":"STEP_FINISHED","timestamp":1767225600000,"stepName":"convert"}
+
+id: 3
+data: {"type":"STEP_STARTED","timestamp":1767225600000,"stepName":"loudness"}
+
+id: 4
+data: {"type":"STEP_FINISHED","timestamp":1767225600000,"stepName":"loudness"}
+
+id: 5
+data: {"type":"STEP_STARTED","timestamp":1767225600000,"stepName":"stt"}
+
+id: 6
+data: {"type":"STEP_FINISHED","timestamp":1767225600000,"stepName":"stt"}
+
+id: 7
+data: {"type":"CUSTOM","timestamp":1767225600000,"name":"voice.transcript","value":{"text":"What changed in the last commit?"}}
+
+id: 8
+data: {"type":"STEP_STARTED","timestamp":1767225600000,"stepName":"claude"}
+
+data: {"type":"CUSTOM","timestamp":1767225600000,"name":"voice.caughtUp","value":{"lastId":8}}
+
+id: 9
+data: {"type":"TEXT_MESSAGE_START","timestamp":1767225600000,"messageId":"t_20260101T000000_0002_m0","role":"assistant"}
+
+id: 10
+data: {"type":"STEP_STARTED","timestamp":1767225600000,"stepName":"tts"}
+
+id: 11
+data: {"type":"CUSTOM","timestamp":1767225600000,"name":"voice.audio","value":{"seq":0,"url":"/audio/t_20260101T000000_0002_0.wav","text":"Let me check the config files."}}
+
+id: 12
+data: {"type":"TEXT_MESSAGE_CONTENT","timestamp":1767225600000,"messageId":"t_20260101T000000_0002_m0","delta":"Let me check the config files."}
+
+id: 13
+data: {"type":"TEXT_MESSAGE_END","timestamp":1767225600000,"messageId":"t_20260101T000000_0002_m0"}
+
+id: 14
+data: {"type":"TOOL_CALL_START","timestamp":1767225600000,"toolCallId":"toolu_01","toolCallName":"Read","parentMessageId":"t_20260101T000000_0002_m0"}
+
+id: 15
+data: {"type":"TOOL_CALL_ARGS","timestamp":1767225600000,"delta":"{\"file_","toolCallId":"toolu_01"}
+
+id: 16
+data: {"type":"TOOL_CALL_ARGS","timestamp":1767225600000,"delta":"path\": \"/repo/config.json\"}","toolCallId":"toolu_01"}
+
+id: 17
+data: {"type":"TOOL_CALL_END","timestamp":1767225600000,"toolCallId":"toolu_01"}
+
+id: 18
+data: {"type":"TOOL_CALL_RESULT","timestamp":1767225600000,"messageId":"t_20260101T000000_0002_tr0","role":"tool","toolCallId":"toolu_01","content":"{\n  \"listen\": \"127.0.0.1:8080\"\n}"}
+
+id: 19
+data: {"type":"TEXT_MESSAGE_START","timestamp":1767225600000,"messageId":"t_20260101T000000_0002_m1","role":"assistant"}
+
+id: 20
+data: {"type":"CUSTOM","timestamp":1767225600000,"name":"voice.audio","value":{"seq":1,"url":"/audio/t_20260101T000000_0002_1.wav","text":"The server listens on port 8080."}}
+
+id: 21
+data: {"type":"CUSTOM","timestamp":1767225600000,"name":"voice.audio","value":{"seq":2,"url":"/audio/t_20260101T000000_0002_2.wav","text":"It only takes local connections, so Tailscale Serve sits in front."}}
+
+id: 22
+data: {"type":"TEXT_MESSAGE_CONTENT","timestamp":1767225600000,"messageId":"t_20260101T000000_0002_m1","delta":"The config sets `listen` to `127.0.0.1:8080`. "}
+
+id: 23
+data: {"type":"TEXT_MESSAGE_CONTENT","timestamp":1767225600000,"messageId":"t_20260101T000000_0002_m1","delta":"Tailscale Serve forwards HTTPS to it."}
+
+id: 24
+data: {"type":"TEXT_MESSAGE_END","timestamp":1767225600000,"messageId":"t_20260101T000000_0002_m1"}
+
+id: 25
+data: {"type":"STEP_FINISHED","timestamp":1767225600000,"stepName":"claude"}
+
+id: 26
+data: {"type":"STEP_FINISHED","timestamp":1767225600000,"stepName":"tts"}
+
+id: 27
+data: {"type":"RUN_FINISHED","timestamp":1767225600000,"threadId":"ernie","runId":"t_20260101T000000_0002","result":{"sessionId":"sess-fake-1","transcript":"What changed in the last commit?","reply":"The config sets `listen` to `127.0.0.1:8080`. Tailscale Serve forwards HTTPS to it.","audio":"t_20260101T000000_0002.wav","ms":{"convert":1,"loudness":1,"stt":1,"claude":1,"tts":1,"firstAudio":1,"total":1},"sessionCostUsd":0.03,"note":"","maxVolumeDb":-12.3,"clientId":"golden-stream","spoken":"Let me check the config files. The server listens on port 8080. It only takes local connections, so Tailscale Serve sits in front.","segments":3,"spokenFallback":false,"toolCalls":["Read"]},"usage":[{"inputTokens":120,"outputTokens":30,"cachedInputTokens":1000,"cacheWriteInputTokens":50}]}
+

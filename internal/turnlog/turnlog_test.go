@@ -72,6 +72,32 @@ func TestCorruptLineSkipped(t *testing.T) {
 	}
 }
 
+// A partial last line (a crash mid-write) must not swallow the next event.
+func TestPartialLastLineKeepsNextEvent(t *testing.T) {
+	d := t.TempDir()
+	Append(d, "ernie", finished("ernie", "t1", "s1"))
+	f, _ := os.OpenFile(Path(d, "ernie"), os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString(`{"type":"RUN_FINISHED","threadId":"ernie","result":{"sessionId":"cut`)
+	f.Close()
+	if s, _ := LastSession(d, "ernie"); s != "s1" {
+		t.Errorf("session before the next append = %q", s)
+	}
+	if err := Append(d, "ernie", finished("ernie", "t2", "s2")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Recent(d, "ernie", 10)
+	if err != nil || len(got) != 2 || got[0].RunID != "t2" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if s, _ := LastSession(d, "ernie"); s != "s2" {
+		t.Errorf("session = %q", s)
+	}
+	b, _ := os.ReadFile(Path(d, "ernie"))
+	if lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n"); len(lines) != 3 {
+		t.Errorf("want 3 lines, got %q", lines)
+	}
+}
+
 func TestSessionReset(t *testing.T) {
 	d := t.TempDir()
 	Append(d, "ernie", finished("ernie", "t1", "s1"))

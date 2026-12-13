@@ -1,0 +1,61 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/info",
+    "status": 200,
+    "contentType": "application/json",
+    "file": "info.json"
+  },
+  {
+    "method": "GET",
+    "path": "/api/repos",
+    "status": 200,
+    "contentType": "application/json",
+    "file": "repos.json"
+  },
+  {
+    "method": "GET",
+    "path": "/api/history?repo=ernie\u0026n=50",
+    "status": 200,
+    "contentType": "application/json",
+    "file": "history-empty.json"
+  },
+  {
+    "method": "POST",
+    "path": "/api/turn",
+    "status": 200,
+    "contentType": "application/json",
+    "file": "plain-turn.json"
+  },
+  {
+    "method": "POST",
+    "path": "/api/repos/ernie/new-session",
+    "status": 204
+  },
+  {
+    "method": "POST",
+    "path": "/api/turn?stream=1",
+    "status": 202,
+    "contentType": "application/json",
+    "file": "stream-accepted.json"
+  },
+  {
+    "method": "GET",
+    "path": "/api/turns/t_20260101T000000_0002/events",
+    "status": 200,
+    "contentType": "text/event-stream",
+    "file": "stream.sse"
+  },
+  {
+    "method": "GET",
+    "path": "/api/turns/t_20260101T000000_0002/events?after=27",
+    "status": 204
+  },
+  {
+    "method": "GET",
+    "path": "/api/history?repo=ernie\u0026n=50",
+    "status": 200,
+    "contentType": "application/json",
+    "file": "history.json"
+  }
+]

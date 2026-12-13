@@ -49,11 +49,13 @@ globalThis.EventSource = class {
   close() { this.readyState = 2; }
   // open is what a browser does when it connects (or reconnects); the first push opens it too.
   open() { if (this.readyState === 2) throw new Error('open of a closed EventSource'); this.readyState = 1; this.onopen?.({}); }
-  push(ev, id) {
+  push(ev, id) { this.pushRaw(JSON.stringify(ev), id); }
+  // pushRaw hands over a data line as the server sent it (golden replays).
+  pushRaw(data, id) {
     if (this.readyState === 2) throw new Error('push to a closed EventSource');
     if (this.readyState === 0) this.open();
-    if (id !== undefined) this.lastId = String(id);
-    this.onmessage?.({ data: JSON.stringify(ev), lastEventId: this.lastId });
+    if (id !== undefined && id !== null) this.lastId = String(id);
+    this.onmessage?.({ data, lastEventId: this.lastId });
   }
   // caughtUp is the server's voice.caughtUp after the backlog (no id).
   caughtUp(lastId = -1) { this.push({ type: 'CUSTOM', timestamp: Date.now(), name: 'voice.caughtUp', value: { lastId } }); }
@@ -76,12 +78,17 @@ globalThis.XMLHttpRequest = class {
   constructor() { this.upload = {}; xhrs.push(this); }
   open(m, u) { this.url = u; }
   send(form) { this.form = form; }
-  respond(status, obj) { this.status = status; this.statusText = ''; this.responseText = JSON.stringify(obj); this.onload(); }
+  respond(status, obj) { this.respondRaw(status, JSON.stringify(obj)); }
+  respondRaw(status, text) { this.status = status; this.statusText = ''; this.responseText = text; this.onload(); }
 };
 
-export const net = { history: () => [], calls: [] };
+// net.raw, when set, answers a path with a recorded {status, text} (golden
+// replays); undefined falls through to the canned answers below.
+export const net = { history: () => [], calls: [], raw: null };
 globalThis.fetch = async (path, opts = {}) => {
   net.calls.push(path);
+  const rec = net.raw && !path.startsWith('/audio/') ? net.raw(path) : undefined;
+  if (rec) return { ok: rec.status < 300, status: rec.status, statusText: '', text: async () => rec.text };
   if (path.startsWith('/audio/')) {
     if (net.audioFail) return { ok: false, status: 404, blob: async () => ({}) };
     return { ok: true, status: 200, blob: async () => ({ path }) };
