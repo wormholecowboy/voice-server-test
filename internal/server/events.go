@@ -151,6 +151,10 @@ func (t *turnStream) keepFile(path string) {
 // handleEvents streams a turn's events as Server-Sent Events: "id: <n>"
 // and "data: <event JSON>" per event, starting after the id in
 // Last-Event-ID or ?after= (the larger), ending after the last event.
+// Once the events already buffered are written, and the turn is still
+// running, it writes one voice.caughtUp event with no id, so the app
+// knows the replay after a reconnect is over (P16). A connect whose
+// backlog ends the turn gets none: RUN_FINISHED or RUN_ERROR stays last.
 // No CORS header is ever set, so other sites cannot read the stream.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -193,6 +197,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	ping := time.NewTicker(s.ping)
 	defer ping.Stop()
+	caughtUp := false
 	for {
 		evs, ended, wake := t.since(next)
 		for _, b := range evs {
@@ -204,6 +209,14 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		if ended {
 			return
 		}
+		if !caughtUp {
+			// The backlog is out (code review C2 b). No id: line, so the
+			// browser's Last-Event-ID stays the last real event's.
+			caughtUp = true
+			if write("data: "+caughtUpEvent(next-1)+"\n\n") != nil {
+				return
+			}
+		}
 		select {
 		case <-wake:
 		case <-ping.C:
@@ -214,6 +227,17 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// caughtUpEvent is the CUSTOM voice.caughtUp event sent once per connect,
+// after the events that were already in the turn's buffer. lastID is the
+// id of the last event written so far on any connection (-1 for none). It
+// is not stored in the turn or the log, so it never takes an event id.
+func caughtUpEvent(lastID int) string {
+	ev := agui.NewCustom(agui.CaughtUp, agui.CaughtUpValue{LastID: lastID})
+	ev.Timestamp = agui.Now()
+	b, _ := json.Marshal(ev)
+	return string(b)
 }
 
 // ttsQueue speaks a stream turn's sentences in order (review P19 b): the

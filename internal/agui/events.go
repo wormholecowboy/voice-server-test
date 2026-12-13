@@ -38,6 +38,10 @@ const (
 	Transcript = "voice.transcript"
 	// Audio announces a spoken segment. Its value is AudioValue.
 	Audio = "voice.audio"
+	// CaughtUp says that a connection to a turn's event stream has sent
+	// every event that was already buffered. It is sent with no SSE id and
+	// is never logged. Its value is CaughtUpValue.
+	CaughtUp = "voice.caughtUp"
 )
 
 // Event is one AG-UI event. Only the fields for its Type are set.
@@ -159,6 +163,12 @@ type AudioValue struct {
 	Seq  int    `json:"seq"`
 	URL  string `json:"url"`
 	Text string `json:"text"`
+}
+
+// CaughtUpValue is the value of a voice.caughtUp event: the id of the
+// last event written before it, -1 when there was none.
+type CaughtUpValue struct {
+	LastID int `json:"lastId"`
 }
 
 // NewCustom returns a CUSTOM event whose value is v as JSON.

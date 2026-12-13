@@ -2,7 +2,7 @@
 // Every UI change goes through setState. Nothing from the server or Claude
 // is ever parsed as HTML: rows are built with createElement and textContent.
 
-import { ApiError, getHistory, getInfo, getRepos, newSession, openEvents, sendTurn } from './api.js?v=3';
+import { ApiError, getHistory, getInfo, getRepos, newSession, openEvents, sendTurn } from './api.js?v=4';
 
 const STATES = ['idle', 'recording', 'sending', 'thinking', 'speaking', 'error'];
 const TYPES = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'];
@@ -12,8 +12,10 @@ const FALLBACK_TURN_TIMEOUT_MS = 950000; // the server's WriteTimeout at the def
 const CLIENT_MARGIN_MS = 30000;
 const CATCH_UP_EVERY_MS = 5000;
 const HISTORY_N = 50;
-const REPLAY_QUIET_MS = 250; // after a reconnect, wait this long with no event before playing (P16)
-const REPLAY_MAX_MS = 1500; // but no longer than this after the first event, so live text cannot keep clips held
+// After a reconnect, clips wait for the server's voice.caughtUp (P16, code
+// review C2); a server that never sends it ends the hold this long after the
+// stream opens.
+const REPLAY_SAFETY_MS = 5000;
 const AUDIO_PATH = /^\/audio\/[0-9A-Za-z_]+\.wav$/;
 // 50 ms of silence, used once to let later replies play without a new tap.
 const SILENT_WAV =
@@ -763,14 +765,17 @@ function turnStreaming(turn, runId) {
     muted: false,
     holding: false,
     holdTimer: 0,
-    holdUntil: 0,
     transcript: '',
     msgId: '',
     msgText: '',
     tools: new Map(),
   });
+  // A press or a newer send has the screen: the turn is muted. A history
+  // clip already playing does not mute it: the newest wins, so the reply's
+  // first clip stops that clip and plays, and a history Play after the 202
+  // mutes the reply (code review C3).
   if (owns(turn)) audioTurn = turn;
-  else turn.muted = true; // a press or a newer send has the screen
+  else turn.muted = true;
   openStream(turn, -1);
   // An EventSource retries for ever; give up as a plain turn would.
   setTimeout(() => {
@@ -788,7 +793,7 @@ function openStream(turn, after) {
     if (turn.es === es) onStreamMessage(turn, e);
   };
   es.onopen = () => {
-    if (turn.es === es) holdQuiet(turn); // the missed events follow at once
+    if (turn.es === es) holdSafety(turn); // the missed events follow, then voice.caughtUp
   };
   es.onerror = () => {
     if (turn.es !== es) return;
@@ -814,14 +819,6 @@ function streamLost(turn) {
 
 function onStreamMessage(turn, e) {
   if (turn.done || turn.finished) return;
-  const id = Number.parseInt(e.lastEventId, 10);
-  if (Number.isInteger(id)) {
-    if (id <= turn.lastEventId) return; // seen already
-    turn.lastEventId = id;
-  }
-  turn.gotEvent = true;
-  if (catchUpTurn === turn) stopCatchUp(); // live again
-  if (turn.holding) holdQuiet(turn);
   let ev;
   try {
     ev = JSON.parse(e.data);
@@ -829,6 +826,21 @@ function onStreamMessage(turn, e) {
     return;
   }
   if (!ev || typeof ev !== 'object') return;
+  // voice.caughtUp has no id of its own; the browser hands it the last
+  // event's id, so it must not go through the check for repeats.
+  if (ev.type === 'CUSTOM' && ev.name === 'voice.caughtUp') {
+    turn.gotEvent = true;
+    if (catchUpTurn === turn) stopCatchUp(); // live again
+    if (turn.holding) endHold(turn);
+    return;
+  }
+  const id = Number.parseInt(e.lastEventId, 10);
+  if (Number.isInteger(id)) {
+    if (id <= turn.lastEventId) return; // seen already
+    turn.lastEventId = id;
+  }
+  turn.gotEvent = true;
+  if (catchUpTurn === turn) stopCatchUp(); // live again
   switch (ev.type) {
     case 'CUSTOM':
       if (ev.name === 'voice.transcript') {
@@ -954,7 +966,10 @@ function addSegment(turn, v) {
 
 // pump plays the turn's next clip if it is ready and the screen is free.
 function pump(turn) {
-  if (!turn || turn !== audioTurn || turn.muted || turn.holding || playing || micBusy()) return false;
+  if (!turn || turn !== audioTurn || turn.muted || turn.holding || micBusy()) return false;
+  // Only a history clip started before this turn's 202 can play while the
+  // turn has the audio (a later one mutes it); the reply replaces it (C3).
+  if (playing && playing.kind !== 'history') return false;
   const seg = turn.segs.get(turn.nextSeq);
   if (!seg || !seg.ready) return false;
   turn.nextSeq++;
@@ -981,40 +996,38 @@ function muteReplies() {
 }
 
 // hold (P16): back in front, the events missed while away come in a burst
-// once the stream is open again. No clip plays until the burst is over
-// (REPLAY_QUIET_MS with no event, REPLAY_MAX_MS at most from the first),
-// so a turn that finished meanwhile plays nothing. The wait starts only
-// when the stream opens: a slow reconnect must not end it early.
+// once the stream is open again, and the server ends it with voice.caughtUp
+// (code review C2). No clip plays until then, so a turn that finished
+// meanwhile plays nothing (its RUN_FINISHED comes in the burst) and one
+// still running plays the missed clips not yet played, then goes on live.
+// If voice.caughtUp never comes, the hold ends REPLAY_SAFETY_MS after the
+// stream opens, with the same rule: a slow reconnect must not end it early.
 function hold(turn) {
   turn.holding = true;
-  turn.holdUntil = 0;
   clearTimeout(turn.holdTimer);
 }
 
-function holdQuiet(turn) {
+function holdSafety(turn) {
   if (!turn.holding) return;
-  if (!turn.holdUntil) turn.holdUntil = Date.now() + REPLAY_MAX_MS;
   clearTimeout(turn.holdTimer);
-  const wait = Math.max(0, Math.min(REPLAY_QUIET_MS, turn.holdUntil - Date.now()));
-  turn.holdTimer = setTimeout(() => {
-    turn.holding = false;
-    turn.away = false; // live again: a later catch-up may play as usual
-    if (!turn.finished) pump(turn);
-  }, wait);
+  turn.holdTimer = setTimeout(() => endHold(turn), REPLAY_SAFETY_MS);
 }
 
+function endHold(turn) {
+  clearTimeout(turn.holdTimer);
+  turn.holding = false;
+  turn.away = false; // live again: a later catch-up may play as usual
+  if (!turn.finished) pump(turn);
+}
+
+// resumeStream always opens a new stream after the last event seen (code
+// review C1): iOS can hand back a socket that is gone but still reads as
+// OPEN, and page code cannot see the server's pings. Ids drop repeats.
 function resumeStream(turn) {
   if (turn.finished) return;
   hold(turn);
-  const es = turn.es;
-  const ES = window.EventSource;
-  if (es && es.readyState === ES.OPEN) holdQuiet(turn); // what it buffered arrives at once
-  else if (!es || es.readyState === ES.CLOSED) {
-    closeStream(turn);
-    openStream(turn, turn.lastEventId);
-  }
-  // CONNECTING: the browser is already reconnecting with Last-Event-ID;
-  // its open event starts the wait.
+  closeStream(turn);
+  openStream(turn, turn.lastEventId);
 }
 
 // streamFinished ends a stream turn on its RUN_FINISHED, from the stream

@@ -59,8 +59,34 @@ type frame struct {
 	ev   agui.Event
 }
 
-// readSSE reads an event stream to its end. raw holds every line, pings included.
+// readSSE reads an event stream to its end, without the voice.caughtUp
+// event, which it checks is sent at most once and with no id. raw holds
+// every line, pings included.
 func readSSE(t *testing.T, url string, hdr map[string]string) (int, []frame, string) {
+	t.Helper()
+	code, all, raw := readSSEAll(t, url, hdr)
+	var frames []frame
+	caught := 0
+	for _, f := range all {
+		if isCaughtUp(f) {
+			caught++
+			if f.id != -1 {
+				t.Errorf("voice.caughtUp with id %d", f.id)
+			}
+			continue
+		}
+		frames = append(frames, f)
+	}
+	if caught > 1 {
+		t.Errorf("%d voice.caughtUp events", caught)
+	}
+	return code, frames, raw
+}
+
+func isCaughtUp(f frame) bool { return f.ev.Type == agui.Custom && f.ev.Name == agui.CaughtUp }
+
+// readSSEAll is readSSE with every event, voice.caughtUp included.
+func readSSEAll(t *testing.T, url string, hdr map[string]string) (int, []frame, string) {
 	t.Helper()
 	req, _ := http.NewRequest("GET", url, nil)
 	for k, v := range hdr {
@@ -167,9 +193,14 @@ func TestStreamTurnEvents(t *testing.T) {
 	if code != http.StatusAccepted || !strings.HasPrefix(runID, "t_") || len(m) != 1 {
 		t.Fatalf("code %d %v", code, m)
 	}
-	code, frames, _ := readSSE(t, eventsURL(e, runID), nil)
+	code, frames, raw := readSSE(t, eventsURL(e, runID), nil)
 	if code != 200 || len(frames) < 10 {
 		t.Fatalf("code %d, %d frames", code, len(frames))
+	}
+	// Connected while the turn ran, so the backlog was followed by one
+	// voice.caughtUp (readSSE checks it has no id and leaves it out).
+	if strings.Count(raw, agui.CaughtUp) != 1 {
+		t.Errorf("want one voice.caughtUp in %q", raw)
 	}
 	for i, f := range frames {
 		if f.id != i {
@@ -227,11 +258,14 @@ func TestStreamTurnEvents(t *testing.T) {
 	if len(last.Usage) != 1 || last.Usage[0].InputTokens != 120 {
 		t.Errorf("usage %+v", last.Usage)
 	}
-	// The log line is the last event.
+	// The log line is the last event; voice.caughtUp is never logged.
 	data, _ := os.ReadFile(turnlog.Path(e.cfg.DataDir, "ernie"))
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	if lines[len(lines)-1] != frames[len(frames)-1].data {
 		t.Errorf("log line\n%s\nlast event\n%s", lines[len(lines)-1], frames[len(frames)-1].data)
+	}
+	if len(lines) != 1 || strings.Contains(string(data), agui.CaughtUp) {
+		t.Errorf("log has %d lines: %s", len(lines), data)
 	}
 	// The joined wav is as long as the segments together.
 	var total int
@@ -292,6 +326,149 @@ func TestStreamResumeAnd204(t *testing.T) {
 	code, b := get(t, e.srv.URL+"/api/history?repo=ernie")
 	if code != 200 || !strings.Contains(string(b), runID) {
 		t.Errorf("history %d %s", code, b)
+	}
+}
+
+// liveSSE reads an event stream frame by frame while the turn runs.
+type liveSSE struct {
+	t      *testing.T
+	frames chan frame
+	cancel context.CancelFunc
+	code   int
+}
+
+func openLive(t *testing.T, url string, hdr map[string]string) *liveSSE {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	l := &liveSSE{t: t, frames: make(chan frame, 64), cancel: cancel, code: resp.StatusCode}
+	t.Cleanup(func() { cancel(); resp.Body.Close() })
+	go func() {
+		defer close(l.frames)
+		defer resp.Body.Close()
+		cur := frame{id: -1}
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			line := sc.Text()
+			switch {
+			case strings.HasPrefix(line, "id: "):
+				cur.id, _ = strconv.Atoi(strings.TrimPrefix(line, "id: "))
+			case strings.HasPrefix(line, "data: "):
+				cur.data = strings.TrimPrefix(line, "data: ")
+			case line == "" && cur.data != "":
+				json.Unmarshal([]byte(cur.data), &cur.ev)
+				l.frames <- cur
+				cur = frame{id: -1}
+			}
+		}
+	}()
+	return l
+}
+
+// next returns the next frame; ok is false once the stream has ended.
+func (l *liveSSE) next() (frame, bool) {
+	l.t.Helper()
+	select {
+	case f, ok := <-l.frames:
+		return f, ok
+	case <-time.After(5 * time.Second):
+		l.t.Fatal("no frame within 5 s")
+		return frame{}, false
+	}
+}
+
+// expect reads frames and checks their ids; -1 is voice.caughtUp with
+// that lastId in want's next entry.
+func (l *liveSSE) expect(ids ...int) []frame {
+	l.t.Helper()
+	var got []frame
+	for i := 0; i < len(ids); i++ {
+		f, ok := l.next()
+		if !ok {
+			l.t.Fatalf("stream ended after %d of %v", len(got), ids)
+		}
+		got = append(got, f)
+		if ids[i] == -1 {
+			var v agui.CaughtUpValue
+			json.Unmarshal(f.ev.Value, &v)
+			if !isCaughtUp(f) || f.id != -1 || f.ev.Timestamp == 0 || v.LastID != ids[i+1] {
+				l.t.Errorf("want voice.caughtUp with lastId %d and no id, got id %d %s", ids[i+1], f.id, f.data)
+			}
+			i++
+			continue
+		}
+		if f.id != ids[i] || isCaughtUp(f) {
+			l.t.Errorf("want id %d, got id %d %s", ids[i], f.id, f.data)
+		}
+	}
+	return got
+}
+
+func (l *liveSSE) ended() {
+	l.t.Helper()
+	if f, ok := l.next(); ok {
+		l.t.Errorf("stream goes on: id %d %s", f.id, f.data)
+	}
+}
+
+// TestStreamCaughtUp: each connect gets one voice.caughtUp once the
+// events already buffered are out (code review C2 b), with no id, so the
+// turn's ids and Last-Event-ID are unchanged.
+func TestStreamCaughtUp(t *testing.T) {
+	e := streamEnv(t, nil, "claude-stream-text.jsonl")
+	turn := e.s.reg.add()
+	url := eventsURL(e, turn.id)
+
+	// A fresh turn with nothing buffered: caughtUp comes at once.
+	fresh := openLive(t, url, nil)
+	fresh.expect(-1, -1)
+	turn.publish(agui.Event{Type: agui.RunStarted, ThreadID: "ernie", RunID: turn.id})
+	fresh.expect(0) // live events keep their ids
+
+	turn.publish(agui.NewCustom(agui.Transcript, map[string]string{"text": "hi"}))
+	turn.publish(agui.Event{Type: agui.TextMessageStart, MessageID: "m0", Role: "assistant"})
+	fresh.expect(1, 2)
+
+	// First connect after some events: the backlog, then caughtUp, then live.
+	first := openLive(t, url, nil)
+	backlog := first.expect(0, 1, 2, -1, 2)
+	// Resume with Last-Event-ID and with ?after=: the rest, then caughtUp.
+	resumed := openLive(t, url, map[string]string{"Last-Event-ID": "0"})
+	again := resumed.expect(1, 2, -1, 2)
+	for i, f := range again[:2] {
+		if f.data != backlog[i+1].data {
+			t.Errorf("id %d differs on resume: %s vs %s", f.id, f.data, backlog[i+1].data)
+		}
+	}
+	upToDate := openLive(t, url+"?after=2", nil)
+	upToDate.expect(-1, 2)
+
+	turn.publish(agui.Event{Type: agui.TextMessageContent, MessageID: "m0", Delta: "hello"})
+	for _, l := range []*liveSSE{fresh, first, resumed, upToDate} {
+		l.expect(3) // the same id on every connection, no second caughtUp
+	}
+	turn.publish(agui.Event{Type: agui.RunFinished, ThreadID: "ernie", RunID: turn.id})
+	for _, l := range []*liveSSE{fresh, first, resumed, upToDate} {
+		l.expect(4)
+		l.ended()
+	}
+
+	// Once the turn has ended, a connect gets the backlog with RUN_FINISHED
+	// last and no caughtUp; after the last id it is still 204.
+	code, all, raw := readSSEAll(t, url+"?after=1", nil)
+	if code != 200 || len(all) != 3 || all[0].id != 2 || all[2].ev.Type != agui.RunFinished || strings.Contains(raw, agui.CaughtUp) {
+		t.Errorf("ended turn: %d %v %q", code, types(all), raw)
+	}
+	if code, _, _ := readSSEAll(t, url+"?after=4", nil); code != http.StatusNoContent {
+		t.Errorf("after the last event: %d", code)
 	}
 }
 

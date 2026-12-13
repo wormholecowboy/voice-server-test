@@ -177,11 +177,13 @@ would not want read aloud in a spoken block.
 {"type":"TOOL_CALL_END","toolCallId":"toolu_…"}
 {"type":"TOOL_CALL_RESULT","messageId":"t_…_tr0","toolCallId":"toolu_…","content":"…","role":"tool"}  # content cut to 2 KB
 {"type":"CUSTOM","name":"voice.audio","value":{"seq":0,"url":"/audio/t_…_0.wav","text":"…"}}
+{"type":"CUSTOM","name":"voice.caughtUp","value":{"lastId":7}}  # once per connect, no id: line (code review C2)
 {"type":"RUN_FINISHED","threadId":"ernie","runId":"t_…","result":{"sessionId":"…","transcript":"…","reply":"…","audio":"…","ms":{…},"sessionCostUsd":0.03,"note":"","clientId":"…","spoken":"…","segments":2,"spokenFallback":false,"toolCalls":["Read"]},"usage":{…}}
 {"type":"RUN_ERROR","message":"…","code":"claude","metadata":{"threadId":"ernie","runId":"t_…","transcript":"…","ms":{…},"clientId":"…"}}
 ```
 - Each assistant text block Claude writes is its own text message with a new `messageId`. A new message after a tool call replaces the old "reset" event: the PWA shows the newest assistant message as the reply.
 - `voice.transcript` and `voice.audio` are `CUSTOM` because AG-UI has no event for a user's speech transcript or an audio clip.
+- `voice.caughtUp` (decided 2026-12-13, code review C2 b) is written once on each connect to the events endpoint, after the events already in the turn's buffer from the resume point on, so the app knows the replay after a reconnect is over. `lastId` is the id of the last event written before it (-1 for none). It has no `id:` line, so it takes no event id and leaves the browser's `Last-Event-ID` alone; it is not stored in the turn's buffer or written to the log. When the backlog already holds `RUN_FINISHED` or `RUN_ERROR`, it is not sent, so the last event stays last.
 - The last `RUN_FINISHED` or `RUN_ERROR` is also the turn's JSONL line: the same struct as Phase 1, plus the fields Task 4 adds. `usage` becomes a list as AG-UI has it (P15 a); old lines with one object still load.
 - `TOOL_CALL_ARGS` deltas stop after 2 KB per tool call (a `Write` call streams the whole file as arguments); `TOOL_CALL_END` is still sent. The PWA needs only the start (`file_path`, `pattern`, `command`).
 - Never set `Access-Control-Allow-Origin`: another web site can open the stream (a `GET` passes `sameSite`), but without CORS it cannot read it.
@@ -309,6 +311,7 @@ go test ./internal/doctor/ -run OldClaude -v 2>&1 | tail -3   # 2.1.289 fails, 2
   - `id` must match `^t_[0-9A-Za-z_]+$` and be in the registry, else 404 JSON (expired or unknown).
   - Start after the event id in the `Last-Event-ID` header (the browser's own reconnect) or in `?after=<n>` (a new `EventSource` cannot set that header). When both are there, the larger wins: a stream opened with `?after=5` that the browser reconnects sends `Last-Event-ID: 12` on the same URL. If the turn has ended and that id is its last event or later, answer `204`: a browser stops reconnecting on 204.
   - Headers `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`; write `retry: 2000` first; then each event as `id: <n>` + `data: <json>`; a `: ping` comment every 15 s; `Flush` after each write.
+  - Once the backlog is written and the turn is still running, write one `voice.caughtUp` with no `id:` line (code review C2 b), then go on with live events.
   - Return after writing `RUN_FINISHED` or `RUN_ERROR`, on a write error, or when the request context ends.
 - IMPLEMENT: events in order: `RUN_STARTED`; `STEP_STARTED`/`STEP_FINISHED` around each stage, named like the `ms` keys (`convert`, `loudness`, `stt`, `claude`, `tts`); `voice.transcript` once the transcript is known (at once for a text turn); then Task 3's text and tool events and `voice.audio` as segments are ready; `RUN_FINISHED` or `RUN_ERROR` last. A silent memo skips Claude: one text message with `NoSpeechReply` and one segment.
 - IMPLEMENT: TTS queue per turn, batched while Kokoro is busy (P19 b): the first spoken sentence is a clip of its own; after that, each time Kokoro is free the queue takes every sentence that is already complete as one clip. No sentence waits for one that has not arrived, so P1 holds. One goroutine takes the batches in order -> `s.tts.Speak(s.turns, tts.SpeechText(batch), …)` -> `audio/<runId>_<seq>.wav` -> `CUSTOM voice.audio` `{seq, url, text}`. The sidecar mutex keeps one synthesis at a time (across repos too). After Claude ends, wait for the queue to drain before `RUN_FINISHED`. A failed segment logs, sets note `no audio: …` and stops speaking the rest of that turn; the text goes on. `ms.tts` is the sum of synthesis times; in stream mode it overlaps `ms.claude`, and `ms.total` stays wall-clock.
@@ -326,6 +329,7 @@ go test ./internal/doctor/ -run OldClaude -v 2>&1 | tail -3   # 2.1.289 fails, 2
 go test -race ./internal/server/ -v 2>&1 | tail -5
 # httptest + fake streaming claude (FAKE_CLAUDE_STREAM_FILE): events arrive in order with ids 0..n; late subscriber gets all events;
 # Last-Event-ID and ?after= resume after that id; after the last event -> 204; unknown or expired id -> 404;
+# voice.caughtUp once per connect after the backlog, with no id, not in the log, ids unchanged across resume;
 # the default request still works unchanged and its reply has no tags; ?stream=1 returns 202 + runId while claude still sleeps;
 # the upload is still there for convert; 409 for a second turn and for new-session while a stream turn runs;
 # Stop during a stream turn -> RUN_ERROR on the stream and in the log, and Wait returns; firstAudio recorded;
@@ -345,8 +349,8 @@ go test -race ./internal/server/ -v 2>&1 | tail -5
 
 **Files:**
 - UPDATE: `web/app.js`, `web/api.js`
-- UPDATE: `web/sw.js`, `web/index.html` -- version bump to `v3` everywhere the rule in "Phase 1 and 2 as built" names (`CACHE_VERSION`, `SHELL`, `index.html`, the `api.js` import); `go test ./web/` checks it. Keep the stream code in `app.js` and `api.js`; a new module would also need `embed.go`, `SHELL` and a line in `embed_test.go`
-- UPDATE: `tools/webtest/harness.mjs` -- a fake `EventSource` (`url`, `readyState`, `onmessage`, `onerror`, `close()`, and a test helper to push an event with an id or to fail it as `CONNECTING` or `CLOSED`), `fetch` for `/audio/` answering a `blob()`, and `URL.createObjectURL`/`revokeObjectURL`
+- UPDATE: `web/sw.js`, `web/index.html` -- version bump to `v3` (`v4` after the Phase 3 code review's C1-C3 fixes) everywhere the rule in "Phase 1 and 2 as built" names (`CACHE_VERSION`, `SHELL`, `index.html`, the `api.js` import); `go test ./web/` checks it. Keep the stream code in `app.js` and `api.js`; a new module would also need `embed.go`, `SHELL` and a line in `embed_test.go`
+- UPDATE: `tools/webtest/harness.mjs` -- a fake `EventSource` (`url`, `readyState`, `onmessage`, `onerror`, `close()`, and a test helper to push an event with an id or to fail it as `CONNECTING` or `CLOSED`; an event pushed with no id, such as `voice.caughtUp`, gets the last id seen, as a browser gives it), `fetch` for `/audio/` answering a `blob()`, and `URL.createObjectURL`/`revokeObjectURL`
 - UPDATE: `tools/webtest/run.mjs` -- the stream flows in Validation
 
 **Implementation Details:**
@@ -356,11 +360,11 @@ go test -race ./internal/server/ -v 2>&1 | tail -5
 - IMPLEMENT: segments: on `voice.audio`, `fetch` the URL into a `Blob` at once and keep an object URL, so playback does not wait on the network between clips (fall back to the plain URL if the fetch fails). Play strictly in `seq` order on the shared `<audio>` element through `playAudio(objectUrl, {kind: 'reply'})`; on `ended`, play the next one if it is ready; revoke each object URL after it ends. Never Web Audio (the silent switch mutes it; Phase 2 Task 5). The silent-WAV unlock on the first `pointerup` is what lets these later `play()` calls start without a tap.
 - IMPLEMENT: state while a stream turn runs: `speaking` while a segment plays; when the queue runs dry before `RUN_FINISHED`, back to `thinking` (status "Still working in <repo>…"), not `idle`. `clipEnded` changes accordingly; `idle` only once the queue is empty and the turn has finished. The wake lock follows the state, so it stays held until then.
 - IMPLEMENT: on a new `TEXT_MESSAGE_START` after a tool call, replace the reply text shown so far with the new message (audio already queued keeps playing).
-- IMPLEMENT: the Stop button and every `pointerdown` (both call `stopAudio`) clear the queue and set `muted` on the turn, so its later segments are not played; the text keeps updating. A history Play during a stream turn does the same to the reply queue (the turn's state stays, code review C4).
+- IMPLEMENT: the Stop button and every `pointerdown` (both call `stopAudio`) clear the queue and set `muted` on the turn, so its later segments are not played; the text keeps updating. A history Play during a stream turn does the same to the reply queue (the turn's state stays, code review C4). A history clip that is still playing when the turn's 202 arrives does not mute it: the newest wins, so the reply's first clip stops that clip and plays (decided 2026-12-13 on Brian's "Take all three", Phase 3 code review C3). One rule: whichever was started last plays.
 - IMPLEMENT: a second send during a stream turn: `sendRecording` keeps the running turn as `prev` and must leave its `EventSource` open. If the new send gets 409, the app is back on `prev` with its stream still live.
 - IMPLEMENT: stream errors. `EventSource` does not show the HTTP status. On `error` with `readyState === EventSource.CONNECTING` the browser is retrying with `Last-Event-ID`; do nothing. On `CLOSED` (a 404 for an expired turn, a 204, or a refused connect) before `RUN_FINISHED`, fall back to the Phase 2 catch-up (`startCatchUp`, history by `clientId`), which also handles a turn that is still running.
 - IMPLEMENT: a lost `202` (a network error after `onUploaded`, so no `runId`) is the Phase 2 case: the turn runs on the mini, `turnFailed` marks it lost and the catch-up finds its line by `clientId`.
-- IMPLEMENT: back in front (`visibilitychange` to visible) with a stream turn pending: iOS will likely have dropped the connection while the app was suspended. If its `EventSource` is `CLOSED`, open a new one with `?after=<lastEventId>`; if that one closes before any event arrives, use the catch-up. What to play of the segments that came in meanwhile (P16 a): if the turn is still running, play the missed segments not yet played, in order, then go on live; if it has finished, show the reply and play nothing (the history row's Play has the joined file).
+- IMPLEMENT: back in front (`visibilitychange` to visible) with a stream turn pending: iOS will likely have dropped the connection while the app was suspended, and it can hand back a socket that is gone but still reads as `OPEN`. So always close its `EventSource`, whatever its `readyState`, and open a new one with `?after=<lastEventId>` (decided 2026-12-13, Phase 3 code review C1 a); ids drop repeats. If that one closes before any event arrives, use the catch-up. What to play of the segments that came in meanwhile (P16 a): hold every clip until the server's `voice.caughtUp` arrives (code review C2 b). Then, if the turn is still running, play the missed segments not yet played, in order, then go on live; if `RUN_FINISHED` or `RUN_ERROR` came in the backlog, show the reply and play nothing (the history row's Play has the joined file). `voice.caughtUp` has no id, so the browser gives it the last event's id: the app handles it before the check for repeats. If it never comes (a server without it), the hold ends 5 s after the new stream opens, with the same rule. The first connect for a new turn holds nothing, so its first clip plays at once.
 - IMPLEMENT: a way back to the Phase 2 mode if streaming misbehaves on the phone (P17 a): the app streams by default. Opening it once with `?stream=0` stores `stream=off` in `localStorage`, and `?stream=1` takes it off again; the app reads the setting at start and passes `stream` to `sendTurn` only when it is on. No visible switch.
 - GOTCHA: `sw.js` never touches `/api/` or `/audio/`, so the stream and the segment fetches need no service-worker change, only the version bump.
 - GOTCHA: iOS may pause between segments for a moment even with prefetched clips; Task 8 measures the gaps.
@@ -371,11 +375,14 @@ if command -v node >/dev/null; then node --check web/app.js && node --check web/
 # New flows: a stream turn shows the transcript and text, plays segments in seq order when they arrive out of order,
 # goes speaking -> thinking -> speaking -> idle; a new TEXT_MESSAGE_START replaces the text; Stop mutes the rest;
 # RUN_ERROR shows the stage text; CLOSED before RUN_FINISHED starts the clientId catch-up; CONNECTING does not;
-# return to the app reopens with ?after=<last id>; a 409 on a second send keeps the first turn's stream;
-# segments of a turn answered while recording are not played; P16: back in front mid-turn plays only the missed
-# segments not yet played, after the turn finished plays nothing; P17: ?stream=0 stores off and the next turn uses the
+# return to the app reopens with ?after=<last id>, also when the old stream reads as OPEN or CONNECTING (C1);
+# a 409 on a second send keeps the first turn's stream;
+# segments of a turn answered while recording are not played; P16: back in front mid-turn holds the missed
+# segments until voice.caughtUp, then plays only those not yet played; after the turn finished plays nothing;
+# without voice.caughtUp the hold ends 5 s after the stream opens (C2); a history clip playing at the 202 is stopped
+# by the reply's first clip, a history Play after the reply started mutes it (C3); P17: ?stream=0 stores off and the next turn uses the
 # plain POST, ?stream=1 turns it back on. The 10 Phase 2 flows still pass.
-go test ./web/ -v 2>&1 | tail -3   # versions match (v3)
+go test ./web/ -v 2>&1 | tail -3   # versions match (v4 since the code review's C1-C3 fixes)
 grep -q 'EventSource' web/app.js web/api.js && echo "PASS: stream client"
 ```
 
@@ -501,6 +508,7 @@ until curl -sf localhost:8089/healthz >/dev/null; do sleep 1; done
 ID=$(curl -s --form-string repo=ernie --form-string text="Say hello in two sentences." "localhost:8089/api/turn?stream=1" | jq -r .runId)
 curl -sN --max-time 30 localhost:8089/api/turns/$ID/events | sed -n 's/^data: //p' | jq -r '.type' | uniq -c
 # expect RUN_STARTED ... TOOL_CALL_START ... CUSTOM ... RUN_FINISHED, and the stream ends by itself
+# one of the CUSTOM events is voice.caughtUp, right after the events already out when curl connected
 kill -INT $PID; rm -rf testdata/.data
 ```
 On the Mac mini, with the real config (port 8080). Add `-H "Tailscale-User-Login: $LOGIN"` to both calls once `allowed_logins` is set (Phase 2 Task 7):

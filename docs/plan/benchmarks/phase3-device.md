@@ -127,7 +127,7 @@ If one sentence takes more than about 1.5 s to make, tell Claude before the iPho
 
 ## 5. iPhone test (Task 8)
 
-The app updates itself to v3 on the next open (open it twice if the old one shows: the first open fetches the new files). Streaming is on by default.
+The app updates itself to v4 on the next open (open it twice if the old one shows: the first open fetches the new files). Streaming is on by default.
 
 - iPhone model:
 - iOS version:
@@ -167,6 +167,8 @@ Target: on quick questions, first audio within about 1.5 s of Claude's first spo
 | The status line shows the tool ("Reading main.go...") while Claude works | |
 | Stop mid-answer stops the rest of that turn's audio; the text still finishes | |
 | Lock the screen during a long stream turn and come back: the app reconnects (plays only clips not yet heard) or, if the turn ended meanwhile, shows the answer without playing it | |
+| Switch to another app for a few seconds during a long stream turn and come back: the app opens a new stream each time (code review C1), clips not yet heard play once the missed events are in, and none plays twice | |
+| Tap Play on a long older history row, then talk; when the reply's first clip is ready it stops the old clip and plays. Tapping Play on a history row while the reply is speaking stops the rest of the reply (code review C3) | |
 | Silent switch on, then off: clips play both times | |
 | Two quick turns in a row: "Still working on the last one", and the first turn's text and audio carry on | |
 | New conversation: the divider shows, and the next answer does not remember earlier turns | |

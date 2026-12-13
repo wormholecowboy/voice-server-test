@@ -38,20 +38,25 @@ globalThis.location = { search: '' };
 globalThis.requestAnimationFrame = (f) => setTimeout(f, 0);
 
 // Fake EventSource: tests push events with ids, or fail it as the browser would.
+// An event pushed with no id gets the last id seen on this EventSource, as a
+// browser's last event ID buffer gives it (voice.caughtUp has no id line).
 export const sources = [];
 globalThis.EventSource = class {
   static CONNECTING = 0;
   static OPEN = 1;
   static CLOSED = 2;
-  constructor(url) { this.url = url; this.readyState = 0; this.onmessage = null; this.onerror = null; this.onopen = null; sources.push(this); }
+  constructor(url) { this.url = url; this.readyState = 0; this.onmessage = null; this.onerror = null; this.onopen = null; this.lastId = ''; sources.push(this); }
   close() { this.readyState = 2; }
   // open is what a browser does when it connects (or reconnects); the first push opens it too.
   open() { if (this.readyState === 2) throw new Error('open of a closed EventSource'); this.readyState = 1; this.onopen?.({}); }
   push(ev, id) {
     if (this.readyState === 2) throw new Error('push to a closed EventSource');
     if (this.readyState === 0) this.open();
-    this.onmessage?.({ data: JSON.stringify(ev), lastEventId: id === undefined ? '' : String(id) });
+    if (id !== undefined) this.lastId = String(id);
+    this.onmessage?.({ data: JSON.stringify(ev), lastEventId: this.lastId });
   }
+  // caughtUp is the server's voice.caughtUp after the backlog (no id).
+  caughtUp(lastId = -1) { this.push({ type: 'CUSTOM', timestamp: Date.now(), name: 'voice.caughtUp', value: { lastId } }); }
   fail(st) { this.readyState = st === 'CLOSED' ? 2 : 0; this.onerror?.({}); }
 };
 export const revoked = [];

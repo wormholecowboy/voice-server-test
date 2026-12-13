@@ -12,13 +12,13 @@
 // API cannot store a POST, a turn can take 15 minutes, Safari's <audio>
 // sends Range requests, and Phase 3's event stream lives under /api/.
 
-const CACHE_VERSION = 'v3';
+const CACHE_VERSION = 'v4';
 const CACHE = `shell-${CACHE_VERSION}`;
 const SHELL = [
   '/',
-  '/style.css?v=3',
-  '/app.js?v=3',
-  '/api.js?v=3',
+  '/style.css?v=4',
+  '/app.js?v=4',
+  '/api.js?v=4',
   '/manifest.webmanifest',
   '/icons/icon-180.png',
   '/icons/icon-192.png',
