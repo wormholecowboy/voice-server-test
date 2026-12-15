@@ -361,7 +361,10 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 		defer s.wg.Done()
 		// The lock goes once the log line is written, before the answer, so
 		// a client that sends again at once never gets a 409.
-		resp, status, err := s.runTurn(s.turns, repo, in, turnlog.NewTurnID(), nil, lock.Unlock)
+		id := s.reg.reserve()
+		// Held past the end of the id's second, so no later turn can draw it.
+		defer time.AfterFunc(2*time.Second, func() { s.reg.release(id) })
+		resp, status, err := s.runTurn(s.turns, repo, in, id, nil, lock.Unlock)
 		if err != nil {
 			writeJSON(w, status, errorResponse{Error: err.Error(), Stage: stage.Of(err), RunID: resp.RunID, Transcript: resp.Transcript})
 			return

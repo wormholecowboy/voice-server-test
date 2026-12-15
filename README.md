@@ -107,7 +107,7 @@ node tools/webtest/run.mjs            # the app's flows against a fake page
 
 ## Integration tests
 
-These build `cmd/voiceserver` and run the real binary as its own process on the fake tools, with a temp config based on `testdata/config.fake.json`, temp git repos, a free port and a temp data dir, so nothing is written to `testdata/`. They are behind the `integration` build tag, so plain `go test ./...` skips them:
+These build `cmd/voiceserver` and run the real binary as its own process on the fake tools, with a temp config based on `testdata/config.fake.json`, temp git repos, port 0 (the server picks a free port and the test reads it from the log) and a temp data dir, so nothing is written to `testdata/`. They are behind the `integration` build tag, so plain `go test ./...` skips them:
 
 ```bash
 go test -tags integration -count=1 ./internal/integration/        # all of them, about 15 s

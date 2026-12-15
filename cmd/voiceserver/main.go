@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -137,9 +138,16 @@ func serve(args []string) int {
 	}
 	srv := server.New(cfg, sidecar)
 	hs := srv.HTTPServer()
+	// Bind first, so "listening on" is only logged once it is true, with
+	// the real address (a port of 0 gets a free one).
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		log.Print(err)
+		return 1
+	}
 	errc := make(chan error, 1)
-	go func() { errc <- hs.ListenAndServe() }()
-	log.Printf("listening on http://%s (%d repos)", cfg.Listen, len(cfg.Repos))
+	go func() { errc <- hs.Serve(ln) }()
+	log.Printf("listening on http://%s (%d repos)", ln.Addr(), len(cfg.Repos))
 	go cleanDaily(ctx, filepath.Join(cfg.DataDir, "audio"))
 
 	select {

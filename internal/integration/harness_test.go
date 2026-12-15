@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -343,15 +342,7 @@ func (s *instance) writeConfig(addr string) {
 	}
 }
 
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	return l.Addr().String()
-}
+var listenLine = regexp.MustCompile(`listening on http://(127\.0\.0\.1:\d+) `)
 
 // cleanEnv is the environment without FAKE_* settings and without GIT_*:
 // run from a git hook, GIT_DIR and GIT_INDEX_FILE would point the temp
@@ -382,67 +373,66 @@ func (s *instance) start() {
 	if s.running() {
 		t.Fatal("start: already running")
 	}
-	for attempt := 1; ; attempt++ {
-		s.addr = freeAddr(t)
-		s.base = "http://" + s.addr
-		s.writeConfig(s.addr)
-		s.runs++
-		s.logPath = filepath.Join(s.dir, fmt.Sprintf("serve-%d.log", s.runs))
-		logf, err := os.Create(s.logPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command(binPath, "serve", "-config", s.cfgPath)
-		cmd.Dir = s.dir
-		// The Kokoro fake takes 10 ms a clip, like the ffmpeg and whisper
-		// wrappers, so "ms.tts" is never 0 (and absent).
-		cmd.Env = append(cleanEnv(), "FAKE_CLAUDE_ARGS_FILE="+s.argsPath, "FAKE_TTS_DELAY=0.01")
-		cmd.Stdout, cmd.Stderr = logf, logf
-		// Its own process group, so cleanup reaches every claude it started.
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		err = cmd.Start()
-		logf.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		addGroup(cmd.Process.Pid, true)
-		s.pids = append(s.pids, cmd.Process.Pid)
-		exited := make(chan struct{})
-		go func() { cmd.Wait(); close(exited) }()
-		s.cmd, s.exited = cmd, exited
-		if s.waitHealthy(20 * time.Second) {
-			return
-		}
-		log := s.log()
-		if s.running() {
-			s.killGroup()
-			<-exited
-			t.Fatalf("server did not answer /healthz in 20 s; log:\n%s", log)
-		}
-		if strings.Contains(log, "address already in use") && attempt < 3 {
-			continue
-		}
-		t.Fatalf("server exited at startup; log:\n%s", log)
+	// Port 0: the server binds a free port itself and logs the address it
+	// got, so no two test servers can race for one port.
+	s.addr, s.base = "", ""
+	s.writeConfig("127.0.0.1:0")
+	s.runs++
+	s.logPath = filepath.Join(s.dir, fmt.Sprintf("serve-%d.log", s.runs))
+	logf, err := os.Create(s.logPath)
+	if err != nil {
+		t.Fatal(err)
 	}
+	cmd := exec.Command(binPath, "serve", "-config", s.cfgPath)
+	cmd.Dir = s.dir
+	// The Kokoro fake takes 10 ms a clip, like the ffmpeg and whisper
+	// wrappers, so "ms.tts" is never 0 (and absent).
+	cmd.Env = append(cleanEnv(), "FAKE_CLAUDE_ARGS_FILE="+s.argsPath, "FAKE_TTS_DELAY=0.01")
+	cmd.Stdout, cmd.Stderr = logf, logf
+	// Its own process group, so cleanup reaches every claude it started.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	err = cmd.Start()
+	logf.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	addGroup(cmd.Process.Pid, true)
+	s.pids = append(s.pids, cmd.Process.Pid)
+	exited := make(chan struct{})
+	go func() { cmd.Wait(); close(exited) }()
+	s.cmd, s.exited = cmd, exited
+	if s.waitHealthy(20 * time.Second) {
+		return
+	}
+	log := s.log()
+	if s.running() {
+		s.killGroup()
+		<-exited
+		t.Fatalf("server did not answer /healthz in 20 s; log:\n%s", log)
+	}
+	t.Fatalf("server exited at startup; log:\n%s", log)
 }
 
-// waitHealthy waits for /healthz. Another test's server may have got the
-// same free port: it answers /healthz while this one still starts Kokoro,
-// and this one then fails to bind. So an answer counts only once this
-// server has logged that it listens, and not that the address is in use.
+// waitHealthy waits for the server's "listening on" line, which it logs
+// only once it has bound, takes the address from it, then waits for
+// /healthz.
 func (s *instance) waitHealthy(limit time.Duration) bool {
 	deadline := time.Now().Add(limit)
 	for time.Now().Before(deadline) {
 		if !s.running() {
 			return false
 		}
-		if strings.Contains(s.log(), "listening on http://"+s.addr) {
+		if s.addr == "" {
+			if m := listenLine.FindStringSubmatch(s.log()); m != nil {
+				s.addr, s.base = m[1], "http://"+m[1]
+			}
+		}
+		if s.addr != "" {
 			resp, err := s.client.Get(s.base + "/healthz")
 			if err == nil {
 				b, _ := io.ReadAll(resp.Body)
 				resp.Body.Close()
-				if resp.StatusCode == 200 && strings.Contains(string(b), `"ok":true`) &&
-					!strings.Contains(s.log(), "address already in use") {
+				if resp.StatusCode == 200 && strings.Contains(string(b), `"ok":true`) {
 					return true
 				}
 			}

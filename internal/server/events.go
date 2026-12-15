@@ -43,6 +43,7 @@ var segmentName = regexp.MustCompile(`^(t_[0-9]{8}T[0-9]{6}_[0-9a-f]{4})_[0-9]+\
 type registry struct {
 	mu    sync.Mutex
 	turns map[string]*turnStream
+	plain map[string]bool // runIds of plain turns, held by reserve
 }
 
 // turnStream is one stream turn's events, kept as JSON so every
@@ -64,12 +65,39 @@ func newRegistry() *registry { return &registry{turns: map[string]*turnStream{}}
 func (r *registry) add() *turnStream {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	id := r.freshIDLocked()
+	t := &turnStream{id: id, wake: make(chan struct{})}
+	r.turns[id] = t
+	return t
+}
+
+// reserve returns a runId for a plain turn that no running or recent turn
+// uses, so two turns in the same second never share audio files (code
+// review of the integration tests, C3). Stream turns stay in the registry
+// for 10 minutes; a plain turn's id is held until release.
+func (r *registry) reserve() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id := r.freshIDLocked()
+	if r.plain == nil {
+		r.plain = map[string]bool{}
+	}
+	r.plain[id] = true
+	return id
+}
+
+// release frees a runId taken by reserve.
+func (r *registry) release(id string) {
+	r.mu.Lock()
+	delete(r.plain, id)
+	r.mu.Unlock()
+}
+
+func (r *registry) freshIDLocked() string {
 	for {
 		id := turnlog.NewTurnID()
-		if _, taken := r.turns[id]; !taken {
-			t := &turnStream{id: id, wake: make(chan struct{})}
-			r.turns[id] = t
-			return t
+		if _, taken := r.turns[id]; !taken && !r.plain[id] {
+			return id
 		}
 	}
 }

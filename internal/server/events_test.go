@@ -864,3 +864,29 @@ func TestPrepareCleansStaleSegments(t *testing.T) {
 		t.Errorf("left %v", names)
 	}
 }
+
+// Plain and stream turns drawn in the same second never share a runId
+// (integration tests code review, C3). 4000 draws from 65536 suffixes
+// would collide many times without the check.
+func TestRunIDsUniqueAcrossPlainAndStream(t *testing.T) {
+	r := newRegistry()
+	seen := map[string]bool{}
+	for i := 0; i < 4000; i++ {
+		var id string
+		if i%4 == 0 {
+			id = r.add().id
+		} else {
+			id = r.reserve()
+		}
+		if seen[id] {
+			t.Fatalf("draw %d: runId %s used twice", i, id)
+		}
+		seen[id] = true
+	}
+	for id := range r.plain {
+		r.release(id)
+	}
+	if len(r.plain) != 0 {
+		t.Fatalf("release left %d ids held", len(r.plain))
+	}
+}
