@@ -37,7 +37,9 @@ All F1-F12 line refs and descriptions in the plan's findings table were checked 
 | R31 | low | 4 | `ec=0` may drop quiet speech under the gate; `keepmic` saved | `maxVolumeDb` in the table; `keepmic` URL only, with a warning |
 | R32 | low | 15 | size limit per chunk could fill the disk | cap per `clientId`; ids checked before paths |
 
-## Judgment calls (J1-J6 in the plan's Open Decisions)
+## Judgment calls (J1-J6)
+
+Decided 2026-12-19, Brian: "Take all six". All suggested defaults written into the plan. Nothing open.
 
 | ID | From | Question | Suggested default |
 |---|---|---|---|

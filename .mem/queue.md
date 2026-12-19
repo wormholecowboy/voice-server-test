@@ -2,7 +2,7 @@
 updated: 2026-12-19
 ---
 ## next
-- [perf] Perf plan written 2026-12-19 (docs/plan/impl/perf-impl.md) and reviewed twice (docs/plan/reviews/perf-plan-review.md: 0C/3H/15M 12L/2N; all obvious fixes written in). Judgment calls J1-J6 open (asked one at a time). Nothing built; waits on Brian's approval. First: Tasks 1-2 (timing marks), then his baseline run in docs/plan/benchmarks/perf-device.md. Tasks 14 (long-running claude) and 15 (chunked upload) are gated on the numbers.
+- [perf] Perf plan written 2026-12-19 (docs/plan/impl/perf-impl.md) and reviewed twice (docs/plan/reviews/perf-plan-review.md: 0C/3H/15M 12L/2N; all obvious fixes written in). J1-J6 decided 2026-12-19 ("Take all six", suggested defaults), written in. Plan ready to build; nothing built; waits on Brian's go-ahead. First: Tasks 1-2 (timing marks), then his baseline run in docs/plan/benchmarks/perf-device.md. Tasks 14 (long-running claude) and 15 (chunked upload) are gated on the numbers.
 - [pwa] Phase 2 built (Tasks 1-6 + Task 7 code): web/ PWA, /api/info, new-session, login check, doctor WARN. Brian's steps: docs/plan/benchmarks/phase2-device.md (desktop browser check, Tailscale Serve, iPhone checklist). Code review C1-C10 all fixed (docs/plan/reviews/phase2-code-review.md); nothing open. Task 7 step 8 checks the cross-site guard through Serve.
 - [mvp] On the Mac mini: ./scripts/setup-mac.sh, edit repos[] in ~/.voice-server/config.json, then ./voiceserver doctor and doctor -live (Phase 1 Task 11).
 - [perf] On the mini: ./scripts/phase1-timing.sh, paste results into docs/plan/benchmarks/phase1.md (Task 12).

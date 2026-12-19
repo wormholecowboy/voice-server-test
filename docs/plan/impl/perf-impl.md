@@ -2,7 +2,7 @@
 
 **PRD Reference:** `../main.md`
 **Source:** performance review of 2026-12-19 (findings F1-F12, below). Brian: "Make a plan to fix all 12 findings."
-**Status:** Plan only, nothing built. Reviewed twice on 2026-12-19 (`../reviews/perf-plan-review.md`, R1-R32): obvious fixes written in; judgment calls J1-J6 below wait on Brian. Brian approves before any code.
+**Status:** Plan only, nothing built. Reviewed twice on 2026-12-19 (`../reviews/perf-plan-review.md`, R1-R32): obvious fixes written in; judgment calls J1-J6 decided by Brian on 2026-12-19 ("Take all six", the suggested defaults) and written into the tasks. Ready to build on Brian's go-ahead.
 **Base:** Phases 1-3 and the integration tests, as on branch `claude/project-thread-8hik2r` (commit `22a5af5`).
 
 ## Overview
@@ -135,12 +135,13 @@ Already fine (✓, no change): the event stream opens while ffmpeg and whisper r
 - IMPLEMENT: close the warm stream before every `playAudio` (reply and history), when the app is hidden, and after 2 minutes idle. Open it again when a clip ends and the app is idle.
 - IMPLEMENT: one `warmPromise` for the warm `getUserMedia`. A press while it is out awaits it instead of calling `getUserMedia` again. When it resolves, close the stream at once unless the app is idle, visible and nothing plays; a `playAudio` while it is out marks it to be closed on arrival. This keeps P2 in the windows where the warm open is still in flight.
 - IMPLEMENT: if the warm stream ends or goes quiet by itself (track `ended`, `mute`, or `readyState !== 'live'`: iOS took the mic for a call or Siri), drop it and fall back to today's open-on-press.
-- IMPLEMENT: first warm open, and closing before a history Play: see J3 and J4 under Open Decisions.
+- IMPLEMENT: the mic is warmed only after the first successful press in this page session, so the app never shows a mic prompt with no press (J3).
+- IMPLEMENT: on a history Play from idle, close the warm mic, wait for its tracks to end plus about 150 ms, then play, so iOS is back on the loudspeaker (J4).
 - GOTCHA: the iOS mic indicator shows while the mic is warm. Brian decides if that is acceptable.
 - GOTCHA: keep review P2's rule (mic closed while a reply plays). The warm mic never overlaps playback.
 
 **Validation:**
-- Web tests: warm stream opens on idle; closes before play; reopens after `ended`; press uses it without a `getUserMedia` call; hidden closes it; a press and a history Play while the warm open is out each leave no open mic during playback; a `mute` drops it.
+- Web tests: warm stream opens on idle; closes before play; reopens after `ended`; press uses it without a `getUserMedia` call; hidden closes it; a press and a history Play while the warm open is out each leave no open mic during playback; a `mute` drops it; no warm open before the first press; a history Play waits for the close plus 150 ms.
 - iPhone: `micLive - press` under ~100 ms ~; reply still loud on the loudspeaker; history Play from idle also loud; 10 turns in a row with no quiet playback.
 
 ### Task 6: Short Tail After Release (F3)
@@ -166,11 +167,11 @@ Already fine (✓, no change): the event stream opens while ffmpeg and whisper r
 - IMPLEMENT (`web/sw.js`): stale-while-revalidate for the shell. Answer from the cache at once when a copy exists; fetch in the background and update the cache for the next open. First launch still waits for the network.
 - IMPLEMENT (`web/app.js`): keep the repo list in `localStorage` key `repos`. On start, draw the picker and enable the button from it at once; then fetch `/api/info` and `/api/repos` at the same time but handled separately (an info failure keeps the fallback wait, as today). On the repos answer, redraw the picker only if the list changed, keep the current selection, and call `setState` only when the state is idle or error and `!micBusy()`, so it never overwrites `recording`, `sending` or `thinking`. A repos failure with a cached list keeps the list and shows a status line only; with no cached list it shows today's error and Retry.
 - IMPLEMENT: history loads after the picker is drawn, as today.
-- GOTCHA: a stale shell can now run for one launch after a deploy. The `?v=` version keys keep app.js and api.js matched, but the old app then talks to the new server: see J6. Note it in README.
+- GOTCHA: a stale shell can now run for one launch after a deploy. The `?v=` version keys keep app.js and api.js matched, but the old app then talks to the new server. So server API changes stay backward compatible for one app version, and the app reloads itself on the service worker's `controllerchange` when it is idle (state idle, nothing playing, `!micBusy()`) (J6). Note it in README.
 - GOTCHA: a press before `/api/repos` answers sends the saved repo; an unknown repo gets 404 and the normal error text.
 
 **Validation:**
-- Web tests: start with a saved repo list enables the button before any fetch resolves; info and repos are fetched in parallel; a changed list redraws the picker and keeps the selection; a repos answer during `recording` does not change the state; a repos failure keeps the cached list; an info failure alone changes nothing.
+- Web tests: start with a saved repo list enables the button before any fetch resolves; info and repos are fetched in parallel; a changed list redraws the picker and keeps the selection; a repos answer during `recording` does not change the state; a repos failure keeps the cached list; an info failure alone changes nothing; a `controllerchange` reloads only when idle, and waits during a turn.
 - iPhone: time from tap on the icon to "Hold to talk" with the mini reachable and with Tailscale off (Task 1's `appReady` mark, from page load).
 
 ### Task 8: Warm Whisper and Faster Decoding (F4)
@@ -181,15 +182,15 @@ Already fine (✓, no change): the event stream opens while ffmpeg and whisper r
 
 **Implementation Details:**
 - IMPLEMENT: Phase 3 Task 6 in full: `whisper_mode: "cli" | "server"`, `tools.whisper_server`, supervised `whisper-server` on `127.0.0.1:8178`, `/inference` with `response_format=text`, same `stt.Clean` and `ErrNoSpeech` rules, doctor check.
-- IMPLEMENT: config for beam size and threads (default: whisper's own), passed as `-bs` and `-t` to both whisper-cli and whisper-server. Key names: see J1.
+- IMPLEMENT: top-level config `whisper_beam_size` and `whisper_threads` (default: whisper's own), beside `whisper_model` and `whisper_mode`, passed as `-bs` and `-t` to both whisper-cli and whisper-server (J1).
 - IMPLEMENT: `tools.whisper_server` is optional unless `whisper_mode` is `server` (the tools loop in `config.go` today makes every tool required, so it needs its own check).
-- IMPLEMENT: config `debug.keep_wavs` (default false) keeps each turn's 16 kHz wav in `data/debug/` for the bench below. Cleanup: see J1.
-- IMPLEMENT: what a turn does when whisper-server is down after its one restart: see J5.
+- IMPLEMENT: config `debug.keep_wavs` (default false) keeps each turn's 16 kHz wav in `data/debug/` for the bench below. The daily audio cleanup also deletes `data/debug/` files older than 7 days (J1).
+- IMPLEMENT: if whisper-server is down after its one restart, or its restart failed, that turn uses whisper-cli and adds a note (`whisper-server down, used whisper-cli`), so speech-to-text keeps working (J5).
 - CREATE: `scripts/stt-bench.sh`: runs every kept wav through whisper-cli with model x beam variants (`small.en` f16 / q8_0 / q5_1, `-bs 5` / `-bs 1`, `-fa` if supported) and prints ms and the transcript per variant.
 - UPDATE: `scripts/setup-mac.sh` can download the quantized small.en models.
 
 **Validation:**
-- `go test ./internal/stt/ ./internal/config/ ./internal/doctor/ -race`; a fake whisper-server in `testdata/bin` answers `/inference`.
+- `go test ./internal/stt/ ./internal/config/ ./internal/doctor/ -race`; a fake whisper-server in `testdata/bin` answers `/inference`; with it stopped, a turn falls back to the fake whisper-cli and logs the note.
 - Mini: `stt` ms from Task 2 baseline vs server mode; `stt-bench.sh` on 10 kept memos. Brian picks the model and beam size from the table (accuracy vs ms).
 
 ### Task 9: Loudness Without a Second ffmpeg (F5)
@@ -229,10 +230,10 @@ Already fine (✓, no change): the event stream opens while ffmpeg and whisper r
 - IMPLEMENT (`tts/kokoro_server.py`): one warm-up `kokoro.create("Ready.")` before `{"ready": true}`, not written to disk.
 - IMPLEMENT: config `kokoro.model` already picks the file; `setup-mac.sh` can fetch the int8 model. Config `kokoro.provider` (`""` or `coreml`) passed to the sidecar, which sets the ONNX provider if `kokoro_onnx` supports it (~; check its docs on the mini).
 - IMPLEMENT (`internal/tts/kokoro.go`): pass `--provider` to the sidecar when set.
-- IMPLEMENT (`internal/server/events.go`, `ttsQueue`): for seq 0 only, when the first sentence is over 80 characters, cut it at the first `, ` after 25 characters; the rest goes to the front of `pending`. How the rest is batched: see J2.
+- IMPLEMENT (`internal/server/events.go`, `ttsQueue`): for seq 0 only, when the first sentence is over 80 characters, cut it at the first `, ` after 25 characters; the rest goes to the front of `pending` and is spoken alone as seq 1; batching of later sentences starts at seq 2, so the rest is ready when the short clip ends (J2).
 
 **Validation:**
-- `go test ./internal/server/ -race`: the long first sentence becomes two clips; later sentences are not cut.
+- `go test ./internal/server/ -race`: the long first sentence becomes two clips (seq 0 and seq 1, the rest alone); later sentences are not cut and are batched from seq 2.
 - Mini: `firstAudioTTS` and the sidecar's own log line (`chars -> s audio in s`) for f32 / int8 / CoreML; Brian listens to the same 3 sentences in each and picks. He also listens for a gap or a falling tone at the comma cut.
 
 ### Task 12: Short First Sentence Goes Alone (F8)
@@ -346,14 +347,14 @@ The plan worked when the "after" table shows, for the same 5 turns:
 
 ## Open Decisions for Brian
 
-Judgment calls from the plan review (`../reviews/perf-plan-review.md`). Each has a suggested default; none is written into the tasks until Brian answers.
+Judgment calls from the plan review (`../reviews/perf-plan-review.md`), all decided 2026-12-19 by Brian ("Take all six", the suggested defaults) and written into Tasks 5, 7, 8 and 11:
 
-- **J1 (Task 8, R14): config names and debug cleanup.** Suggested: top-level `whisper_beam_size` and `whisper_threads` beside `whisper_model` and `whisper_mode` (not a new `stt` object); the daily cleanup deletes `data/debug/` files older than 7 days.
-- **J2 (Task 11, R25): the rest of a cut first sentence.** Today's queue batches every pending sentence after seq 0 into one clip, so the rest would join all later sentences and may not be ready when the short clip ends, giving a gap mid-sentence. Suggested: speak the rest alone as seq 1, and start batching at seq 2.
-- **J3 (Task 5, R22): when the warm mic first opens.** A warm open at app start could show the iOS mic prompt with no press. Suggested: warm the mic only after the first successful press in this page session.
-- **J4 (Task 5, R23): history Play with a warm mic.** iOS may not switch back to the loudspeaker at once after the mic closes. Suggested: on an idle Play, close the mic, wait for the tracks to end plus about 150 ms, then play.
-- **J5 (Task 8, R26): whisper-server down after its one restart.** Suggested: that turn uses whisper-cli and logs a note, so speech-to-text keeps working.
-- **J6 (Task 7, R30): old app against a new server after a deploy.** Suggested: server API changes stay backward compatible for one app version, and the app reloads itself on the service worker's `controllerchange` when idle.
+- **J1:** top-level `whisper_beam_size` and `whisper_threads`; debug wavs deleted after 7 days.
+- **J2:** the rest of a cut first sentence is spoken alone as seq 1; batching from seq 2.
+- **J3:** the warm mic opens only after the first successful press.
+- **J4:** history Play from idle: close the mic, wait for the tracks to end plus ~150 ms, then play.
+- **J5:** whisper-server down: that turn uses whisper-cli, with a note.
+- **J6:** server stays backward compatible for one app version; the app reloads on `controllerchange` when idle.
 
 Decisions after the device runs:
 
