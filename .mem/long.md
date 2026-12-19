@@ -37,6 +37,7 @@
 - [plan] Implementation plans → docs/plan/impl/phase1-impl.md, phase2-impl.md, phase3-impl.md
 - [plan] Phase 2 plan review (P10-P14 resolved, all suggested options) → docs/plan/reviews/phase2-review.md
 - [pwa] iPhone app (PWA) lives in web/, embedded in the binary; Mac mini + iPhone steps and results → docs/plan/benchmarks/phase2-device.md
+- [perf] Performance plan (F1-F12 from the 2026-12-19 review, Tasks 1-17, stages A-F) → docs/plan/impl/perf-impl.md; device steps and tables → docs/plan/benchmarks/perf-device.md
 - [plan] Phase 1 code review (C1-C5, all fixed 2026-12-12) → docs/plan/reviews/phase1-code-review.md
 - [plan] Impl plan review (2 rounds, P1-P9 all resolved 2026-12-11) → docs/plan/reviews/impl-review.md
 - [log] AG-UI spec → https://docs.ag-ui.com/sdk/js/core/events
