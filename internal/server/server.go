@@ -617,14 +617,17 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 		}
 		if q != nil {
 			var sr agent.StreamResult
-			if err := timed("claude", &ms.Claude, func() (err error) {
+			err := timed("claude", &ms.Claude, func() (err error) {
 				sr, err = agent.AskStream(ctx, opts, runID, emit, q.add)
 				return err
-			}); err != nil {
+			})
+			// Kept for a failed or timed-out turn too: its RUN_ERROR
+			// metadata.ms shows how far Claude got.
+			ms.ClaudeFirstLine, ms.ClaudeFirstText, ms.ClaudeFirstSpoken = sr.FirstLineMS, sr.FirstTextMS, sr.FirstSpokenMS
+			if err != nil {
 				return fail(http.StatusBadGateway, err)
 			}
 			res, spoken, fallback, toolCalls = sr.Result, sr.Spoken, sr.SpokenFallback, sr.ToolCalls
-			ms.ClaudeFirstLine, ms.ClaudeFirstText, ms.ClaudeFirstSpoken = sr.FirstLineMS, sr.FirstTextMS, sr.FirstSpokenMS
 		} else {
 			if err := timed("claude", &ms.Claude, func() (err error) {
 				res, err = agent.Ask(ctx, opts)

@@ -36,7 +36,8 @@ type StreamResult struct {
 	// FirstLineMS, FirstTextMS and FirstSpokenMS are ms from the spawn of
 	// the claude run that gave this result to its first stream-json
 	// "system" line, first text delta and first sentence sent to speak;
-	// 0 when that never happened. Each is at least 1 when set.
+	// 0 when that never happened. Each is at least 1 when set. AskStream
+	// returns them with an error too (the last run's), and nothing else.
 	FirstLineMS, FirstTextMS, FirstSpokenMS int64
 }
 
@@ -174,10 +175,10 @@ func (p *streamParser) run(ctx context.Context, o Opts) (StreamResult, bool, err
 	}, p.line)
 	p.closeAll() // a cut stream may lack message_stop
 	if runErr == nil && !p.gotResult {
-		return StreamResult{}, false, errors.New("claude printed no result line")
+		return p.timings(), false, errors.New("claude printed no result line")
 	}
 	if gone, err := judge(runErr, p.result, p.gotResult, o.SessionID != ""); err != nil {
-		return StreamResult{}, gone, err
+		return p.timings(), gone, err
 	}
 	return p.finish(), false, nil
 }
@@ -198,6 +199,12 @@ func (p *streamParser) finish() StreamResult {
 	res.ToolCalls = p.toolCalls
 	res.FirstLineMS, res.FirstTextMS, res.FirstSpokenMS = p.firstLine, p.firstText, p.firstSpoken
 	return res
+}
+
+// timings is a StreamResult holding only the first* times, for a run that
+// failed: a failed or timed-out turn still logs how far Claude got.
+func (p *streamParser) timings() StreamResult {
+	return StreamResult{FirstLineMS: p.firstLine, FirstTextMS: p.firstText, FirstSpokenMS: p.firstSpoken}
 }
 
 // mark sets *f to the ms since the spawn, once.

@@ -23,6 +23,6 @@ R4 and R3 found only low and nit items, so the review stopped there; their items
 - Low and nit: release marked when the 120 s limit stops the recording (A1); app ready once per page load (A2); doc table rows (A3); script rows labelled by turn, errors never stop it, a no-events turn still gets a row, convert and loudness columns, the doc's five turn kinds (A4, A12, A13, R4 F2, F5); entries updated in place (A5); stale status text (A6, R4 F4); `/` and `/?timing=1` share one shell cache entry (A10); refused, failed and timed-out turns kept with an `outcome`, no `done` and no line, also a 409 while an earlier turn runs (A11, R4 F1); spans explained in the device doc (A14); `accepted` only for a 202 (A15); TTS timing comment (A16); keepTiming order comment and doc line (R4 F3, suggested default).
 - Tests: cross-turn, repo-change, refused, 120 s limit, storage-error and on/off state-trace flows; `SpeakTimed` wait test and a compile check that the sidecar is a `TimedSpeaker`; strict and load-scaled Go bounds; try/finally; `console.info` captured; harness drops `playing` when the src changed; plain-turn log check; timing off for the older flows.
 
-## Open
+## Decided
 
-- **A9 (low, judgment):** a stream turn that fails or times out logs `firstAudioTTS` but no `claudeFirst*` in its RUN_ERROR `metadata.ms`. Suggested default: add them there too.
+- **A9 (low, judgment):** a stream turn that fails or times out logged `firstAudioTTS` but no `claudeFirst*` in its RUN_ERROR `metadata.ms`. Brian, 2026-12-19: "Yes, log them". Done: `AskStream` returns the last run's first* times with an error, and `runTurn` copies them into `ms` before `fail()`. Tests: `TestStreamFirstTimingsKeptOnError`, `TestStreamFailedTurnKeepsClaudeTimings`. Nothing open.

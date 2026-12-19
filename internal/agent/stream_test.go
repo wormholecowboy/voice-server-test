@@ -575,3 +575,24 @@ func TestStreamFirstTimingsFromTheRetrySpawn(t *testing.T) {
 		t.Errorf("FirstLineMS %d of %d ms, want it timed from the second spawn", res.FirstLineMS, elapsed)
 	}
 }
+
+// A run that fails after Claude has started still returns how far it got.
+func TestStreamFirstTimingsKeptOnError(t *testing.T) {
+	f := writeStream(t,
+		`{"type":"system","subtype":"init","session_id":"s"}`,
+		msgStart, textStart(0), textDelta(0, "<spoken>Let me look at that file now.</spoken> Working."),
+		`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom","session_id":"s"}`)
+	o, _ := streamOpts(t, f)
+	t.Setenv("FAKE_CLAUDE_STREAM_DELAY", "0.05")
+	c := &capture{}
+	res, err := AskStream(context.Background(), o, "t_1", c.emit, c.speak)
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("err %v, want the failed result", err)
+	}
+	if res.FirstLineMS < 1 || res.FirstTextMS <= res.FirstLineMS || res.FirstSpokenMS < res.FirstTextMS {
+		t.Errorf("timings on error: line %d text %d spoken %d", res.FirstLineMS, res.FirstTextMS, res.FirstSpokenMS)
+	}
+	if res.Reply != "" || res.SessionID != "" {
+		t.Errorf("a failed run returns only its timings: %+v", res.Result)
+	}
+}

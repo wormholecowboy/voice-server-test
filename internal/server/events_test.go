@@ -955,3 +955,37 @@ func TestPlainTurnHasNoStreamTimings(t *testing.T) {
 		t.Errorf("plain turn logged stream timings %+v", ms)
 	}
 }
+
+// A stream turn that fails after Claude started logs Claude's start-up
+// times in its RUN_ERROR, on the stream and in the log line.
+func TestStreamFailedTurnKeepsClaudeTimings(t *testing.T) {
+	e := streamEnv(t, &recSpeaker{}, "claude-stream-text.jsonl")
+	f := filepath.Join(t.TempDir(), "fail.jsonl")
+	lines := []string{
+		`{"type":"system","subtype":"init","session_id":"s"}`,
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"m","content":[]}},"parent_tool_use_id":null}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"parent_tool_use_id":null}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"<spoken>Let me look at that file now.</spoken> Working."}},"parent_tool_use_id":null}`,
+		`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom","session_id":"s"}`,
+	}
+	if err := os.WriteFile(f, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_CLAUDE_STREAM_FILE", f)
+	t.Setenv("FAKE_CLAUDE_STREAM_DELAY", "0.02")
+	_, m := postStream(t, e, map[string]string{"repo": "ernie", "text": "x"}, nil, nil)
+	_, frames, _ := readSSE(t, eventsURL(e, m["runId"].(string)), nil)
+	last := frames[len(frames)-1].ev
+	if last.Type != agui.RunError || last.Metadata == nil {
+		t.Fatalf("last event %+v", last)
+	}
+	ms := last.Metadata.MS
+	if ms.ClaudeFirstLine < 1 || ms.ClaudeFirstText <= ms.ClaudeFirstLine || ms.ClaudeFirstSpoken < ms.ClaudeFirstText {
+		t.Errorf("RUN_ERROR ms %+v", ms)
+	}
+	logged := waitLogged(t, e, "ernie", 1)[0]
+	if logged.Type != agui.RunError || logged.Metadata.MS.ClaudeFirstLine != ms.ClaudeFirstLine ||
+		logged.Metadata.MS.ClaudeFirstText != ms.ClaudeFirstText || logged.Metadata.MS.ClaudeFirstSpoken != ms.ClaudeFirstSpoken {
+		t.Errorf("logged %+v, streamed %+v", logged.Metadata, ms)
+	}
+}
