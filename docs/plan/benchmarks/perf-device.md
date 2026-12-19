@@ -38,11 +38,20 @@ App open (tap on icon → "Hold to talk"): mini reachable ___ ms, Tailscale off 
 
 ## Task 4: mic settings (mic kept open, `?keepmic=1`)
 
-| setting | reply loud on loudspeaker? | transcript quality (5 phrases) |
-|---|---|---|
-| `ec=1` (today) | | |
-| `ec=0` | | |
-| `ec=0&session=1` | | |
+| setting | reply loud on loudspeaker? | transcript quality (5 phrases) | maxVolumeDb (quiet phrase) |
+|---|---|---|---|
+| `ec=1` (today) | | | |
+| `ec=0` | | | |
+| `ec=0&session=1` | | | |
+
+## Task 5: warm mic (`?warmmic=1`)
+
+| check | result |
+|---|---|
+| micLive - press (mean of 5) | |
+| 10 turns in a row, any quiet playback? | |
+| history Play from idle, loud? | |
+| mic indicator while idle acceptable? | |
 
 ## Task 6: tail after release (phrases ending in a file name)
 
