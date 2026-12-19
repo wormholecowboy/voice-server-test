@@ -85,7 +85,7 @@ echo
 echo "==> Stream turns (?stream=1, as the app sends them): the perf baseline's five turns"
 # Errors here never stop the script: the Phase 1 table above is already out.
 STREAM_TURNS=(
-  "What does this repo do, in two sentences?"
+  "What is the main entry point of this repo?"
   "Which file handles the JSONL event log?"
   "Why that file and not another one? Answer in one sentence."
   "What does the README say about launchd?"
@@ -99,16 +99,24 @@ stream_turn() { # stream_turn LABEL MEMO.m4a
     return 0
   fi
   # The event stream ends after RUN_FINISHED or RUN_ERROR; the last data line is it.
-  { curl -sN --max-time 900 "${AUTH[@]+"${AUTH[@]}"}" "$URL/api/turns/$run/events" || true; } |
-    sed -n 's/^data: //p' | tail -1 |
-    jq -c --arg n "$1" '{n:$n} + (.result.ms // .metadata.ms // {error:"no ms"})' >> "$WORK/sms.jsonl" 2>/dev/null ||
+  local last
+  last=$({ curl -sN --max-time 900 "${AUTH[@]+"${AUTH[@]}"}" "$URL/api/turns/$run/events" || true; } |
+    sed -n 's/^data: //p' | tail -1)
+  if [ -z "$last" ]; then
+    jq -nc --arg n "$1" '{n:$n, error:"no events"}' >> "$WORK/sms.jsonl"
+    return 0
+  fi
+  printf '%s\n' "$last" | jq -c --arg n "$1" '{n:$n} + (.result.ms // .metadata.ms // {error:"no ms"})' >> "$WORK/sms.jsonl" 2>/dev/null ||
     jq -nc --arg n "$1" '{n:$n, error:"bad stream"}' >> "$WORK/sms.jsonl"
   return 0
 }
 n=0
 for q in "${STREAM_TURNS[@]}"; do
   n=$((n+1))
-  memo "s$n" "$q" || continue
+  if ! memo "s$n" "$q"; then
+    jq -nc --arg n "$n" '{n:$n, error:"no memo"}' >> "$WORK/sms.jsonl"
+    continue
+  fi
   stream_turn "$n" "$WORK/s$n.m4a"
 done
 stream_turn 5 "$WORK/silence.m4a"

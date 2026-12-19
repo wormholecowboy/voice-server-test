@@ -5,14 +5,14 @@
 ## Setup
 
 - App opened with `?timing=1` (Task 1). Marks are ms from `press` on the phone. The line under each answer shows mic, upload, transcript, first text and first sound; all marks of the last 20 turns are in Web Inspector > Storage > Local Storage > `timings` (Mac Safari > Develop > your iPhone). iOS may give the home-screen app its own storage, so `?timing=1` may only switch on the app in Safari: do the baseline in Safari if the home-screen app shows no line.
-- Server side in one go: `./scripts/phase1-timing.sh <repo>` now ends with a stream-turn table of the same five turns (turn 1 is a fresh question there; turn 5 is the silent memo) and the same columns as the second Baseline table below: paste it in as it is.
-- The line does not show every span in the first table. For release→recStop, firstText→firstAudioEvent and firstAudioEvent→firstPlay, subtract the stored marks (each is ms after `press`) in that turn's `timings` entry. A turn with an `outcome` other than `finished` (error, refused, timeout) has no `done` mark and draws no line.
+- Server side in one go: `./scripts/phase1-timing.sh <repo>` now ends with a stream-turn table of five turns of the same kinds (short, short, follow-up, reads a file, silence; turns 2 and 3 repeat its Phase 1 questions) and the same columns as the second Baseline table below: paste it in as it is.
+- The line does not show every span in the first table. For release→recStop, firstText→firstAudioEvent and firstAudioEvent→firstPlay, subtract the stored marks (each is ms after `press`) in that turn's `timings` entry. A turn with an `outcome` other than `finished` (error, refused, timeout) has no `done` mark and draws no line. An entry with no `outcome` is a turn still running, or cut off when the app closed.
 - Server fields from the history line: `curl -s -H "$H" "localhost:8080/api/history?repo=<repo>&n=5" | jq -r '.[] | select(.type=="RUN_FINISHED") | .result.ms'`
 - Network path: `tailscale ping <iphone-name>` (direct or DERP, ms):
 
 ## Turns
 
-1. Short question ("What does main.go do?")
+1. Short question ("What is the main entry point of this repo?")
 2. Short question
 3. Short follow-up
 4. A question that reads a file

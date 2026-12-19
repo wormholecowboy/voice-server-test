@@ -150,7 +150,9 @@ let shownMarks = null; // the marks of the answer on screen, whose line may be d
 let appReadyDone = false;
 
 // keepTiming stores a turn's marks, in place if they are kept already, so
-// the list stays in the order the turns ended.
+// the list stays in the order each turn was first kept (a stream turn's
+// first sound can come before its end). An entry with no outcome is a turn
+// still running, or cut off when the app closed.
 function keepTiming(m) {
   let list = [];
   try {
@@ -790,6 +792,10 @@ function turnFailed(turn, err) {
     turn.done = true;
     turn.prev = null;
     pending = prev;
+    if (turn.marks) {
+      turn.marks.outcome = 'refused';
+      reportTiming(turn.marks, false); // kept, never drawn: prev has the screen
+    }
     if (!micBusy()) {
       setState('thinking', { status: errorText(err) });
       if (prev.runId) redrawStream(prev);

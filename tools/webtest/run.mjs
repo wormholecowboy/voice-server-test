@@ -10,6 +10,7 @@ async function t(name, fn) {
 store.timing = 'on';
 await import('../../web/app.js');
 await flush();
+delete store.timing; // the flows before the timing block run as users have it: off
 const reply = async (x, extra = {}) => { x.respond(200, { runId: 'r', transcript: 'hi', reply: 'hello', audioUrl: '/audio/a.mp3', ...extra }); await flush(); };
 const endClip = () => { $('player').fire('ended'); };
 
@@ -784,6 +785,7 @@ const withDelays = async (fn) => {
 // every step, so each mark gets its own time. It returns the states seen.
 async function timedStream() {
   plays.length = 0;
+  const t0 = performance.now();
   const seen = [];
   const see = () => { if (seen.at(-1) !== state()) seen.push(state()); };
   $('talk').fire('pointerdown');
@@ -803,7 +805,7 @@ async function timedStream() {
   await push({ type: 'TEXT_MESSAGE_START', messageId: 'm0' });
   await push({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm0', delta: 'Hello.' });
   await push({ type: 'CUSTOM', name: 'voice.audio', value: { seq: 0, url: `/audio/${runId}_0.wav`, text: 'Hello.' } });
-  const afterFirstClip = performance.now();
+  const afterFirstClip = performance.now() - t0; // ms after the press
   const lineWhileRunning = $('timing').hidden ? '' : $('timing').textContent;
   await push({ type: 'CUSTOM', name: 'voice.audio', value: { seq: 1, url: `/audio/${runId}_1.wav`, text: 'More.' } });
   await push({ type: 'RUN_FINISHED', threadId: 'r1', runId, timestamp: Date.now(),
@@ -845,7 +847,7 @@ await t('timing on: a stream turn records every mark in order, from its own even
     else assert.ok(e[k] > e[prev], `${k} (${e[k]}) not after ${prev} (${e[prev]}): ${JSON.stringify(e)}`);
   }
   // seq 1 playing later does not move the first sound.
-  assert.ok(e.press + e.firstPlay <= afterFirstClip, `firstPlay ${e.firstPlay} moved by seq 1`);
+  assert.ok(e.firstPlay <= afterFirstClip, `firstPlay ${e.firstPlay} moved by seq 1 (seq 0 had played by ${afterFirstClip})`);
   assert.equal($('timing').hidden, false);
   assert.match($('timing').textContent, /^mic 5 · upload 10 · transcript \d+ · first text \d+ · first sound \d+ ms$/);
   assert.doesNotMatch($('note').textContent, /mic/);
@@ -907,6 +909,62 @@ await t('timing on: an older turn that ends later does not draw its line under t
   $('repo').value = 'r1'; $('repo').fire('change'); await flush();
 });
 
+await t('timing on: a repo change clears the line, and a later first sound does not draw it back', async () => {
+  store.timing = 'on';
+  localStorage.setItem('stream', 'off');
+  try {
+    $('retry').fire('click'); await flush();
+    await record();
+    const x = xhrs.at(-1); x.upload.onload();
+    // The answer is shown, but its clip has not started yet.
+    timing.playingDelay = 0;
+    const realPlay = $('player').play;
+    let startPlaying = null;
+    $('player').play = function () { this.playing = true; startPlaying = () => this.fire('playing'); return Promise.resolve(); };
+    await reply(x);
+    assert.equal($('timing').hidden, false);
+    $('repo').value = 'r2'; $('repo').fire('change'); await flush();
+    assert.equal($('timing').hidden, true);
+    startPlaying(); await flush();
+    assert.equal($('timing').hidden, true);
+    $('player').play = realPlay;
+    endClip();
+    $('repo').value = 'r1'; $('repo').fire('change'); await flush();
+  } finally {
+    localStorage.removeItem('stream');
+    $('retry').fire('click'); await flush();
+  }
+});
+
+await t('timing on: the 120 s limit marks the release, and the later lift does not move it', async () => {
+  store.timing = 'on';
+  $('talk').fire('pointerdown'); await flush();
+  advance(120001);
+  await new Promise((r) => setTimeout(r, 300)); // the app's 250 ms recording timer
+  await flush();
+  assert.equal(state(), 'sending');
+  advance(5000);
+  $('talk').fire('pointerup'); await flush();
+  const x = xhrs.at(-1); x.upload.onload(); await reply(x); endClip();
+  const e = timings().find((v) => v.clientId === x.form.get('clientId'));
+  assert.ok(Math.abs(e.release - 120001) <= 1 && e.release <= e.recStop, JSON.stringify(e));
+});
+
+await t("timing on: a press refused while this phone's earlier turn runs is kept as refused", async () => {
+  store.timing = 'on';
+  const a = await startStream();
+  await a.push({ type: 'CUSTOM', name: 'voice.transcript', value: { text: 'first' } });
+  await record();
+  const b = xhrs.at(-1); b.upload.onload();
+  b.respond(409, { error: 'busy', stage: '' }); await flush();
+  assert.equal(state(), 'thinking');
+  const e = timings().find((v) => v.clientId === b.form.get('clientId'));
+  assert.equal(e.outcome, 'refused');
+  assert.equal(e.done, undefined);
+  assert.equal($('timing').hidden, true);
+  await a.finish();
+});
+
 await t('timing on: a refused turn is kept with its outcome, has no done mark and draws no line', async () => {
   store.timing = 'on';
   await record();
@@ -930,8 +988,9 @@ await t('timing on: the store keeps the last 20 turns, updated in place', async 
 
 await t('timing: storage that throws never stops a turn', async () => {
   store.timing = 'on';
-  const real = localStorage.setItem, warn = console.warn;
+  const real = localStorage.setItem, realGet = localStorage.getItem, warn = console.warn;
   localStorage.setItem = () => { throw new Error('QuotaExceededError'); };
+  localStorage.getItem = (k) => { if (k === 'timing' || k === 'timings') throw new Error('SecurityError'); return realGet(k); };
   console.warn = () => {};
   try {
     const { seen } = await timedStream();
@@ -939,6 +998,7 @@ await t('timing: storage that throws never stops a turn', async () => {
     assert.ok(seen.includes('speaking'), seen.join(' '));
   } finally {
     localStorage.setItem = real;
+    localStorage.getItem = realGet;
     console.warn = warn;
   }
 });
