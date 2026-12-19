@@ -175,8 +175,23 @@ func (s *Sidecar) start(ctx context.Context) (*process, error) {
 // Speak turns text into a wav at outPath and returns its length in seconds.
 // If the sidecar has died it is restarted once and the request retried.
 func (s *Sidecar) Speak(ctx context.Context, text, outPath string) (float64, error) {
+	secs, _, err := s.SpeakTimed(ctx, text, outPath)
+	return secs, err
+}
+
+// SpeakTimed is Speak that also returns how long the work took once this
+// request held the sidecar, so a wait behind another turn's clip is not
+// counted. A restart after a crash is counted.
+func (s *Sidecar) SpeakTimed(ctx context.Context, text, outPath string) (float64, time.Duration, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	t := time.Now()
+	secs, err := s.speakOnce(ctx, text, outPath)
+	return secs, time.Since(t), err
+}
+
+// speakOnce is Speak's body; s.mu is held.
+func (s *Sidecar) speakOnce(ctx context.Context, text, outPath string) (float64, error) {
 	secs, err := s.speak(ctx, text, outPath)
 	if errors.Is(err, errCrashed) && ctx.Err() == nil && !s.closed {
 		log.Printf("tts: %v; restarting sidecar", err)

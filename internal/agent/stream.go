@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/wormholecowboy/voice-server-test/internal/agui"
@@ -32,6 +33,11 @@ type StreamResult struct {
 	SpokenFallback bool
 	// ToolCalls are the main thread's tool names, in order.
 	ToolCalls []string
+	// FirstLineMS, FirstTextMS and FirstSpokenMS are ms from the spawn of
+	// the claude run that gave this result to its first stream-json
+	// "system" line, first text delta and first sentence sent to speak;
+	// 0 when that never happened. Each is at least 1 when set.
+	FirstLineMS, FirstTextMS, FirstSpokenMS int64
 }
 
 // SplitReply splits a whole reply into the text to show (no tags) and the
@@ -145,6 +151,11 @@ type streamParser struct {
 
 	result    output
 	gotResult bool
+
+	// started is when the claude process was spawned; the first* fields
+	// are ms from then (0 = not yet).
+	started                           time.Time
+	firstLine, firstText, firstSpoken int64
 }
 
 func newStreamParser(runID string, emit func(agui.Event), speak func(string)) *streamParser {
@@ -152,6 +163,7 @@ func newStreamParser(runID string, emit func(agui.Event), speak func(string)) *s
 }
 
 func (p *streamParser) run(ctx context.Context, o Opts) (StreamResult, bool, error) {
+	p.started = time.Now()
 	runErr := run.Stream(ctx, run.Opts{
 		Path:      o.ClaudePath,
 		Args:      StreamArgs(o),
@@ -184,7 +196,15 @@ func (p *streamParser) finish() StreamResult {
 	}
 	res.Spoken = strings.Join(p.spoken, " ")
 	res.ToolCalls = p.toolCalls
+	res.FirstLineMS, res.FirstTextMS, res.FirstSpokenMS = p.firstLine, p.firstText, p.firstSpoken
 	return res
+}
+
+// mark sets *f to the ms since the spawn, once.
+func (p *streamParser) mark(f *int64) {
+	if *f == 0 && !p.started.IsZero() {
+		*f = max(time.Since(p.started).Milliseconds(), 1)
+	}
 }
 
 func isNull(raw json.RawMessage) bool {
@@ -199,6 +219,10 @@ func (p *streamParser) line(b []byte) {
 		return // a hook or warning line
 	}
 	switch l.Type {
+	case "system":
+		// The first line Claude Code itself prints; a hook or warning line
+		// before it does not parse as stream-json and does not count.
+		p.mark(&p.firstLine)
 	case "result":
 		var out output
 		if json.Unmarshal(b, &out) == nil {
@@ -376,6 +400,7 @@ func (p *streamParser) textDelta(b *block, s string) {
 		return
 	}
 	b.gotDelta = true
+	p.mark(&p.firstText)
 	b.raw.WriteString(s)
 	sp, disp := b.spoken.Write(s)
 	p.hear(b, sp)
@@ -457,6 +482,7 @@ func (p *streamParser) sayAll(sentences []string) {
 }
 
 func (p *streamParser) say(s string) {
+	p.mark(&p.firstSpoken)
 	p.emitted = true
 	p.spoken = append(p.spoken, s)
 	p.speak(s)

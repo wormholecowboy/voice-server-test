@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -888,5 +889,61 @@ func TestRunIDsUniqueAcrossPlainAndStream(t *testing.T) {
 	}
 	if len(r.plain) != 0 {
 		t.Fatalf("release left %d ids held", len(r.plain))
+	}
+}
+
+// timedSpeaker waits before its work (as a turn waits for the shared
+// sidecar) and reports only the work.
+type timedSpeaker struct {
+	recSpeaker
+	wait, work time.Duration
+}
+
+func (s *timedSpeaker) SpeakTimed(ctx context.Context, text, out string) (float64, time.Duration, error) {
+	time.Sleep(s.wait + s.work)
+	secs, err := s.Speak(ctx, text, out)
+	return secs, s.work, err
+}
+
+func TestStreamTimingsInResult(t *testing.T) {
+	sp := &timedSpeaker{wait: 300 * time.Millisecond, work: 7 * time.Millisecond}
+	e := streamEnv(t, sp, "claude-stream-text.jsonl")
+	_, m := postStream(t, e, map[string]string{"repo": "ernie", "text": "x"}, nil, nil)
+	_, frames, _ := readSSE(t, eventsURL(e, m["runId"].(string)), nil)
+	ms := frames[len(frames)-1].ev.Result.MS
+	// Kokoro's own time, not the wait for the sidecar.
+	if ms.FirstAudioTTS != 7 {
+		t.Errorf("firstAudioTTS %d, want 7", ms.FirstAudioTTS)
+	}
+	if ms.FirstAudio < 300 {
+		t.Errorf("firstAudio %d should include the wait", ms.FirstAudio)
+	}
+	if ms.ClaudeFirstLine < 1 || ms.ClaudeFirstText < ms.ClaudeFirstLine || ms.ClaudeFirstSpoken < ms.ClaudeFirstText {
+		t.Errorf("claude timings %+v", ms)
+	}
+	// The same fields go into the log line.
+	logged := waitLogged(t, e, "ernie", 1)
+	if got := logged[0].Result.MS; got.FirstAudioTTS != 7 || got.ClaudeFirstLine != ms.ClaudeFirstLine {
+		t.Errorf("logged ms %+v", got)
+	}
+}
+
+// A plain (waiting) turn has no stream, so the claude start-up fields stay out.
+func TestPlainTurnHasNoStreamTimings(t *testing.T) {
+	e := newEnv(t, &recSpeaker{})
+	body, ct := form(t, map[string]string{"repo": "ernie", "text": "x"}, nil)
+	res, err := http.Post(e.srv.URL+"/api/turn", ct, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(res.Body)
+	for _, k := range []string{"claudeFirstLine", "claudeFirstText", "claudeFirstSpoken", "firstAudioTTS"} {
+		if strings.Contains(string(raw), k) {
+			t.Errorf("plain turn has %s: %s", k, raw)
+		}
+	}
+	if !strings.Contains(string(raw), `"tts":`) {
+		t.Errorf("plain turn lost its tts timing: %s", raw)
 	}
 }

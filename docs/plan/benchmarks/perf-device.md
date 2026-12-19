@@ -4,7 +4,8 @@
 
 ## Setup
 
-- App opened with `?timing=1` (Task 1). Marks are ms from `press` on the phone.
+- App opened with `?timing=1` (Task 1). Marks are ms from `press` on the phone. The line under each answer shows mic, upload, transcript, first text and first sound; all marks of the last 20 turns are in Web Inspector > Storage > Local Storage > `timings` (Mac Safari > Develop > your iPhone). iOS may give the home-screen app its own storage, so `?timing=1` may only switch on the app in Safari: do the baseline in Safari if the home-screen app shows no line.
+- Server side in one go: `./scripts/phase1-timing.sh <repo>` now ends with a stream-turn table (stt, claudeFirstLine, claudeFirstText, claudeFirstSpoken, firstAudioTTS, firstAudio, total): paste it as the second Baseline table.
 - Server fields from the history line: `curl -s -H "$H" "localhost:8080/api/history?repo=<repo>&n=5" | jq -r '.[] | select(.type=="RUN_FINISHED") | .result.ms'`
 - Network path: `tailscale ping <iphone-name>` (direct or DERP, ms):
 

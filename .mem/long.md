@@ -38,6 +38,7 @@
 - [plan] Phase 2 plan review (P10-P14 resolved, all suggested options) → docs/plan/reviews/phase2-review.md
 - [pwa] iPhone app (PWA) lives in web/, embedded in the binary; Mac mini + iPhone steps and results → docs/plan/benchmarks/phase2-device.md
 - [perf] Performance plan (F1-F12 from the 2026-12-19 review, Tasks 1-17, stages A-F) → docs/plan/impl/perf-impl.md; device steps and tables → docs/plan/benchmarks/perf-device.md; plan review (R1-R32, J1-J6) → docs/plan/reviews/perf-plan-review.md
+- [perf] Timing marks: app ?timing=1 (localStorage `timing`=on, last 20 in `timings`, line in #timing); server ms adds claudeFirstLine/Text/Spoken (stream only, from the spawn that gave the result, first `type: system` line) and firstAudioTTS (Kokoro work after holding the sidecar, via TimedSpeaker); agui.MS stores at least 1 ms.
 - [plan] Phase 1 code review (C1-C5, all fixed 2026-12-12) → docs/plan/reviews/phase1-code-review.md
 - [plan] Impl plan review (2 rounds, P1-P9 all resolved 2026-12-11) → docs/plan/reviews/impl-review.md
 - [log] AG-UI spec → https://docs.ag-ui.com/sdk/js/core/events

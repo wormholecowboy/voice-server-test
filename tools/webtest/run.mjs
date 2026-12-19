@@ -767,6 +767,118 @@ const PLAIN_REPLY = 'Fake reply about **the repo**.';
 const STREAM_REPLY = 'The config sets `listen` to `127.0.0.1:8080`. Tailscale Serve forwards HTTPS to it.';
 let goldenHistory = G.empty;
 
+// ---------- perf Task 1: timing marks ----------
+const ORDER = ['press', 'micLive', 'release', 'recStop', 'uploaded', 'accepted', 'firstEvent', 'transcript',
+  'firstText', 'firstAudioEvent', 'clipReady', 'firstPlay', 'done'];
+const timings = () => JSON.parse(store.timings || '[]');
+
+// timedStream runs a stream turn with time moving between every step, so
+// each mark gets its own time.
+async function timedStream() {
+  plays.length = 0;
+  $('talk').fire('pointerdown');
+  await flush();
+  advance(1000);
+  $('talk').fire('pointerup');
+  await flush();
+  const x = xhrs.at(-1);
+  advance(10); x.upload.onload();
+  const runId = `t_20261212T120000_${String(++runN).padStart(4, '0')}`;
+  advance(10); x.respond(202, { runId }); await flush();
+  const es = sources.at(-1);
+  let id = -1;
+  const push = async (ev) => { advance(10); es.push(ev, ++id); await flush(); };
+  await push({ type: 'RUN_STARTED', threadId: 'r1', runId });
+  await push({ type: 'CUSTOM', name: 'voice.transcript', value: { text: 'hi' } });
+  await push({ type: 'TEXT_MESSAGE_START', messageId: 'm0' });
+  await push({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm0', delta: 'Hello.' });
+  await push({ type: 'CUSTOM', name: 'voice.audio', value: { seq: 0, url: `/audio/${runId}_0.wav`, text: 'Hello.' } });
+  await push({ type: 'RUN_FINISHED', threadId: 'r1', runId, timestamp: Date.now(),
+    result: { transcript: 'hi', reply: 'Hello.', audio: `${runId}.wav`, clientId: x.form.get('clientId') } });
+  endClip(); await flush();
+  return { x, runId };
+}
+
+await t('timing off: marks are kept nowhere and nothing is shown', async () => {
+  delete store.timing; delete store.timings;
+  await timedStream();
+  assert.equal(state(), 'idle');
+  assert.equal(store.timings, undefined);
+  assert.equal($('timing').hidden, true);
+});
+
+await t('timing on: a stream turn records every mark in order and shows one line', async () => {
+  store.timing = 'on'; delete store.timings;
+  const { x } = await timedStream();
+  const list = timings();
+  assert.equal(list.length, 1);
+  const e = list[0];
+  assert.equal(e.clientId, x.form.get('clientId'));
+  assert.equal(e.repo, 'r1');
+  let last = -1;
+  for (const k of ORDER) {
+    assert.ok(typeof e[k] === 'number', `mark ${k} missing in ${JSON.stringify(e)}`);
+    if (k !== 'press') assert.ok(e[k] >= last, `mark ${k} (${e[k]}) before the one ahead of it (${last})`);
+    last = e[k];
+  }
+  assert.equal(e.press, 0);
+  assert.equal($('timing').hidden, false);
+  assert.match($('timing').textContent, /^mic \d+ · upload \d+ · transcript \d+ · first text \d+ · first sound \d+ ms$/);
+  // The note is not used for it, so the reply's notes stay as they were.
+  assert.doesNotMatch($('note').textContent, /mic/);
+});
+
+await t('timing on: a plain turn marks its first sound when the player starts', async () => {
+  store.timing = 'on'; delete store.timings;
+  localStorage.setItem('stream', 'off');
+  $('retry').fire('click'); await flush(); // start() reads the stream setting
+  await record();
+  const x = xhrs.at(-1);
+  assert.equal(x.url, '/api/turn');
+  advance(5); x.upload.onload();
+  advance(5); await reply(x);
+  const e = timings().at(-1);
+  assert.ok(e.firstPlay >= e.done && e.done >= e.uploaded, JSON.stringify(e));
+  endClip();
+  localStorage.removeItem('stream');
+  $('retry').fire('click'); await flush();
+});
+
+await t('timing on: an answer that lands during a new recording does not show its line over it', async () => {
+  store.timing = 'on';
+  await record();
+  const a = xhrs.at(-1); a.upload.onload();
+  $('talk').fire('pointerdown'); await flush();
+  assert.equal(state(), 'recording');
+  await reply(a);
+  assert.equal($('timing').hidden, true);
+  assert.ok(timings().some((e) => e.clientId === a.form.get('clientId')), 'still kept');
+  advance(1000); $('talk').fire('pointerup'); await flush();
+  const b = xhrs.at(-1); b.upload.onload(); await reply(b); endClip();
+});
+
+await t('timing on: the store keeps the last 20 turns', async () => {
+  store.timing = 'on';
+  store.timings = JSON.stringify(Array.from({ length: 25 }, (_, i) => ({ clientId: `old${i}` })));
+  await timedStream();
+  const list = timings();
+  assert.equal(list.length, 20);
+  assert.equal(list[0].clientId, 'old6');
+});
+
+await t('timing: ?timing=1 turns it on, ?timing=0 off, and app ready is kept', async () => {
+  delete store.timing; delete store.timingAppReady;
+  location.search = '?timing=1';
+  $('retry').fire('click'); await flush();
+  assert.equal(store.timing, 'on');
+  assert.match(store.timingAppReady, /^\d+$/);
+  assert.match($('timing').textContent, /^app ready \d+ ms$/);
+  location.search = '?timing=0';
+  $('retry').fire('click'); await flush();
+  assert.equal(store.timing, undefined);
+  location.search = '';
+});
+
 async function useGolden(search) {
   net.raw = (path) => {
     if (path === '/api/info') return G.info;

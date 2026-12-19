@@ -288,12 +288,13 @@ type ttsQueue struct {
 	done    chan struct{}
 
 	// Written by the worker; read after done is closed.
-	seq        int
-	files      []string
-	texts      []string
-	ttsMS      int64
-	firstAudio int64
-	err        error
+	seq           int
+	files         []string
+	texts         []string
+	ttsMS         int64
+	firstAudio    int64
+	firstAudioTTS int64 // Kokoro's own time for seq 0
+	err           error
 }
 
 func (s *Server) newTTSQueue(ctx context.Context, runID string, start time.Time, emit func(agui.Event), turn *turnStream) *ttsQueue {
@@ -378,8 +379,15 @@ func (q *ttsQueue) speak(text string) {
 		q.turn.addFile(path)
 	}
 	t := time.Now()
-	_, err := q.s.tts.Speak(q.ctx, speech, path)
-	q.ttsMS += time.Since(t).Milliseconds()
+	var work time.Duration
+	var err error
+	if ts, ok := q.s.tts.(TimedSpeaker); ok {
+		_, work, err = ts.SpeakTimed(q.ctx, speech, path)
+	} else {
+		_, err = q.s.tts.Speak(q.ctx, speech, path)
+		work = time.Since(t)
+	}
+	q.ttsMS += agui.MS(time.Since(t))
 	if err != nil {
 		log.Printf("server: %s: segment %d: %v", q.runID, seq, err)
 		q.err = err
@@ -389,7 +397,8 @@ func (q *ttsQueue) speak(text string) {
 		return
 	}
 	if len(q.files) == 0 {
-		q.firstAudio = max(time.Since(q.start).Milliseconds(), 1)
+		q.firstAudio = agui.MS(time.Since(q.start))
+		q.firstAudioTTS = agui.MS(work)
 	}
 	q.files = append(q.files, path)
 	q.texts = append(q.texts, text)

@@ -2,7 +2,7 @@
 // Every UI change goes through setState. Nothing from the server or Claude
 // is ever parsed as HTML: rows are built with createElement and textContent.
 
-import { ApiError, getHistory, getInfo, getRepos, newSession, openEvents, sendTurn } from './api.js?v=4';
+import { ApiError, getHistory, getInfo, getRepos, newSession, openEvents, sendTurn } from './api.js?v=5';
 
 const STATES = ['idle', 'recording', 'sending', 'thinking', 'speaking', 'error'];
 const TYPES = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'];
@@ -30,6 +30,7 @@ const el = {
   transcript: $('transcript'),
   reply: $('reply'),
   note: $('note'),
+  timing: $('timing'),
   status: $('status'),
   retry: $('retry'),
   stop: $('stop'),
@@ -87,6 +88,90 @@ function syncStop() {
   el.stop.hidden = !playing;
 }
 
+// ---------- timing marks (perf Task 1) ----------
+// Each press gets a marks object of performance.now() times; it goes with
+// the turn. With ?timing=1 (kept, ?timing=0 turns it off) the app shows one
+// line of deltas under the reply and keeps the last TIMING_KEEP turns in
+// localStorage "timings". Only deltas on this phone: never compare them with
+// the mini's clock. The marks only record; they never change a state.
+// micLive is the recorder's start event, not proof that sound flows yet;
+// appReady counts from page load, not from the tap on the icon.
+
+const TIMING_KEEP = 20;
+const MARK_NAMES = ['press', 'micLive', 'release', 'recStop', 'uploaded', 'accepted', 'firstEvent', 'transcript',
+  'firstText', 'firstAudioEvent', 'clipReady', 'firstPlay', 'done'];
+
+function timingOn() {
+  return localStorage.getItem('timing') === 'on';
+}
+
+function readTimingSetting() {
+  const q = new window.URLSearchParams(window.location?.search || '').get('timing');
+  if (q === '1') localStorage.setItem('timing', 'on');
+  else if (q === '0') localStorage.removeItem('timing');
+}
+
+// mark sets a mark once.
+function mark(m, name) {
+  if (m && m[name] === undefined) m[name] = performance.now();
+}
+
+// rel gives each mark as whole ms after the press.
+function rel(m) {
+  const out = {};
+  for (const k of MARK_NAMES) if (m[k] !== undefined) out[k] = Math.round(m[k] - m.press);
+  return out;
+}
+
+function span(m, a, b) {
+  return m[a] !== undefined && m[b] !== undefined ? Math.round(m[b] - m[a]) : null;
+}
+
+function timingLine(m) {
+  const parts = [
+    ['mic', span(m, 'press', 'micLive')],
+    ['upload', span(m, 'recStop', 'uploaded')],
+    ['transcript', span(m, 'uploaded', 'transcript')],
+    ['first text', span(m, 'transcript', 'firstText')],
+    ['first sound', span(m, 'release', 'firstPlay')],
+  ].filter(([, v]) => v !== null);
+  return parts.length ? `${parts.map(([k, v]) => `${k} ${v}`).join(' · ')} ms` : '';
+}
+
+// reportTiming shows and keeps a turn's marks. It runs at the turn's end
+// and again when its first clip starts, which can come later.
+function reportTiming(m) {
+  if (!m || !timingOn()) return;
+  const r = rel(m);
+  console.info('timing', m.clientId, r);
+  let list = [];
+  try {
+    list = JSON.parse(localStorage.getItem('timings') || '[]');
+    if (!Array.isArray(list)) list = [];
+  } catch {
+    list = [];
+  }
+  list = list.filter((e) => e && e.clientId !== m.clientId);
+  list.push({ at: Date.now(), repo: m.repo, clientId: m.clientId, ...r });
+  localStorage.setItem('timings', JSON.stringify(list.slice(-TIMING_KEEP)));
+  // Shown only while this turn has the screen: not over a new recording or
+  // another turn being waited on.
+  if (micBusy() || (pending && pending.marks !== m && !pending.done)) return;
+  el.timing.textContent = timingLine(m);
+  el.timing.hidden = !el.timing.textContent;
+}
+
+function reportAppReady() {
+  if (!timingOn()) return;
+  const ms = Math.round(performance.now());
+  console.info('timing appReady', ms);
+  localStorage.setItem('timingAppReady', String(ms));
+  if (!pending) {
+    el.timing.textContent = `app ready ${ms} ms`;
+    el.timing.hidden = false;
+  }
+}
+
 // ---------- screen wake lock (Task 5) ----------
 // Held from recording until the app is idle again, so the screen does not
 // lock during a long turn. iOS drops it whenever the app is hidden, so it
@@ -139,6 +224,7 @@ async function start() {
   }
   el.retry.hidden = true;
   readStreamSetting();
+  readTimingSetting();
   setState('idle', { status: 'Loading…' });
   try {
     const info = await getInfo();
@@ -168,6 +254,7 @@ async function start() {
   el.repo.disabled = repos.length === 0;
   el.newSession.disabled = repos.length === 0;
   setState('idle', { status: repos.length === 0 ? 'No repos in the server config' : undefined });
+  reportAppReady();
   loadHistory();
 }
 
@@ -336,6 +423,7 @@ el.newSession.addEventListener('click', async () => {
 // ---------- the current turn's view ----------
 
 function clearTurnView() {
+  el.timing.hidden = true;
   el.transcript.hidden = true;
   el.reply.hidden = true;
   el.note.hidden = true;
@@ -388,6 +476,7 @@ let recStartedAt = 0;
 let recTimer = 0;
 let discardRecording = false;
 let audioUnlocked = false;
+let pressMarks = null; // the marks of the press that owns the button
 
 // micBusy is true from a press until its recording has been handed off.
 // An answer that lands then goes to history only, so it never plays over
@@ -432,6 +521,8 @@ el.talk.addEventListener('pointerdown', async (e) => {
   }
   pressing = true;
   const press = ++pressSeq;
+  const marks = { press: performance.now(), repo };
+  pressMarks = marks;
   try {
     el.talk.setPointerCapture(e.pointerId);
   } catch {
@@ -478,7 +569,8 @@ el.talk.addEventListener('pointerdown', async (e) => {
   recorder.addEventListener('dataavailable', (ev) => {
     if (ev.data && ev.data.size > 0) chunks.push(ev.data);
   });
-  recorder.addEventListener('stop', () => onRecorderStop(repo));
+  recorder.addEventListener('start', () => mark(marks, 'micLive'));
+  recorder.addEventListener('stop', () => onRecorderStop(repo, marks));
   recorder.start();
   recStartedAt = performance.now();
   clearInterval(recTimer);
@@ -506,6 +598,7 @@ function unlockAudio() {
 }
 
 function release() {
+  if (pressing) mark(pressMarks, 'release');
   pressing = false;
   stopRecording();
 }
@@ -522,7 +615,8 @@ function stopRecording() {
   if (recorder && recorder.state === 'recording') recorder.stop(); // only once
 }
 
-function onRecorderStop(repo) {
+function onRecorderStop(repo, marks) {
+  mark(marks, 'recStop');
   const type = recorder.mimeType || 'audio/mp4';
   const blob = new Blob(chunks, { type });
   const ms = performance.now() - recStartedAt;
@@ -538,7 +632,7 @@ function onRecorderStop(repo) {
     settle('idle', pending && !pending.done ? 'Too short to send' : 'Hold to talk (hold the button while you speak)');
     return;
   }
-  sendRecording(repo, blob, type);
+  sendRecording(repo, blob, type, marks);
 }
 
 // ---------- sending a turn (Tasks 3 and 5) ----------
@@ -553,7 +647,7 @@ function newClientId() {
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
-function sendRecording(repo, blob, type) {
+function sendRecording(repo, blob, type, marks = null) {
   // The turn being waited on, if any, stays known as prev: if this send is
   // refused because that turn is still running, the screen goes back to it.
   const prev = pending && !pending.done ? pending : null;
@@ -565,7 +659,9 @@ function sendRecording(repo, blob, type) {
     done: false,
     lost: false,
     prev,
+    marks,
   };
+  if (marks) marks.clientId = turn.clientId;
   if (prev) stopCatchUp();
   pending = turn;
   setState('sending');
@@ -574,11 +670,13 @@ function sendRecording(repo, blob, type) {
     timeoutMs: turnTimeoutMs + CLIENT_MARGIN_MS,
     stream: streamOn,
     onUploaded: () => {
+      mark(turn.marks, 'uploaded');
       turn.uploaded = true;
       if (pending === turn && state === 'sending') setState('thinking');
     },
   }).then(
     (resp) => {
+      mark(turn.marks, 'accepted');
       // A full answer is a plain turn, even when a stream was asked for.
       if (resp && typeof resp.runId === 'string' && !('reply' in resp)) turnStreaming(turn, resp.runId);
       else turnAnswered(turn, resp);
@@ -591,6 +689,10 @@ function sendRecording(repo, blob, type) {
 // screen and may show its answer: it is the one being waited on and no
 // press is recording over it.
 function finishTurn(turn) {
+  if (!turn.done && turn.marks) {
+    mark(turn.marks, 'done');
+    reportTiming(turn.marks);
+  }
   turn.done = true;
   turn.prev = null;
   if (pending !== turn) return false; // a newer send took over the screen
@@ -603,7 +705,7 @@ function finishTurn(turn) {
 function showAnswer(turn, r, play = true) {
   showTranscript(r.transcript, turn.repo);
   showReply(r.reply, r.note, !r.audio);
-  if (r.audio && play) playAudio(`/audio/${encodeURIComponent(r.audio)}`, { kind: 'reply' });
+  if (r.audio && play) playAudio(`/audio/${encodeURIComponent(r.audio)}`, { kind: 'reply', marks: turn.marks });
   else setState('idle');
 }
 
@@ -841,12 +943,15 @@ function onStreamMessage(turn, e) {
   }
   turn.gotEvent = true;
   if (catchUpTurn === turn) stopCatchUp(); // live again
+  mark(turn.marks, 'firstEvent');
   switch (ev.type) {
     case 'CUSTOM':
       if (ev.name === 'voice.transcript') {
+        mark(turn.marks, 'transcript');
         turn.transcript = String(ev.value?.text ?? '');
         if (owns(turn)) showTranscript(turn.transcript, turn.repo);
       } else if (ev.name === 'voice.audio') {
+        mark(turn.marks, 'firstAudioEvent');
         addSegment(turn, ev.value);
       }
       break;
@@ -858,6 +963,7 @@ function onStreamMessage(turn, e) {
       break;
     case 'TEXT_MESSAGE_CONTENT':
       if (ev.messageId && turn.msgId && ev.messageId !== turn.msgId) break;
+      if (ev.delta) mark(turn.marks, 'firstText');
       turn.msgText += String(ev.delta ?? '');
       drawText(turn);
       break;
@@ -958,6 +1064,7 @@ function addSegment(turn, v) {
       seg.src = v.url; // play it from the server instead
     })
     .finally(() => {
+      if (v.seq === 0) mark(turn.marks, 'clipReady');
       seg.ready = true;
       if (turn.muted) segmentDone({ seg });
       else pump(turn);
@@ -1140,6 +1247,15 @@ el.player.addEventListener('ended', () => {
   // waited behind another clip (a history Play before its first clip).
   if (pump(what.turn) || pump(audioTurn)) return;
   clipEnded();
+});
+// The first sound of a turn: its plain reply, or its stream turn's seq 0.
+el.player.addEventListener('playing', () => {
+  const what = playing;
+  if (!what || what.kind !== 'reply') return;
+  const marks = what.marks || what.turn?.marks;
+  if (!marks || marks.firstPlay !== undefined || (what.seg && what.seg.seq !== 0)) return;
+  mark(marks, 'firstPlay');
+  reportTiming(marks);
 });
 el.player.addEventListener('error', () => {
   if (playing) audioFailed();

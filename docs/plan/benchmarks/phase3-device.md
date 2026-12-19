@@ -138,16 +138,16 @@ The app updates itself to v4 on the next open (open it twice if the old one show
 Five quick questions and five that make Claude read several files. After each one, read its numbers from history:
 
 ```bash
-curl -s -H "$H" "localhost:8080/api/history?repo=ernie&n=10" | jq -r '.[] | select(.type=="RUN_FINISHED") | .result | [.ms.firstAudio, .ms.total, .segments, .spokenFallback] | @tsv'
+curl -s -H "$H" "localhost:8080/api/history?repo=ernie&n=10" | jq -r '.[] | select(.type=="RUN_FINISHED") | .result | [.ms.firstAudio, .ms.claudeFirstLine, .ms.claudeFirstText, .ms.firstAudioTTS, .ms.total, .segments, .spokenFallback] | @tsv'
 ```
 
-| # | question (short) | firstAudio ms | total ms | segments | spokenFallback | how the voice sounded |
-|---|---|---|---|---|---|---|
-| 1 | | | | | | |
-| 2 | | | | | | |
-| 3 | | | | | | |
-| 4 | | | | | | |
-| 5 | | | | | | |
+| # | question (short) | firstAudio ms | claudeFirstLine | claudeFirstText | firstAudioTTS | total ms | segments | spokenFallback | how the voice sounded |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | | | | | | | | | |
+| 2 | | | | | | | | | |
+| 3 | | | | | | | | | |
+| 4 | | | | | | | | | |
+| 5 | | | | | | | | | |
 | 6 | | | | | | |
 | 7 | | | | | | |
 | 8 | | | | | | |

@@ -50,6 +50,13 @@ type Speaker interface {
 	Speak(ctx context.Context, text, outPath string) (float64, error)
 }
 
+// TimedSpeaker is a Speaker that also reports its own work time, without
+// any wait for a shared engine. *tts.Sidecar implements it; for any other
+// Speaker the whole call is timed.
+type TimedSpeaker interface {
+	SpeakTimed(ctx context.Context, text, outPath string) (float64, time.Duration, error)
+}
+
 // ErrShuttingDown ends a turn that was running when the server stopped.
 var ErrShuttingDown = errors.New("server shutting down")
 
@@ -501,7 +508,7 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 			return
 		}
 		q.finish()
-		ms.TTS, ms.FirstAudio = q.ttsMS, q.firstAudio
+		ms.TTS, ms.FirstAudio, ms.FirstAudioTTS = q.ttsMS, q.firstAudio, q.firstAudioTTS
 		if q.seq > 0 {
 			emit(agui.Event{Type: agui.StepFinished, StepName: "tts"})
 		}
@@ -531,7 +538,7 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 		emit(agui.Event{Type: agui.StepStarted, StepName: step})
 		t := time.Now()
 		err := f()
-		*d = time.Since(t).Milliseconds()
+		*d = agui.MS(time.Since(t))
 		emit(agui.Event{Type: agui.StepFinished, StepName: step})
 		return err
 	}
@@ -613,6 +620,7 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 				return fail(http.StatusBadGateway, err)
 			}
 			res, spoken, fallback, toolCalls = sr.Result, sr.Spoken, sr.SpokenFallback, sr.ToolCalls
+			ms.ClaudeFirstLine, ms.ClaudeFirstText, ms.ClaudeFirstSpoken = sr.FirstLineMS, sr.FirstTextMS, sr.FirstSpokenMS
 		} else {
 			if err := timed("claude", &ms.Claude, func() (err error) {
 				res, err = agent.Ask(ctx, opts)

@@ -89,6 +89,8 @@ It grows by a few lines per turn and is never rotated. If it ever matters, empty
 3. **New conversation** starts a fresh Claude session for that repo. The history keeps the old turns above a divider.
 4. History rows have a Play button for the whole reply.
 
+To see how long each step of a turn takes, open the address with `?timing=1` (and `?timing=0` to turn it off). The app then shows one line under each answer (mic, upload, transcript, first text, first sound, in ms on the phone) and keeps the last 20 turns' marks in browser storage under `timings`. As with `?stream`, the home-screen app may keep its own storage, so the switch may only reach Safari. Each history line's `result.ms` also holds the server's side, and stream turns add `claudeFirstLine`, `claudeFirstText`, `claudeFirstSpoken` and `firstAudioTTS`.
+
 If streaming misbehaves on the phone, open the address with `?stream=0` at the end: the app then waits for whole answers, as in Phase 2, until it is opened once with `?stream=1`. The setting is kept per browser storage, and the home-screen app may have its own (Phase 3 device steps check this), so this may only switch the app in Safari.
 
 ## After a reboot

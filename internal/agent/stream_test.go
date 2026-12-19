@@ -497,3 +497,69 @@ func TestRecordedStream(t *testing.T) {
 		t.Error("nothing was spoken")
 	}
 }
+
+// writeStream writes lines as a fake claude stream file.
+func writeStream(t *testing.T, lines ...string) string {
+	t.Helper()
+	f := filepath.Join(t.TempDir(), "stream.jsonl")
+	if err := os.WriteFile(f, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestStreamFirstTimings(t *testing.T) {
+	text, err := os.ReadFile(testdata("claude-stream-text.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A hook line first, then the recorded stream, a line every 0.15 s: the
+	// hook must not count as Claude Code's first line.
+	f := writeStream(t, append([]string{"hook: warming up"}, strings.Split(strings.TrimSpace(string(text)), "\n")...)...)
+	o, _ := streamOpts(t, f)
+	t.Setenv("FAKE_CLAUDE_STREAM_DELAY", "0.15")
+	t.Setenv("FAKE_CLAUDE_SLEEP", "0.2")
+	c := &capture{}
+	res, err := AskStream(context.Background(), o, "t_1", c.emit, c.speak)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FirstLineMS < 350 {
+		t.Errorf("FirstLineMS %d, want at least the sleep plus one line delay (350)", res.FirstLineMS)
+	}
+	if res.FirstTextMS <= res.FirstLineMS || res.FirstSpokenMS < res.FirstTextMS {
+		t.Errorf("order: line %d text %d spoken %d", res.FirstLineMS, res.FirstTextMS, res.FirstSpokenMS)
+	}
+}
+
+func TestStreamFirstTimingsZeroWhenNothingCame(t *testing.T) {
+	f := writeStream(t, resultLine("no stream events at all"))
+	o, _ := streamOpts(t, f)
+	c := &capture{}
+	res, err := AskStream(context.Background(), o, "t_1", c.emit, c.speak)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FirstLineMS != 0 || res.FirstTextMS != 0 {
+		t.Errorf("line %d text %d, want 0 for events that never came", res.FirstLineMS, res.FirstTextMS)
+	}
+	// The fallback sentences are spoken at the end, so FirstSpoken is set.
+	if res.FirstSpokenMS < 1 {
+		t.Errorf("FirstSpokenMS %d", res.FirstSpokenMS)
+	}
+}
+
+func TestStreamFirstTimingsFromTheRetrySpawn(t *testing.T) {
+	o, _ := streamOpts(t, testdata("claude-stream-text.jsonl"))
+	t.Setenv("FAKE_CLAUDE_MODE", "resume_fail")
+	t.Setenv("FAKE_CLAUDE_SLEEP", "0.5") // both spawns sleep
+	o.SessionID = "gone"
+	c := &capture{}
+	res, err := AskStream(context.Background(), o, "t_1", c.emit, c.speak)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FirstLineMS < 500 || res.FirstLineMS >= 1000 {
+		t.Errorf("FirstLineMS %d, want 500-999 (from the second spawn, not the first)", res.FirstLineMS)
+	}
+}

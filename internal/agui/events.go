@@ -125,8 +125,23 @@ type Timings struct {
 	// FirstAudio is from the upload received to the first segment ready
 	// (stream turns only).
 	FirstAudio int64 `json:"firstAudio,omitempty"`
-	Total      int64 `json:"total"`
+	// ClaudeFirstLine, ClaudeFirstText and ClaudeFirstSpoken are from the
+	// spawn of the claude run that gave the result to its first stream-json
+	// "system" line, first text delta and first sentence sent to speak
+	// (stream turns only). They split Claude Code's start-up from the
+	// model's own time.
+	ClaudeFirstLine   int64 `json:"claudeFirstLine,omitempty"`
+	ClaudeFirstText   int64 `json:"claudeFirstText,omitempty"`
+	ClaudeFirstSpoken int64 `json:"claudeFirstSpoken,omitempty"`
+	// FirstAudioTTS is Kokoro's own time for the first segment, without any
+	// wait for the sidecar (stream turns only).
+	FirstAudioTTS int64 `json:"firstAudioTTS,omitempty"`
+	Total         int64 `json:"total"`
 }
+
+// MS returns d in whole milliseconds, at least 1: a timing field that is
+// absent means the stage did not run, so a stage that ran never stores 0.
+func MS(d time.Duration) int64 { return max(d.Milliseconds(), 1) }
 
 // TokenUsage is AG-UI's token usage shape.
 type TokenUsage struct {
