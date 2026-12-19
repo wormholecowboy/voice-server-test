@@ -70,22 +70,6 @@ done
 wait
 
 echo
-echo "==> Stream turns (?stream=1, as the app sends them): Claude start-up and first audio"
-: > "$WORK/sms.jsonl"
-for n in 1 2 3; do
-  memo "s$n" "${QUESTIONS[$((n-1))]}"
-  run=$(curl -s "${AUTH[@]+"${AUTH[@]}"}" --form-string repo="$REPO" -F audio=@"$WORK/s$n.m4a" "$URL/api/turn?stream=1" | jq -r '.runId // empty')
-  [ -n "$run" ] || { echo "stream turn $n: no runId"; continue; }
-  # The event stream ends after RUN_FINISHED or RUN_ERROR; the last data line is it.
-  curl -sN "${AUTH[@]+"${AUTH[@]}"}" "$URL/api/turns/$run/events" | sed -n 's/^data: //p' | tail -1 | jq -c '.result.ms // .metadata.ms' >> "$WORK/sms.jsonl"
-done
-echo
-echo "| turn | stt | claudeFirstLine | claudeFirstText | claudeFirstSpoken | firstAudioTTS | firstAudio | total |"
-echo "|---|---|---|---|---|---|---|---|"
-jq -r -s 'to_entries[] | "| s\(.key+1) | \(.value.stt // 0) | \(.value.claudeFirstLine // 0) | \(.value.claudeFirstText // 0) | \(.value.claudeFirstSpoken // 0) | \(.value.firstAudioTTS // 0) | \(.value.firstAudio // 0) | \(.value.total) |"' "$WORK/sms.jsonl"
-echo "(Paste this table into docs/plan/benchmarks/perf-device.md, second Baseline table.)"
-
-echo
 echo "==> Paste into docs/plan/benchmarks/phase1.md"
 echo
 echo "| turn | convert | loudness | stt | claude | tts | total |"
@@ -96,3 +80,41 @@ jq -r -s 'to_entries[] | "| \(.key+1) | \(.value.convert // 0) | \(.value.loudne
 echo
 echo "Play the last reply:  afplay \"$DATA/audio/$(jq -r '.runId' "$WORK/r$i.json").wav\""
 echo "Peak memory: read whisper-cli, python (Kokoro) and voiceserver in Activity Monitor during a turn."
+
+echo
+echo "==> Stream turns (?stream=1, as the app sends them): the perf baseline's five turns"
+# Errors here never stop the script: the Phase 1 table above is already out.
+STREAM_TURNS=(
+  "What does this repo do, in two sentences?"
+  "Which file handles the JSONL event log?"
+  "Why that file and not another one? Answer in one sentence."
+  "What does the README say about launchd?"
+)
+: > "$WORK/sms.jsonl"
+stream_turn() { # stream_turn LABEL MEMO.m4a
+  local run
+  run=$(curl -s --max-time 30 "${AUTH[@]+"${AUTH[@]}"}" --form-string repo="$REPO" -F audio=@"$2" "$URL/api/turn?stream=1" | jq -r '.runId // empty' 2>/dev/null) || run=""
+  if [ -z "$run" ]; then
+    jq -nc --arg n "$1" '{n:$n, error:"no runId"}' >> "$WORK/sms.jsonl"
+    return 0
+  fi
+  # The event stream ends after RUN_FINISHED or RUN_ERROR; the last data line is it.
+  { curl -sN --max-time 900 "${AUTH[@]+"${AUTH[@]}"}" "$URL/api/turns/$run/events" || true; } |
+    sed -n 's/^data: //p' | tail -1 |
+    jq -c --arg n "$1" '{n:$n} + (.result.ms // .metadata.ms // {error:"no ms"})' >> "$WORK/sms.jsonl" 2>/dev/null ||
+    jq -nc --arg n "$1" '{n:$n, error:"bad stream"}' >> "$WORK/sms.jsonl"
+  return 0
+}
+n=0
+for q in "${STREAM_TURNS[@]}"; do
+  n=$((n+1))
+  memo "s$n" "$q" || continue
+  stream_turn "$n" "$WORK/s$n.m4a"
+done
+stream_turn 5 "$WORK/silence.m4a"
+echo
+echo "| # | convert | loudness | stt | claudeFirstLine | claudeFirstText | claudeFirstSpoken | firstAudioTTS | firstAudio | total |"
+echo "|---|---|---|---|---|---|---|---|---|---|"
+jq -r -s '.[] | if .error then "| \(.n) | \(.error) | | | | | | | | |" else
+  "| \(.n) | \(.convert // "") | \(.loudness // "") | \(.stt // "") | \(.claudeFirstLine // "") | \(.claudeFirstText // "") | \(.claudeFirstSpoken // "") | \(.firstAudioTTS // "") | \(.firstAudio // "") | \(.total) |" end' "$WORK/sms.jsonl" || true
+echo "(Paste this table into docs/plan/benchmarks/perf-device.md as the second Baseline table. Turn 5 is the silent memo.)"

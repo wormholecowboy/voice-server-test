@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wormholecowboy/voice-server-test/internal/agui"
 	"github.com/wormholecowboy/voice-server-test/internal/stage"
@@ -520,9 +521,16 @@ func TestStreamFirstTimings(t *testing.T) {
 	t.Setenv("FAKE_CLAUDE_STREAM_DELAY", "0.15")
 	t.Setenv("FAKE_CLAUDE_SLEEP", "0.2")
 	c := &capture{}
+	t0 := time.Now()
 	res, err := AskStream(context.Background(), o, "t_1", c.emit, c.speak)
+	elapsed := time.Since(t0).Milliseconds()
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The first sentence is spoken from the stream, not at the end: more
+	// than three lines (0.45 s) come after it.
+	if res.FirstSpokenMS > elapsed-450 {
+		t.Errorf("FirstSpokenMS %d of %d ms: marked at the end, not when it was said", res.FirstSpokenMS, elapsed)
 	}
 	if res.FirstLineMS < 350 {
 		t.Errorf("FirstLineMS %d, want at least the sleep plus one line delay (350)", res.FirstLineMS)
@@ -555,11 +563,15 @@ func TestStreamFirstTimingsFromTheRetrySpawn(t *testing.T) {
 	t.Setenv("FAKE_CLAUDE_SLEEP", "0.5") // both spawns sleep
 	o.SessionID = "gone"
 	c := &capture{}
+	t0 := time.Now()
 	res, err := AskStream(context.Background(), o, "t_1", c.emit, c.speak)
+	elapsed := time.Since(t0).Milliseconds()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.FirstLineMS < 500 || res.FirstLineMS >= 1000 {
-		t.Errorf("FirstLineMS %d, want 500-999 (from the second spawn, not the first)", res.FirstLineMS)
+	// From the second spawn: at least its own sleep, and at most the time
+	// left after the first spawn's sleep (the bound grows with machine load).
+	if res.FirstLineMS < 500 || res.FirstLineMS > elapsed-450 {
+		t.Errorf("FirstLineMS %d of %d ms, want it timed from the second spawn", res.FirstLineMS, elapsed)
 	}
 }

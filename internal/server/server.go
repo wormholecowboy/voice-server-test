@@ -57,6 +57,10 @@ type TimedSpeaker interface {
 	SpeakTimed(ctx context.Context, text, outPath string) (float64, time.Duration, error)
 }
 
+// The sidecar must stay a TimedSpeaker, or firstAudioTTS would quietly
+// include the wait for it.
+var _ TimedSpeaker = (*tts.Sidecar)(nil)
+
 // ErrShuttingDown ends a turn that was running when the server stopped.
 var ErrShuttingDown = errors.New("server shutting down")
 

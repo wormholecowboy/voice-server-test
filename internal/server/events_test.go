@@ -918,13 +918,16 @@ func TestStreamTimingsInResult(t *testing.T) {
 	if ms.FirstAudio < 300 {
 		t.Errorf("firstAudio %d should include the wait", ms.FirstAudio)
 	}
-	if ms.ClaudeFirstLine < 1 || ms.ClaudeFirstText < ms.ClaudeFirstLine || ms.ClaudeFirstSpoken < ms.ClaudeFirstText {
+	// The fake prints a line every 10 ms, so each comes after the one before.
+	if ms.ClaudeFirstLine < 1 || ms.ClaudeFirstText <= ms.ClaudeFirstLine || ms.ClaudeFirstSpoken < ms.ClaudeFirstText {
 		t.Errorf("claude timings %+v", ms)
 	}
 	// The same fields go into the log line.
 	logged := waitLogged(t, e, "ernie", 1)
-	if got := logged[0].Result.MS; got.FirstAudioTTS != 7 || got.ClaudeFirstLine != ms.ClaudeFirstLine {
-		t.Errorf("logged ms %+v", got)
+	got := logged[0].Result.MS
+	if got.FirstAudioTTS != ms.FirstAudioTTS || got.ClaudeFirstLine != ms.ClaudeFirstLine ||
+		got.ClaudeFirstText != ms.ClaudeFirstText || got.ClaudeFirstSpoken != ms.ClaudeFirstSpoken {
+		t.Errorf("logged ms %+v, streamed %+v", got, ms)
 	}
 }
 
@@ -945,5 +948,10 @@ func TestPlainTurnHasNoStreamTimings(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"tts":`) {
 		t.Errorf("plain turn lost its tts timing: %s", raw)
+	}
+	// Nor in its log line.
+	ms := waitLogged(t, e, "ernie", 1)[0].Result.MS
+	if ms.ClaudeFirstLine != 0 || ms.ClaudeFirstText != 0 || ms.ClaudeFirstSpoken != 0 || ms.FirstAudioTTS != 0 {
+		t.Errorf("plain turn logged stream timings %+v", ms)
 	}
 }

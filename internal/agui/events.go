@@ -121,7 +121,9 @@ type Timings struct {
 	Loudness int64 `json:"loudness,omitempty"`
 	STT      int64 `json:"stt,omitempty"`
 	Claude   int64 `json:"claude,omitempty"`
-	TTS      int64 `json:"tts,omitempty"`
+	// TTS is the time spent making reply audio, any wait for the shared
+	// Kokoro sidecar included (FirstAudioTTS leaves the wait out).
+	TTS int64 `json:"tts,omitempty"`
 	// FirstAudio is from the upload received to the first segment ready
 	// (stream turns only).
 	FirstAudio int64 `json:"firstAudio,omitempty"`

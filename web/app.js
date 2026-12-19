@@ -102,13 +102,21 @@ const MARK_NAMES = ['press', 'micLive', 'release', 'recStop', 'uploaded', 'accep
   'firstText', 'firstAudioEvent', 'clipReady', 'firstPlay', 'done'];
 
 function timingOn() {
-  return localStorage.getItem('timing') === 'on';
+  try {
+    return localStorage.getItem('timing') === 'on';
+  } catch {
+    return false;
+  }
 }
 
 function readTimingSetting() {
-  const q = new window.URLSearchParams(window.location?.search || '').get('timing');
-  if (q === '1') localStorage.setItem('timing', 'on');
-  else if (q === '0') localStorage.removeItem('timing');
+  try {
+    const q = new window.URLSearchParams(window.location?.search || '').get('timing');
+    if (q === '1') localStorage.setItem('timing', 'on');
+    else if (q === '0') localStorage.removeItem('timing');
+  } catch (err) {
+    console.warn('timing:', err);
+  }
 }
 
 // mark sets a mark once.
@@ -138,12 +146,12 @@ function timingLine(m) {
   return parts.length ? `${parts.map(([k, v]) => `${k} ${v}`).join(' · ')} ms` : '';
 }
 
-// reportTiming shows and keeps a turn's marks. It runs at the turn's end
-// and again when its first clip starts, which can come later.
-function reportTiming(m) {
-  if (!m || !timingOn()) return;
-  const r = rel(m);
-  console.info('timing', m.clientId, r);
+let shownMarks = null; // the marks of the answer on screen, whose line may be drawn
+let appReadyDone = false;
+
+// keepTiming stores a turn's marks, in place if they are kept already, so
+// the list stays in the order the turns ended.
+function keepTiming(m) {
   let list = [];
   try {
     list = JSON.parse(localStorage.getItem('timings') || '[]');
@@ -151,24 +159,47 @@ function reportTiming(m) {
   } catch {
     list = [];
   }
-  list = list.filter((e) => e && e.clientId !== m.clientId);
-  list.push({ at: Date.now(), repo: m.repo, clientId: m.clientId, ...r });
+  const entry = { at: Date.now(), repo: m.repo, clientId: m.clientId, outcome: m.outcome, ...rel(m) };
+  const i = list.findIndex((e) => e && e.clientId === m.clientId);
+  if (i >= 0) list[i] = { ...entry, at: list[i].at };
+  else list.push(entry);
   localStorage.setItem('timings', JSON.stringify(list.slice(-TIMING_KEEP)));
-  // Shown only while this turn has the screen: not over a new recording or
-  // another turn being waited on.
-  if (micBusy() || (pending && pending.marks !== m && !pending.done)) return;
-  el.timing.textContent = timingLine(m);
-  el.timing.hidden = !el.timing.textContent;
 }
 
+// reportTiming keeps a turn's marks and, when show is true (its answer is
+// the one on screen), draws its line. It runs at the turn's end and again
+// when its first clip starts, which can come later. Marks only record: a
+// failure here (storage full or blocked) never reaches the turn.
+function reportTiming(m, show) {
+  if (!m) return;
+  try {
+    if (!timingOn()) return;
+    console.info('timing', m.clientId, m.outcome || '', rel(m));
+    keepTiming(m);
+    if (!show) return;
+    el.timing.textContent = timingLine(m);
+    el.timing.hidden = !el.timing.textContent;
+  } catch (err) {
+    console.warn('timing:', err);
+  }
+}
+
+// reportAppReady runs once per page load, at the first start() that loads
+// the repos.
 function reportAppReady() {
-  if (!timingOn()) return;
-  const ms = Math.round(performance.now());
-  console.info('timing appReady', ms);
-  localStorage.setItem('timingAppReady', String(ms));
-  if (!pending) {
-    el.timing.textContent = `app ready ${ms} ms`;
-    el.timing.hidden = false;
+  if (appReadyDone) return;
+  appReadyDone = true;
+  try {
+    if (!timingOn()) return;
+    const ms = Math.round(performance.now());
+    console.info('timing appReady', ms);
+    localStorage.setItem('timingAppReady', String(ms));
+    if (!pending) {
+      el.timing.textContent = `app ready ${ms} ms`;
+      el.timing.hidden = false;
+    }
+  } catch (err) {
+    console.warn('timing:', err);
   }
 }
 
@@ -423,6 +454,7 @@ el.newSession.addEventListener('click', async () => {
 // ---------- the current turn's view ----------
 
 function clearTurnView() {
+  shownMarks = null;
   el.timing.hidden = true;
   el.transcript.hidden = true;
   el.reply.hidden = true;
@@ -577,7 +609,10 @@ el.talk.addEventListener('pointerdown', async (e) => {
   recTimer = setInterval(() => {
     const ms = performance.now() - recStartedAt;
     if (state === 'recording') setStatus(`Recording… ${Math.floor(ms / 1000)} s`);
-    if (ms >= MAX_RECORDING_MS) stopRecording();
+    if (ms >= MAX_RECORDING_MS) {
+      mark(marks, 'release'); // the limit ended it, not the finger
+      stopRecording();
+    }
   }, 250);
   clearTurnView();
   setState('recording');
@@ -676,10 +711,11 @@ function sendRecording(repo, blob, type, marks = null) {
     },
   }).then(
     (resp) => {
-      mark(turn.marks, 'accepted');
       // A full answer is a plain turn, even when a stream was asked for.
-      if (resp && typeof resp.runId === 'string' && !('reply' in resp)) turnStreaming(turn, resp.runId);
-      else turnAnswered(turn, resp);
+      if (resp && typeof resp.runId === 'string' && !('reply' in resp)) {
+        mark(turn.marks, 'accepted'); // the 202; a plain turn has none
+        turnStreaming(turn, resp.runId);
+      } else turnAnswered(turn, resp);
     },
     (err) => turnFailed(turn, err),
   );
@@ -687,19 +723,28 @@ function sendRecording(repo, blob, type, marks = null) {
 
 // finishTurn marks a turn done. It returns true when the turn owns the
 // screen and may show its answer: it is the one being waited on and no
-// press is recording over it.
-function finishTurn(turn) {
-  if (!turn.done && turn.marks) {
-    mark(turn.marks, 'done');
-    reportTiming(turn.marks);
-  }
+// press is recording over it. outcome (finished, error, refused, timeout)
+// goes with the turn's timing marks; only a finished turn gets a done mark
+// and a timing line.
+function finishTurn(turn, outcome = 'finished') {
+  const first = !turn.done;
   turn.done = true;
   turn.prev = null;
-  if (pending !== turn) return false; // a newer send took over the screen
-  pending = null;
-  stopCatchUp();
-  if (micBusy()) return false; // the answer is in history; the press goes on
-  return true;
+  let mine = false;
+  if (pending === turn) {
+    pending = null;
+    stopCatchUp();
+    mine = !micBusy(); // when false, the answer is in history; the press goes on
+  }
+  // After the bookkeeping, so the turn has ended whatever the marks do.
+  if (first && turn.marks) {
+    if (outcome === 'finished') mark(turn.marks, 'done');
+    turn.marks.outcome = outcome;
+    const show = mine && outcome === 'finished';
+    if (show) shownMarks = turn.marks;
+    reportTiming(turn.marks, show);
+  }
+  return mine;
 }
 
 function showAnswer(turn, r, play = true) {
@@ -734,7 +779,7 @@ function turnFailed(turn, err) {
       if (pending === turn) startCatchUp(turn);
       return;
     }
-    if (!finishTurn(turn)) return;
+    if (!finishTurn(turn, 'error')) return;
     setState('error', { status: `Couldn't send: ${errorText(err)}` });
     return;
   }
@@ -761,7 +806,7 @@ function turnFailed(turn, err) {
       metadata: { transcript: err.transcript, clientId: turn.clientId },
     });
   }
-  if (!finishTurn(turn)) return;
+  if (!finishTurn(turn, api && err.status === 409 ? 'refused' : 'error')) return;
   if (api && err.status === 409) {
     if (err.transcript) showTranscript(err.transcript, turn.repo);
     setState('idle', { status: errorText(err) });
@@ -807,7 +852,7 @@ async function catchUpTick() {
       closeStream(turn);
       mute(turn);
     }
-    if (!finishTurn(turn)) return;
+    if (!finishTurn(turn, 'timeout')) return;
     setState('error', { status: 'No answer yet. Check history later' });
     return;
   }
@@ -835,7 +880,7 @@ async function catchUpTick() {
     return;
   }
   addLocalRow(turn.repo, ev);
-  if (!finishTurn(turn)) return;
+  if (!finishTurn(turn, ev.type === 'RUN_FINISHED' ? 'finished' : 'error')) return;
   if (ev.type === 'RUN_FINISHED') {
     showAnswer(turn, ev.result || {});
   } else {
@@ -1174,7 +1219,7 @@ function streamFailed(turn, ev) {
   } else {
     mute(turn);
   }
-  if (!finishTurn(turn)) return;
+  if (!finishTurn(turn, 'error')) return;
   const md = ev.metadata || {};
   showFailure(turn, md.transcript ?? turn.transcript, new ApiError(ev.message || 'failed', { stage: ev.code || '' }));
 }
@@ -1255,7 +1300,7 @@ el.player.addEventListener('playing', () => {
   const marks = what.marks || what.turn?.marks;
   if (!marks || marks.firstPlay !== undefined || (what.seg && what.seg.seq !== 0)) return;
   mark(marks, 'firstPlay');
-  reportTiming(marks);
+  reportTiming(marks, marks === shownMarks && !micBusy());
 });
 el.player.addEventListener('error', () => {
   if (playing) audioFailed();

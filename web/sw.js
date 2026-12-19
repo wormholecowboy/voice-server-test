@@ -58,7 +58,9 @@ self.addEventListener('fetch', (event) => {
 // launch), it waits for the network.
 async function shell(event, req, url) {
   const cache = await caches.open(CACHE);
-  const key = url.pathname === '/index.html' ? '/' : url.pathname + url.search;
+  // The app's own page is one entry whatever its query (?timing=1, ?stream=0),
+  // so opening it with a setting still gets the saved copy at once.
+  const key = url.pathname === '/index.html' || url.pathname === '/' ? '/' : url.pathname + url.search;
   const network = fetch(req).then((res) => {
     if (res.ok) {
       const copy = res.clone();

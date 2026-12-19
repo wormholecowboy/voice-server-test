@@ -131,3 +131,39 @@ func TestSpeechTextCapped(t *testing.T) {
 		t.Errorf("len %d", len(got))
 	}
 }
+
+// Two turns share the sidecar: the second waits for the first, and its
+// reported work time leaves that wait out.
+func TestSpeakTimedLeavesOutTheWait(t *testing.T) {
+	t.Setenv("FAKE_TTS_DELAY", "0.3")
+	s := newFake(t)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	type res struct {
+		wall, work time.Duration
+		err        error
+	}
+	ch := make(chan res, 2)
+	for i := range 2 {
+		go func() {
+			t0 := time.Now()
+			_, work, err := s.SpeakTimed(context.Background(), "hello", filepath.Join(t.TempDir(), "x"+string(rune('a'+i))+".wav"))
+			ch <- res{time.Since(t0), work, err}
+		}()
+	}
+	a, b := <-ch, <-ch
+	if a.err != nil || b.err != nil {
+		t.Fatal(a.err, b.err)
+	}
+	second := b // the one that finished last waited for the other
+	if second.wall < 550*time.Millisecond {
+		t.Fatalf("second call took %v; it should have waited for the first", second.wall)
+	}
+	if second.work > second.wall-200*time.Millisecond {
+		t.Errorf("work %v of wall %v: the wait was counted", second.work, second.wall)
+	}
+	if second.work < 250*time.Millisecond {
+		t.Errorf("work %v: the request itself was not counted", second.work)
+	}
+}

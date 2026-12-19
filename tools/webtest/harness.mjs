@@ -15,8 +15,19 @@ class El {
   fire(t, ev = {}) { for (const f of this.handlers[t] || []) f({ preventDefault() {}, stopPropagation() {}, button: 0, pointerId: 1, ...ev }); }
   querySelector(sel) { if (sel === '.talk-label') return (this.label ||= new El()); return null; }
   setPointerCapture() {}
-  // A real element fires playing once sound starts; the silent unlock does too.
-  play() { this.playing = true; if (this.id === 'player' && !this.src.startsWith('data:')) plays.push(this.src); queueMicrotask(() => this.fire('playing')); return Promise.resolve(); }
+  // A real element fires playing once sound starts (the silent unlock too),
+  // timing.playingDelay ms later, and drops it if the src changed meanwhile.
+  play() {
+    this.playing = true;
+    if (this.id === 'player' && !this.src.startsWith('data:')) plays.push(this.src);
+    const src = this.src;
+    queueMicrotask(() => {
+      if (this.src !== src) return;
+      advance(timing.playingDelay);
+      this.fire('playing');
+    });
+    return Promise.resolve();
+  }
   pause() { this.playing = false; }
 }
 export const plays = []; // what the player played, the silent unlock left out
@@ -31,7 +42,9 @@ globalThis.document = {
   addEventListener(t, f) { (this.handlers[t] ||= []).push(f); },
 };
 globalThis.window = globalThis;
-console.info = () => {}; // the app's timing and wake-lock notes
+// The app's timing and wake-lock notes, kept for the flows to read.
+export const infos = [];
+console.info = (...a) => { infos.push(a); };
 globalThis.confirm = () => true;
 const store = {};
 globalThis.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = v; }, removeItem: (k) => { delete store[k]; } };
@@ -71,13 +84,14 @@ globalThis.MediaRecorder = class {
   static isTypeSupported(t) { return t === 'audio/mp4'; }
   constructor() { this.state = 'inactive'; this.mimeType = 'audio/mp4'; this.h = {}; }
   addEventListener(t, f) { this.h[t] = f; }
-  // A browser fires start a moment after start(); tests may hold it back.
-  start() { this.state = 'recording'; if (!recorderOpts.holdStart) queueMicrotask(() => this.h.start?.({})); else recorderOpts.held = this; }
-  fireStart() { this.h.start?.({}); }
+  // A browser fires start a moment after start(): timing.startDelay ms.
+  start() { this.state = 'recording'; queueMicrotask(() => { advance(timing.startDelay); this.h.start?.({}); }); }
   stop() { this.state = 'inactive'; this.h.dataavailable({ data: new Blob(['x'.repeat(100)]) }); this.h.stop(); }
 };
 
-export const recorderOpts = { holdStart: false, held: null };
+// Fake time between a call and the event it leads to, so each timing mark
+// gets its own time; 0 (the default) keeps the other flows as they were.
+export const timing = { startDelay: 0, playingDelay: 0, fetchDelay: 0 };
 export const xhrs = [];
 globalThis.XMLHttpRequest = class {
   constructor() { this.upload = {}; xhrs.push(this); }
@@ -95,6 +109,7 @@ globalThis.fetch = async (path, opts = {}) => {
   const rec = net.raw && !path.startsWith('/audio/') ? net.raw(path) : undefined;
   if (rec) return { ok: rec.status < 300, status: rec.status, statusText: '', text: async () => rec.text };
   if (path.startsWith('/audio/')) {
+    advance(timing.fetchDelay);
     if (net.audioFail) return { ok: false, status: 404, blob: async () => ({}) };
     return { ok: true, status: 200, blob: async () => ({ path }) };
   }

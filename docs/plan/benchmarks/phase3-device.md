@@ -148,11 +148,11 @@ curl -s -H "$H" "localhost:8080/api/history?repo=ernie&n=10" | jq -r '.[] | sele
 | 3 | | | | | | | | | |
 | 4 | | | | | | | | | |
 | 5 | | | | | | | | | |
-| 6 | | | | | | |
-| 7 | | | | | | |
-| 8 | | | | | | |
-| 9 | | | | | | |
-| 10 | | | | | | |
+| 6 | | | | | | | | | |
+| 7 | | | | | | | | | |
+| 8 | | | | | | | | | |
+| 9 | | | | | | | | | |
+| 10 | | | | | | | | | |
 
 Target: on quick questions, first audio within about 1.5 s of Claude's first spoken sentence finishing. Long tool-using turns are bound by Claude's own time.
 
