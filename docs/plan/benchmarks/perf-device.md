@@ -89,7 +89,7 @@ Repeat the two Baseline tables here.
 
 ## Task 11: first-clip cut (desktop, 2026-12-20)
 
-Built: a first spoken sentence over 80 bytes of raw text (Markdown included; a dash or curly quote is 3 bytes) is cut at its first clause break (`, ; : – — -`) at least 25 bytes in, if at least 15 bytes follow. A cut at a dash keeps the dash as a pause (no full stop is added). The first part is clip 0, the rest is clip 1 on its own, later sentences batch from clip 2. A long opener with no such break is not cut.
+Built: a first spoken sentence over 80 bytes of raw text (Markdown included; an en or em dash or a curly quote is 3 bytes) is cut at its first clause break (`, ; : – — -`) at least 25 bytes in, if at least 15 bytes follow. A cut at a dash keeps the dash as a pause (no full stop is added). The first part is clip 0, the rest is clip 1 on its own, later sentences batch from clip 2. A long opener with no such break is not cut.
 
 Check on the mini (no phone needed):
 1. Rebuild and restart voiceserver from the fm3snv worktree.

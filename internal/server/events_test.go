@@ -22,6 +22,7 @@ import (
 	"github.com/wormholecowboy/voice-server-test/internal/agui"
 	"github.com/wormholecowboy/voice-server-test/internal/audio"
 	"github.com/wormholecowboy/voice-server-test/internal/config"
+	"github.com/wormholecowboy/voice-server-test/internal/tts"
 	"github.com/wormholecowboy/voice-server-test/internal/turnlog"
 )
 
@@ -1097,11 +1098,28 @@ func TestStreamCutFirstClipFails(t *testing.T) {
 	t.Setenv("FAKE_CLAUDE_STREAM_FILE", streamSaying(t, spoken, map[string]any{"type": "result", "subtype": "success", "result": spoken, "session_id": "s"}))
 	_, m := postStream(t, e, map[string]string{"repo": "ernie", "text": "x"}, nil, nil)
 	_, frames, _ := readSSE(t, eventsURL(e, m["runId"].(string)), nil)
-	if got := sp.calls(); len(got) != 1 {
-		t.Errorf("Kokoro calls %q, want only the failed first clip", got)
+	if got := sp.calls(); len(got) != 1 || got[0] != "I looked through the server code for you," {
+		t.Errorf("Kokoro calls %q, want only the failed cut first clip", got)
 	}
 	last := frames[len(frames)-1].ev
 	if last.Result == nil || !strings.Contains(last.Result.Note, "no audio") || last.Result.Segments != 0 {
 		t.Errorf("result %+v", last.Result)
+	}
+}
+
+// A head that SpeechText would empty is not cut off: the whole sentence is
+// seq 0, and the sentences after it batch as usual.
+func TestTTSQueueNoCutWhenHeadIsEmpty(t *testing.T) {
+	sp := &recSpeaker{}
+	e := newEnv(t, sp)
+	q := &ttsQueue{s: e.s, ctx: context.Background(), runID: "t_20261220T000000_0002", start: time.Now(),
+		emit: func(agui.Event) {}, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	first := "| - | - | - | - | - | - | - | - | - | - | - then the actual sentence keeps going here for a while."
+	q.pending = []string{first, "Second one.", "Third one."}
+	q.closed = true
+	q.work()
+	got := sp.calls()
+	if len(got) != 2 || got[0] != tts.SpeechText(first) || got[1] != "Second one. Third one." {
+		t.Errorf("Kokoro calls %q", got)
 	}
 }

@@ -179,4 +179,16 @@ func TestSpeechTextKeepsDashEnding(t *testing.T) {
 	if got := SpeechText("No mark at the end"); got != "No mark at the end." {
 		t.Errorf("plain line: %q", got)
 	}
+	// Only a dash after a space keeps its pause; other dash endings in a
+	// longer reply still end their line with a full stop.
+	for in, want := range map[string]string{
+		"Step one —\nStep two":       "Step one — Step two.",
+		"Intro\n\n---\n\nSecond":     "Intro. ---. Second.",
+		"Use the flag --\nnext line": "Use the flag --. next line.",
+		"a <-\nb":                    "a <-. b.",
+	} {
+		if got := SpeechText(in); got != want {
+			t.Errorf("SpeechText(%q) = %q, want %q", in, got, want)
+		}
+	}
 }

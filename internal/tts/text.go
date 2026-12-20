@@ -3,7 +3,6 @@ package tts
 import (
 	"regexp"
 	"strings"
-	"unicode/utf8"
 )
 
 // MaxSpeechChars caps how much of a reply is spoken. Phase 3 replaces this
@@ -36,12 +35,13 @@ func SpeechText(s string) string {
 	s = emphasis.ReplaceAllString(s, "")
 	s = strings.ReplaceAll(s, "|", ", ")
 	// End lines without punctuation with a pause, so list items don't run
-	// together. A dash counts as punctuation: a first clip cut at a dash
-	// (speech.CutFirst) must keep its pause, not get a full stop.
+	// together. A dash after a space counts as punctuation: a first clip cut
+	// at a dash (speech.CutFirst) must keep its pause, not get a full stop.
+	// Other dash endings (---, --, <-) still get one.
 	lines := strings.Split(s, "\n")
 	for i, l := range lines {
 		l = strings.TrimSpace(l)
-		if r, _ := utf8.DecodeLastRuneInString(l); l != "" && !strings.ContainsRune(".!?:;,—–-", r) {
+		if l != "" && !strings.ContainsAny(l[len(l)-1:], ".!?:;,") && !spacedDash(l) {
 			l += "."
 		}
 		lines[i] = l
@@ -49,6 +49,12 @@ func SpeechText(s string) string {
 	s = whitespace.ReplaceAllString(strings.Join(lines, " "), " ")
 	s = strings.TrimSpace(s)
 	return capText(s, MaxSpeechChars)
+}
+
+// spacedDash reports whether l ends in a dash after a space, the only
+// dash ending speech.CutFirst makes.
+func spacedDash(l string) bool {
+	return strings.HasSuffix(l, " -") || strings.HasSuffix(l, " –") || strings.HasSuffix(l, " —")
 }
 
 // capText cuts s to at most max bytes, at the last sentence end in the
