@@ -2,7 +2,7 @@
 
 **PRD Reference:** `../main.md`
 **Source:** performance review of 2026-12-19 (findings F1-F12, below). Brian: "Make a plan to fix all 12 findings."
-**Status:** Reviewed twice on 2026-12-19 (`../reviews/perf-plan-review.md`, R1-R32): obvious fixes written in; judgment calls J1-J6 decided by Brian on 2026-12-19 ("Take all six", the suggested defaults) and written into the tasks. Tasks 1 and 2 built 2026-12-19 on Brian's "Build the timing marks" (tested with fakes only), code reviewed 2026-12-19 (`../reviews/perf-timing-code-review.md`); the rest waits on his go-ahead and the baseline run.
+**Status:** Reviewed twice on 2026-12-19 (`../reviews/perf-plan-review.md`, R1-R32): obvious fixes written in; judgment calls J1-J6 decided by Brian on 2026-12-19 ("Take all six", the suggested defaults) and written into the tasks. Tasks 1 and 2 built 2026-12-19 on Brian's "Build the timing marks" (tested with fakes only), code reviewed 2026-12-19 (`../reviews/perf-timing-code-review.md`); Task 11's first-clip cut (with J2) built 2026-12-20 on Brian's "Start that fix" (`speech.CutFirst`, breaks `, ; : – — -`; tested with fakes, not code reviewed yet); its warm-up and provider parts are not built. The iPhone and Tailscale steps are parked (Brian, 2026-12-20: desktop first). The rest waits on his go-ahead.
 **Base:** Phases 1-3 and the integration tests, as on branch `claude/project-thread-8hik2r` (commit `22a5af5`).
 
 ## Overview

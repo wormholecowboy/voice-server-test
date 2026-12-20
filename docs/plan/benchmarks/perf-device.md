@@ -86,3 +86,17 @@ App open (tap on icon → "Hold to talk"): mini reachable ___ ms, Tailscale off 
 ## After (all chosen settings)
 
 Repeat the two Baseline tables here.
+
+## Task 11: first-clip cut (desktop, 2026-12-20)
+
+Built: a first spoken sentence over 80 characters is cut at its first clause break (`, ; : – — -`) at least 25 characters in, if at least 15 characters follow. The first part is clip 0, the rest is clip 1 on its own, later sentences batch from clip 2. A long opener with no such break is not cut.
+
+Check on the mini (no phone needed):
+1. Rebuild and restart voiceserver from the fm3snv worktree.
+2. Run `./scripts/phase1-timing.sh image-wormhole` and compare its stream table with the baseline above: `firstAudioTTS` and `firstAudio` on turns with a long first sentence (baseline turns 2 and 3: 1855 and 2694 ms for Kokoro).
+3. The Kokoro log line (`chars -> s audio in s`) shows the first clip's length in characters: a cut opener should be under about 80.
+4. Optional, in Chrome at `http://127.0.0.1:8090/?timing=1`: the line under each answer shows `first sound` (release to first clip playing).
+
+| turn | first clip chars | firstAudioTTS | firstAudio | cut? |
+|---|---|---|---|---|
+| | | | | |

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -700,7 +701,13 @@ const manySpoken = "<spoken>The first sentence comes alone. The second one waits
 // manySentencesEnding is manySentences with the given result line.
 func manySentencesEnding(t *testing.T, result map[string]any) string {
 	t.Helper()
-	spoken := manySpoken
+	return streamSaying(t, manySpoken, result)
+}
+
+// streamSaying writes a fake claude stream whose one text block is spoken,
+// sent a word at a time, ending with the result line.
+func streamSaying(t *testing.T, spoken string, result map[string]any) string {
+	t.Helper()
 	var lines []string
 	add := func(v any) { b, _ := json.Marshal(v); lines = append(lines, string(b)) }
 	se := func(ev map[string]any) {
@@ -987,5 +994,61 @@ func TestStreamFailedTurnKeepsClaudeTimings(t *testing.T) {
 	if logged.Type != agui.RunError || logged.Metadata.MS.ClaudeFirstLine != ms.ClaudeFirstLine ||
 		logged.Metadata.MS.ClaudeFirstText != ms.ClaudeFirstText || logged.Metadata.MS.ClaudeFirstSpoken != ms.ClaudeFirstSpoken {
 		t.Errorf("logged %+v, streamed %+v", logged.Metadata, ms)
+	}
+}
+
+// A long first sentence is cut at its first clause break: the first part
+// is the first clip, the rest is the second clip on its own, and the
+// sentences after it are batched into the third.
+func TestStreamCutsLongFirstSentence(t *testing.T) {
+	sp := &recSpeaker{delay: 800 * time.Millisecond}
+	e := streamEnv(t, sp, "claude-stream-text.jsonl")
+	first := "I looked through the server code for you, and the turn handler reads the whole upload before it answers the phone."
+	spoken := "<spoken>" + first + " The second one waits for Kokoro. So does the third one here.</spoken> Body."
+	t.Setenv("FAKE_CLAUDE_STREAM_FILE", streamSaying(t, spoken, map[string]any{"type": "result", "subtype": "success", "result": spoken, "session_id": "s"}))
+	_, m := postStream(t, e, map[string]string{"repo": "ernie", "text": "x"}, nil, nil)
+	_, frames, _ := readSSE(t, eventsURL(e, m["runId"].(string)), nil)
+	want := []string{
+		"I looked through the server code for you,",
+		"and the turn handler reads the whole upload before it answers the phone.",
+		"The second one waits for Kokoro. So does the third one here.",
+	}
+	if got := sp.calls(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Kokoro calls\n got  %q\n want %q", got, want)
+	}
+	// Each clip is announced with its own text, in seq order.
+	var texts []string
+	for _, f := range frames {
+		if f.ev.Type == agui.Custom && f.ev.Name == agui.Audio {
+			b, _ := json.Marshal(f.ev.Value)
+			var v agui.AudioValue
+			json.Unmarshal(b, &v)
+			if v.Seq != len(texts) {
+				t.Errorf("clip seq %d, want %d", v.Seq, len(texts))
+			}
+			texts = append(texts, v.Text)
+		}
+	}
+	if !reflect.DeepEqual(texts, want) {
+		t.Errorf("voice.audio texts %q", texts)
+	}
+	// What was said is still the whole spoken block, in order.
+	last := frames[len(frames)-1].ev
+	if last.Result.Segments != 3 || last.Result.Spoken != first+" The second one waits for Kokoro. So does the third one here." {
+		t.Errorf("result segments %d spoken %q", last.Result.Segments, last.Result.Spoken)
+	}
+}
+
+// A short first sentence, or a long one with no clause break, is not cut.
+func TestStreamKeepsFirstSentenceWithoutBreak(t *testing.T) {
+	sp := &recSpeaker{}
+	e := streamEnv(t, sp, "claude-stream-text.jsonl")
+	first := "The turn handler reads the whole upload before it answers the phone and then runs every stage in order."
+	spoken := "<spoken>" + first + "</spoken>"
+	t.Setenv("FAKE_CLAUDE_STREAM_FILE", streamSaying(t, spoken, map[string]any{"type": "result", "subtype": "success", "result": spoken, "session_id": "s"}))
+	_, m := postStream(t, e, map[string]string{"repo": "ernie", "text": "x"}, nil, nil)
+	readSSE(t, eventsURL(e, m["runId"].(string)), nil)
+	if got := sp.calls(); len(got) != 1 || got[0] != first {
+		t.Errorf("Kokoro calls %q", got)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wormholecowboy/voice-server-test/internal/agui"
+	"github.com/wormholecowboy/voice-server-test/internal/speech"
 	"github.com/wormholecowboy/voice-server-test/internal/tts"
 	"github.com/wormholecowboy/voice-server-test/internal/turnlog"
 )
@@ -271,7 +272,10 @@ func caughtUpEvent(lastID int) string {
 // ttsQueue speaks a stream turn's sentences in order (review P19 b): the
 // first sentence is a clip of its own; after that, each time Kokoro is
 // free, every sentence already complete goes into one clip. No sentence
-// waits for one that has not arrived.
+// waits for one that has not arrived. A long first sentence is cut at a
+// clause break (perf plan Task 11): its first part is seq 0, so the first
+// sound comes sooner, and the rest is seq 1 on its own (J2), so it is
+// ready when seq 0 ends; batching starts after it.
 type ttsQueue struct {
 	s     *Server
 	ctx   context.Context
@@ -282,6 +286,7 @@ type ttsQueue struct {
 
 	mu      sync.Mutex
 	pending []string
+	alone   bool // the next clip takes one sentence only (the rest of a cut first sentence)
 	closed  bool
 	stopped bool // a segment failed; the rest of the turn is not spoken
 	wake    chan struct{}
@@ -344,9 +349,18 @@ func (q *ttsQueue) work() {
 		q.mu.Lock()
 		var batch []string
 		if len(q.pending) > 0 && !q.stopped {
-			if q.seq == 0 {
+			switch {
+			case q.seq == 0:
 				batch, q.pending = q.pending[:1], q.pending[1:]
-			} else {
+				if head, rest, ok := speech.CutFirst(batch[0]); ok {
+					batch = []string{head}
+					q.pending = append([]string{rest}, q.pending...)
+					q.alone = true
+				}
+			case q.alone:
+				batch, q.pending = q.pending[:1], q.pending[1:]
+				q.alone = false
+			default:
 				batch, q.pending = q.pending, nil
 			}
 		}
