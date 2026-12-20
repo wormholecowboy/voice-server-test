@@ -20,7 +20,8 @@ const (
 var clauseBreaks = []string{", ", "; ", ": ", " – ", " — ", " - "}
 
 // CutFirst cuts a long first sentence at its first clause break. ok is
-// false, and s comes back whole, when s is short or has no break in range.
+// false, and s comes back trimmed but uncut, when s is short or has no
+// break in range. Lengths are in bytes of the raw text.
 func CutFirst(s string) (head, rest string, ok bool) {
 	s = strings.TrimSpace(s)
 	if len(s) <= FirstCutOver {
@@ -37,11 +38,11 @@ func CutFirst(s string) (head, rest string, ok bool) {
 			cut = end
 		}
 	}
-	if cut < 0 || len(s)-cut < FirstCutRest {
+	if cut < 0 {
 		return s, "", false
 	}
 	head, rest = strings.TrimSpace(s[:cut]), strings.TrimSpace(s[cut:])
-	if rest == "" {
+	if len(rest) < FirstCutRest {
 		return s, "", false
 	}
 	return head, rest, true

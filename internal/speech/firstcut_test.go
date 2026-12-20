@@ -1,6 +1,9 @@
 package speech
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestCutFirst(t *testing.T) {
 	cases := []struct {
@@ -34,5 +37,56 @@ func TestCutFirst(t *testing.T) {
 		if head != c.head || rest != c.rest || ok != c.ok {
 			t.Errorf("%s:\n got  %q | %q | %v\n want %q | %q | %v", c.name, head, rest, ok, c.head, c.rest, c.ok)
 		}
+	}
+}
+
+// pad returns s followed by x's up to n bytes, then a full stop.
+func pad(s string, n int) string { return s + strings.Repeat("x", n-len(s)-1) + "." }
+
+func TestCutFirstThresholds(t *testing.T) {
+	// The plan's numbers (perf Task 11), pinned here rather than read back.
+	const FirstCutOver, FirstCutMin, FirstCutRest = 80, 25, 15
+	head := strings.Repeat("a", 30) + ","
+	// Exactly FirstCutOver bytes stays whole; one more is cut.
+	if _, _, ok := CutFirst(pad(head+" ", FirstCutOver)); ok {
+		t.Errorf("%d bytes was cut", FirstCutOver)
+	}
+	if h, _, ok := CutFirst(pad(head+" ", FirstCutOver+1)); !ok || h != head {
+		t.Errorf("%d bytes: head %q ok %v", FirstCutOver+1, h, ok)
+	}
+	// A break that starts before byte FirstCutMin is skipped; one at it is taken.
+	early := strings.Repeat("b", FirstCutMin-1) + ", " + strings.Repeat("c", 30) + " more words, and the rest of it here."
+	if h, _, ok := CutFirst(early); !ok || len(h) <= FirstCutMin {
+		t.Errorf("break before the minimum was used: %q", h)
+	}
+	at := strings.Repeat("b", FirstCutMin) + ", " + strings.Repeat("c", 60) + "."
+	if h, _, ok := CutFirst(at); !ok || h != strings.Repeat("b", FirstCutMin)+"," {
+		t.Errorf("break at the minimum: %q %v", h, ok)
+	}
+	// The rest must be at least FirstCutRest bytes, not counting the space.
+	long := strings.Repeat("d", 80) + ", "
+	if _, r, ok := CutFirst(long + strings.Repeat("e", FirstCutRest-1) + "."); !ok || len(r) != FirstCutRest {
+		t.Errorf("rest of %d bytes: %q %v", FirstCutRest, r, ok)
+	}
+	if _, _, ok := CutFirst(long + strings.Repeat("e", FirstCutRest-2) + "."); ok {
+		t.Errorf("rest of %d bytes was cut", FirstCutRest-1)
+	}
+}
+
+func TestCutFirstMarksAndSpaces(t *testing.T) {
+	body := " then the rest of the sentence runs on for a while longer here."
+	lead := "The server reads the whole upload first"
+	for _, mark := range []string{",", ";", ":", " –", " —", " -"} {
+		in := lead + mark + body
+		h, r, ok := CutFirst(in)
+		if !ok || h != lead+mark || r != strings.TrimSpace(body) {
+			t.Errorf("mark %q: %q | %q | %v", mark, h, r, ok)
+		}
+	}
+	// The first of two commas past the minimum, on padded input.
+	in := "   The server reads the whole upload, then it converts it, then it runs whisper on it.  "
+	h, r, ok := CutFirst(in)
+	if !ok || h != "The server reads the whole upload," || r != "then it converts it, then it runs whisper on it." {
+		t.Errorf("two commas: %q | %q | %v", h, r, ok)
 	}
 }

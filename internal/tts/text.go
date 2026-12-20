@@ -3,6 +3,7 @@ package tts
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // MaxSpeechChars caps how much of a reply is spoken. Phase 3 replaces this
@@ -34,11 +35,13 @@ func SpeechText(s string) string {
 	s = quote.ReplaceAllString(s, "")
 	s = emphasis.ReplaceAllString(s, "")
 	s = strings.ReplaceAll(s, "|", ", ")
-	// End lines without punctuation with a pause, so list items don't run together.
+	// End lines without punctuation with a pause, so list items don't run
+	// together. A dash counts as punctuation: a first clip cut at a dash
+	// (speech.CutFirst) must keep its pause, not get a full stop.
 	lines := strings.Split(s, "\n")
 	for i, l := range lines {
 		l = strings.TrimSpace(l)
-		if l != "" && !strings.ContainsAny(l[len(l)-1:], ".!?:;,") {
+		if r, _ := utf8.DecodeLastRuneInString(l); l != "" && !strings.ContainsRune(".!?:;,—–-", r) {
 			l += "."
 		}
 		lines[i] = l

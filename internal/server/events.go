@@ -352,7 +352,8 @@ func (q *ttsQueue) work() {
 			switch {
 			case q.seq == 0:
 				batch, q.pending = q.pending[:1], q.pending[1:]
-				if head, rest, ok := speech.CutFirst(batch[0]); ok {
+				q.alone = false // a head that SpeechText emptied left seq at 0
+				if head, rest, ok := speech.CutFirst(batch[0]); ok && tts.SpeechText(head) != "" {
 					batch = []string{head}
 					q.pending = append([]string{rest}, q.pending...)
 					q.alone = true

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1003,18 +1004,20 @@ func TestStreamFailedTurnKeepsClaudeTimings(t *testing.T) {
 func TestStreamCutsLongFirstSentence(t *testing.T) {
 	sp := &recSpeaker{delay: 800 * time.Millisecond}
 	e := streamEnv(t, sp, "claude-stream-text.jsonl")
-	first := "I looked through the server code for you, and the turn handler reads the whole upload before it answers the phone."
+	first := "I looked through the **server** code for you, and the turn handler reads the whole upload before it answers the phone."
 	spoken := "<spoken>" + first + " The second one waits for Kokoro. So does the third one here.</spoken> Body."
 	t.Setenv("FAKE_CLAUDE_STREAM_FILE", streamSaying(t, spoken, map[string]any{"type": "result", "subtype": "success", "result": spoken, "session_id": "s"}))
 	_, m := postStream(t, e, map[string]string{"repo": "ernie", "text": "x"}, nil, nil)
 	_, frames, _ := readSSE(t, eventsURL(e, m["runId"].(string)), nil)
+	// voice.audio carries each clip's text as Claude wrote it; Kokoro gets it cleaned.
 	want := []string{
-		"I looked through the server code for you,",
+		"I looked through the **server** code for you,",
 		"and the turn handler reads the whole upload before it answers the phone.",
 		"The second one waits for Kokoro. So does the third one here.",
 	}
-	if got := sp.calls(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("Kokoro calls\n got  %q\n want %q", got, want)
+	spokenAs := append([]string{"I looked through the server code for you,"}, want[1:]...)
+	if got := sp.calls(); !reflect.DeepEqual(got, spokenAs) {
+		t.Fatalf("Kokoro calls\n got  %q\n want %q", got, spokenAs)
 	}
 	// Each clip is announced with its own text, in seq order.
 	var texts []string
@@ -1022,7 +1025,9 @@ func TestStreamCutsLongFirstSentence(t *testing.T) {
 		if f.ev.Type == agui.Custom && f.ev.Name == agui.Audio {
 			b, _ := json.Marshal(f.ev.Value)
 			var v agui.AudioValue
-			json.Unmarshal(b, &v)
+			if err := json.Unmarshal(b, &v); err != nil {
+				t.Fatalf("voice.audio value %s: %v", b, err)
+			}
 			if v.Seq != len(texts) {
 				t.Errorf("clip seq %d, want %d", v.Seq, len(texts))
 			}
@@ -1039,7 +1044,7 @@ func TestStreamCutsLongFirstSentence(t *testing.T) {
 	}
 }
 
-// A short first sentence, or a long one with no clause break, is not cut.
+// A long first sentence with no clause break is not cut.
 func TestStreamKeepsFirstSentenceWithoutBreak(t *testing.T) {
 	sp := &recSpeaker{}
 	e := streamEnv(t, sp, "claude-stream-text.jsonl")
@@ -1050,5 +1055,53 @@ func TestStreamKeepsFirstSentenceWithoutBreak(t *testing.T) {
 	readSSE(t, eventsURL(e, m["runId"].(string)), nil)
 	if got := sp.calls(); len(got) != 1 || got[0] != first {
 		t.Errorf("Kokoro calls %q", got)
+	}
+}
+
+// The rest of a cut first sentence goes to the front of the queue, ahead of
+// sentences that were already waiting, and is spoken on its own.
+func TestTTSQueueRestGoesFirst(t *testing.T) {
+	sp := &recSpeaker{}
+	e := newEnv(t, sp)
+	q := &ttsQueue{s: e.s, ctx: context.Background(), runID: "t_20261220T000000_0001", start: time.Now(),
+		emit: func(agui.Event) {}, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	q.pending = []string{
+		"I looked through the server code for you, and the turn handler reads the whole upload before it answers.",
+		"The second one waits.", "The third one too.",
+	}
+	q.closed = true
+	q.work()
+	want := []string{"I looked through the server code for you,", "and the turn handler reads the whole upload before it answers.",
+		"The second one waits. The third one too."}
+	if got := sp.calls(); !reflect.DeepEqual(got, want) {
+		t.Errorf("Kokoro calls\n got  %q\n want %q", got, want)
+	}
+}
+
+// failFirst fails its first call and records every call.
+type failFirst struct{ recSpeaker }
+
+func (f *failFirst) Speak(ctx context.Context, text, out string) (float64, error) {
+	if len(f.calls()) == 0 {
+		f.recSpeaker.Speak(ctx, text, out) // record it
+		return 0, errors.New("kokoro down")
+	}
+	return f.recSpeaker.Speak(ctx, text, out)
+}
+
+// When the cut first clip fails, the rest is not spoken and the turn notes it.
+func TestStreamCutFirstClipFails(t *testing.T) {
+	sp := &failFirst{}
+	e := streamEnv(t, sp, "claude-stream-text.jsonl")
+	spoken := "<spoken>I looked through the server code for you, and the turn handler reads the whole upload before it answers.</spoken>"
+	t.Setenv("FAKE_CLAUDE_STREAM_FILE", streamSaying(t, spoken, map[string]any{"type": "result", "subtype": "success", "result": spoken, "session_id": "s"}))
+	_, m := postStream(t, e, map[string]string{"repo": "ernie", "text": "x"}, nil, nil)
+	_, frames, _ := readSSE(t, eventsURL(e, m["runId"].(string)), nil)
+	if got := sp.calls(); len(got) != 1 {
+		t.Errorf("Kokoro calls %q, want only the failed first clip", got)
+	}
+	last := frames[len(frames)-1].ev
+	if last.Result == nil || !strings.Contains(last.Result.Note, "no audio") || last.Result.Segments != 0 {
+		t.Errorf("result %+v", last.Result)
 	}
 }

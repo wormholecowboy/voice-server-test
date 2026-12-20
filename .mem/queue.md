@@ -1,9 +1,9 @@
 ---
-updated: 2026-12-19
+updated: 2026-12-20
 ---
 ## next
 - [perf] Perf plan (docs/plan/impl/perf-impl.md) is reviewed, J1-J6 are decided, and Tasks 1-2 (timing marks, A9) are built and reviewed. The server baseline was done 2026-12-19 (run 2 in docs/plan/benchmarks/perf-device.md). Brian 2026-12-20: iPhone baseline and Tailscale parked, desktop first. Shell is v5, not deployed. Tasks 14 and 15 are gated on the numbers.
-- [tts] Long first spoken sentences (115 and 171 chars) made the first clip take 1.9-2.7 s; short ones 0.5 s. 2026-12-20 Brian: "Start that fix": built the first-clip cut (perf Task 11 cut + J2, internal/speech/firstcut.go). Not code reviewed yet (asked Brian). Brian checks it with phase1-timing.sh (steps at the end of perf-device.md). A long opener with no clause break is not cut; a SystemPrompt line asking for a short first sentence would cover that (not done, only suggested).
+- [tts] Long first spoken sentences (115 and 171 chars) made the first clip take 1.9-2.7 s; short ones 0.5 s. 2026-12-20 Brian: "Start that fix": built the first-clip cut (perf Task 11 cut + J2, internal/speech/firstcut.go). Code reviewed 2026-12-20 (docs/plan/reviews/perf-firstcut-code-review.md); A2/A3 (cut inside Markdown spans or before a list marker) asked. Brian checks it with phase1-timing.sh (steps at the end of perf-device.md). A long opener with no clause break is not cut; a SystemPrompt line asking for a short first sentence would cover that (not done, only suggested).
 - [pwa] Phase 2 built, code review all fixed. Brian's steps: docs/plan/benchmarks/phase2-device.md (Tailscale Serve to port 8090, allowed_logins, iPhone checklist). Brian skipped Tailscale for now (2026-12-19). Task 7 step 8 checks the cross-site guard through Serve.
 - [mvp] Phase 3 device steps: §1-§3 done 2026-12-19 (parser holds on real claude output). Left: §4 launchd (ask before install; reboot check needs Tailscale), §5 iPhone test, and the build report's 6 smaller points.
 - [test] Integration tests (tag integration, internal/integration): scripted real binary, golden server responses replayed in tools/webtest, crash/restart. Refresh golden: go test -tags integration ./internal/integration/ -run TestGolden -update. Nothing open.

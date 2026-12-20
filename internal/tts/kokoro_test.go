@@ -167,3 +167,16 @@ func TestSpeakTimedLeavesOutTheWait(t *testing.T) {
 		t.Errorf("work %v: the request itself was not counted", second.work)
 	}
 }
+
+// A first clip cut at a dash keeps the dash as its pause: no full stop is
+// added after it, which Kokoro would read as the end of a sentence.
+func TestSpeechTextKeepsDashEnding(t *testing.T) {
+	for _, in := range []string{"The opening sentence is long —", "The opening sentence is long –", "The opening sentence is long -"} {
+		if got := SpeechText(in); got != in {
+			t.Errorf("SpeechText(%q) = %q", in, got)
+		}
+	}
+	if got := SpeechText("No mark at the end"); got != "No mark at the end." {
+		t.Errorf("plain line: %q", got)
+	}
+}
