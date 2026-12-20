@@ -10,3 +10,4 @@
 - [log] JSONL turn log and history
 - [perf] memory and speed on the M1 Mac mini
 - [plan] planning documents and their locations
+- [test] unit, integration and web tests, fixtures, test tooling

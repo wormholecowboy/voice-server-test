@@ -1,6 +1,6 @@
 # Phase 3: Mac mini and iPhone steps, and device results
 
-**Status:** not run yet. Tasks 1 to 5 and the files and code for Task 7 are built and tested with fake tools (2026-12-12). Task 6 (warm whisper) is not built: it is only for the case where Task 8 shows whisper's start-up time matters. The steps below are Brian's: the streaming smoke test on the mini, recording a real claude stream, Kokoro's time per sentence, the launchd install and reboot check (Task 7), and the iPhone test (Task 8). They assume Phase 2 is set up on the mini (Tailscale Serve, `allowed_logins`, `voiceserver doctor` passing).
+**Status:** §1 to §3 run on 2026-12-19 without Tailscale (results below). §4 (launchd) and §5 (iPhone) are not run yet. Tasks 1 to 5 and the files and code for Task 7 are built and tested with fake tools (2026-12-12). Task 6 (warm whisper) is not built: it is only for the case where Task 8 shows whisper's start-up time matters. The steps below are Brian's: the streaming smoke test on the mini, recording a real claude stream, Kokoro's time per sentence, the launchd install and reboot check (Task 7), and the iPhone test (Task 8). They assume Phase 2 is set up on the mini (Tailscale Serve, `allowed_logins`, `voiceserver doctor` passing).
 
 ## Where real tools could force rework
 
@@ -75,11 +75,15 @@ This checks the parser against real output, which nothing here could do. `script
 
 Result:
 
+Run on 2026-12-19, Claude Code 2.1.323, repo `image-wormhole`, turns sent from the app page with `fetch()` (no phone, no Tailscale). Recordings are in `~/.voice-server/streams/` (not scrubbed into `testdata/` yet).
+
 | recording | events look right | spoken right | result line read | notes |
 |---|---|---|---|---|
-| plain question | | | | |
-| reads a file | | | | |
-| stopped mid-answer | | | | |
+| plain question | yes | yes | yes | `20261219T190456-80658.jsonl`. "Say hello in two sentences." No doubled text. |
+| reads a file | yes | yes | yes | `20261219T190632-81870.jsonl`. After a new session, "Open the file go.mod ...". `TOOL_CALL_START Read`, 11 args, `TOOL_CALL_END`, `TOOL_CALL_RESULT`; spoken cue "Let me open the go.mod file." before the tool. A turn on the old session (`20261219T190615-81452.jsonl`) used no tool, because Claude had read the README in an earlier turn. |
+| stopped mid-answer | n/a | n/a | yes, `is_error` | `20261219T190647-82134.jsonl`. Server got SIGINT 10 s into the turn. Real claude still printed a `result` line, with subtype `error_during_execution`, so the test fails with "claude: subtype error_during_execution". History has `RUN_ERROR` "server shutting down". |
+
+No line in any recording has a non-null `parent_tool_use_id` (no subagent ran). New fields in the `result` line (`queued_turn_count`, `result_index`, `model_usage_since_last_result`) are ignored, as expected.
 
 ## 3. Kokoro time per sentence
 
@@ -91,13 +95,20 @@ grep 'kokoro_server: id=' ~/.voice-server/voiceserver.log | tail -20
 
 Fill in a few. The first clip of a turn is one sentence (P19); later clips can be several.
 
+Two server runs on 2026-12-19. Run 1 is the stream part of `phase1-timing.sh`; run 2 is the §1 and §2 turns about an hour later.
+
 | chars | seconds of audio | seconds to make | first clip of its turn? |
 |---|---|---|---|
-| | | | |
-| | | | |
-| | | | |
-| | | | |
-| | | | |
+| 85 | 5.2 | 2.95 | yes (run 1, stream turn 1) |
+| 51 | 3.5 | 2.23 | yes (run 1, stream turn 2) |
+| 154 | 10.6 | 6.03 | yes (run 1, stream turn 3) |
+| 50 | 2.8 | 1.28 | yes (run 1, stream turn 4) |
+| 58 | 3.4 | 1.18 | yes (run 2, turn A) |
+| 34 | 2.0 | 0.58 | yes (run 2, turn B) |
+| 28 | 2.3 | 0.63 | yes (run 2, turn B2) |
+| 156 | 11.1 | 2.69 | no (run 2, turn B) |
+
+Run 1 made audio at about 0.5 s per second of audio; run 2 at about 0.25 s. The cause is not known yet. In run 1, three of four first clips took more than 1.5 s. Stream turn 3's first sentence was 154 characters, which is too long for a first clip.
 
 If one sentence takes more than about 1.5 s to make, tell Claude before the iPhone test: the first spoken sentence would need to be shorter (a prompt change), not the queue.
 

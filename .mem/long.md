@@ -1,6 +1,19 @@
 ## goals
 - [vision] Talk to my repos by voice from the iPhone. The M1 Mac mini (16 GB) does the speech work. Claude does the thinking inside the chosen repo.
-- [mvp] Implementation plan has 3 phases: 1 server pipeline (curl), 2 iPhone PWA + Tailscale Serve, 3 spoken block + streaming (SSE) + launchd. Phase 1 built 2026-12-12 and tested with fake tools; its real run (setup, timing) waits on the mini.
+- [mvp] Implementation plan has 3 phases: 1 server pipeline (curl), 2 iPhone PWA + Tailscale Serve, 3 spoken block + streaming (SSE) + launchd. Phase 1 built 2026-12-12; its real run on the mini (setup, doctor -live, timing) done 2026-12-19.
+
+## learnings
+- [perf] On the mini, `listen` is `127.0.0.1:8090`, because Brian uses 8080. Tailscale Serve must point at 8090.
+- [perf] The code lives in the worktree ~/things/myc/voice-server-test/fm3snv (bare repo layout). The `main` worktree has only LICENSE.
+- [tts] Kokoro on an idle M1: about 0.24 s per second of audio. The first call after start costs about 0.6 s more. A short sentence takes about 0.5 s.
+- [stt] Warm whisper small.en: 0.8-1.2 s for a short memo.
+- [perf] Peak RSS in a timing run: whisper-cli 836 MB, Kokoro 595 MB, voiceserver 17 MB.
+- [claude] Real claude 2.1.323 still prints a `result` line after SIGINT, with `is_error` and subtype `error_during_execution`. The parser counts it as a failed turn.
+
+## gotchas
+- [test] curl is blocked for Claude. Send API calls from Chrome: open 127.0.0.1:8090 and call fetch() in the page (Brian chose this 2026-12-19). Project scripts that call curl inside still run.
+- [perf] The first timing run after setup was 2 times slower in every stage. Repeat a run before you trust the numbers.
+- [claude] On a resumed session, Claude can answer from memory and use no tool. Call POST /api/repos/{id}/new-session first to force a tool call.
 
 ## arch
 - [arch] One Go binary plus a few CLI tools. JSONL instead of a database. Keep dependencies minimal.
@@ -33,6 +46,8 @@
 ## reference
 - [arch] Code map: cmd/voiceserver (serve, doctor); internal/{config,run,stage,audio,stt,agent,turnlog,tts,server,doctor,agui}; tts/kokoro_server.py sidecar; testdata/bin fake tools (env vars FAKE_* pick behaviour).
 - [perf] Mac mini setup → scripts/setup-mac.sh; timing run → scripts/phase1-timing.sh; results go in docs/plan/benchmarks/phase1.md.
+- [perf] Mini config: ~/.voice-server/config.json; only repo `image-wormhole` → ~/things/myc/image-wormhole/main. Models in ~/models/{whisper,kokoro}. Real claude recordings → ~/.voice-server/streams/.
+- [perf] Device results → docs/plan/benchmarks/phase1.md (2 runs), perf-device.md (server baseline), phase3-device.md (§2 recordings, §3 Kokoro).
 - [plan] Voice-to-repos plan → docs/plan/main.md
 - [plan] Implementation plans → docs/plan/impl/phase1-impl.md, phase2-impl.md, phase3-impl.md
 - [plan] Phase 2 plan review (P10-P14 resolved, all suggested options) → docs/plan/reviews/phase2-review.md

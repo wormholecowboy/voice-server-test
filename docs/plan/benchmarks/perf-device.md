@@ -1,6 +1,6 @@
 # Performance: Mac mini and iPhone steps and results
 
-**Status:** not run yet. Plan: `../impl/perf-impl.md`.
+**Status:** Baseline server table done (2026-12-19). The phone table and the later tasks are not run yet. Plan: `../impl/perf-impl.md`.
 
 ## Setup
 
@@ -28,13 +28,19 @@
 | 4 | | | | | | | | |
 | 5 | | | | | | | | |
 
+Server side, 2026-12-19 21:28, `./scripts/phase1-timing.sh image-wormhole` (`say` memos, repo `image-wormhole`). Turn 4 asked about a README section that this repo does not have, so Claude searched for it. This is the baseline to compare against.
+
 | # | convert | loudness | stt | claudeFirstLine | claudeFirstText | claudeFirstSpoken | firstAudioTTS | firstAudio | total |
 |---|---|---|---|---|---|---|---|---|---|
-| 1 | | | | | | | | | |
-| 2 | | | | | | | | | |
-| 3 | | | | | | | | | |
-| 4 | | | | | | | | | |
-| 5 | | | | | | | | | |
+| 1 | 33 | 35 | 970 | 435 | 2848 | 3153 | 533 | 4727 | 15884 |
+| 2 | 34 | 35 | 823 | 442 | 2754 | 3154 | 1855 | 5903 | 6742 |
+| 3 | 33 | 35 | 924 | 437 | 2420 | 2859 | 2694 | 6548 | 6549 |
+| 4 | 33 | 35 | 868 | 434 | 2654 | 2960 | 527 | 4426 | 20011 |
+| 5 | 34 | 35 |  |  |  |  | 541 | 611 | 611 |
+
+First clip of each turn (Kokoro log): 30, 115, 171 and 33 characters. The two long first sentences (turns 2 and 3) are why `firstAudioTTS` is 1.9 and 2.7 s there and about 0.5 s in turns 1 and 4.
+
+An earlier run the same day (18:03, just after setup) was about 2 times slower in every stage. Each stage took longer: `stt` 1.6 to 2.2 s, `claudeFirstLine` 0.7 to 1.1 s, and Kokoro 0.5 s for each second of audio against 0.24 s. Its `firstAudio` was 9.0 to 23.2 s. The cause is not known. Do not use it as the baseline. Its table is in `phase1.md` (stage timings).
 
 App open (tap on icon → "Hold to talk"): mini reachable ___ ms, Tailscale off ___ ms.
 
