@@ -625,6 +625,29 @@ func TestLoginCheck(t *testing.T) {
 	}
 }
 
+// TestHostAndEmptyLoginCheck runs the real binary with no allowed_logins
+// (security review S1 and S2): a rebinding Host and anything that came
+// through Tailscale are refused, health and local requests are not.
+func TestHostAndEmptyLoginCheck(t *testing.T) {
+	t.Parallel()
+	s := newServer(t, opts{})
+	s.start()
+	wantJSON(t, s.get("/api/repos", map[string]string{"Host": "rebind.evil.example:8090"}), 403, `{"error":"unknown host"}`)
+	serve := map[string]string{"Tailscale-User-Login": "stranger@github"}
+	for i := 0; i < 2; i++ {
+		wantJSON(t, s.get("/api/repos", serve), 403, `{"error":"not allowed: allowed_logins is empty on the server"}`)
+	}
+	if r := s.get("/healthz", serve); r.status != 200 {
+		t.Errorf("healthz through Serve: %d", r.status)
+	}
+	if r := s.get("/api/repos", nil); r.status != 200 {
+		t.Errorf("local request: %d %s", r.status, r.body)
+	}
+	if n := strings.Count(s.log(), "refused a request through Tailscale"); n != 1 {
+		t.Errorf("refusal logged %d times, want once:\n%s", n, s.log())
+	}
+}
+
 // TestSigintDuringTurn stops the server while a stream turn and a plain
 // turn are waiting on claude.
 func TestSigintDuringTurn(t *testing.T) {

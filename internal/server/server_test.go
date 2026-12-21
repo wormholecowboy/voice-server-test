@@ -606,7 +606,7 @@ func TestLoginCheck(t *testing.T) {
 	}
 }
 
-func TestLoginCheckOffWhenEmpty(t *testing.T) {
+func TestLoginCheckEmptyRefusesTailscale(t *testing.T) {
 	if HasAllowedLogins([]string{"", " "}) || HasAllowedLogins(nil) || !HasAllowedLogins([]string{"a@b"}) {
 		t.Error("HasAllowedLogins")
 	}
@@ -627,6 +627,15 @@ func TestLoginCheckOffWhenEmpty(t *testing.T) {
 		}
 		resp.Body.Close()
 		return resp.StatusCode
+	}
+	// A lowercase key on the wire still counts: net/http stores header
+	// keys in canonical form, which the prefix test in viaTailscale needs.
+	raw, _ := http.NewRequest("GET", e.srv.URL+"/api/repos", nil)
+	raw.Header["tailscale-user-login"] = []string{"stranger@github"}
+	if resp, err := http.DefaultClient.Do(raw); err != nil {
+		t.Fatal(err)
+	} else if resp.Body.Close(); resp.StatusCode != 403 {
+		t.Errorf("lowercase Tailscale header: %d, want 403", resp.StatusCode)
 	}
 	for _, c := range []struct {
 		name, method, path string
@@ -673,6 +682,7 @@ func TestHostCheck(t *testing.T) {
 		{"localhost", "GET", "/api/repos", "localhost:8090", nil, 200},
 		{"LOCALHOST, no port", "GET", "/api/repos", "LOCALHOST", nil, 200},
 		{"::1", "GET", "/api/repos", "[::1]:8090", nil, 200},
+		{"::1, no port", "GET", "/api/repos", "[::1]", nil, 200},
 		{"127.1.2.3", "GET", "/api/repos", "127.1.2.3:8090", nil, 200},
 		{"ts.net name", "GET", "/api/repos", "mini.tail1234.ts.net", nil, 200},
 		{"ts.net name, trailing dot", "GET", "/api/repos", "mini.tail1234.ts.net.:443", nil, 200},
@@ -682,6 +692,7 @@ func TestHostCheck(t *testing.T) {
 		{"rebinding: health", "GET", "/healthz", "rebind.evil.example:8090", nil, 403},
 		{"a name that only contains ts.net", "GET", "/api/repos", "ts.net.evil.example", nil, 403},
 		{"bare ts.net", "GET", "/api/repos", "ts.net", nil, 403},
+		{"dot ts.net", "GET", "/api/repos", ".ts.net", nil, 403},
 		{"evilts.net", "GET", "/api/repos", "evilts.net", nil, 403},
 		{"LAN address", "GET", "/api/repos", "192.168.1.20:8090", nil, 403},
 		{"forwarded host from a page", "GET", "/api/repos", "127.0.0.1:8090", map[string]string{"X-Forwarded-Host": "rebind.evil.example"}, 403},
@@ -770,6 +781,67 @@ func TestStaticRefusesAPIAndFolders(t *testing.T) {
 		if code != 404 || !strings.Contains(string(b), `"error"`) {
 			t.Errorf("%s: %d %s", p, code, b)
 		}
+	}
+}
+
+// The request shape Tailscale Serve sends in HTTP mode: Host is the ts.net
+// name, with X-Forwarded-Host, X-Forwarded-For and the login added.
+func TestServeShapedRequest(t *testing.T) {
+	cfg := &config.Config{DataDir: t.TempDir(), Repos: []config.Repo{{ID: "ernie", Path: t.TempDir()}},
+		AllowedLogins: []string{"brian@example.com"}}
+	h := New(cfg, failSpeaker{}).Handler()
+	for _, c := range []struct {
+		name, method, path, login string
+		allowed                   bool
+	}{
+		{"read, allowed login", "GET", "/api/repos", "brian@example.com", true},
+		{"read, other login", "GET", "/api/repos", "mallory@example.com", false},
+		// The app's own POST: sameSite, hostCheck and loginCheck together.
+		{"POST, allowed login", "POST", "/api/repos/ernie/new-session", "brian@example.com", true},
+		{"POST, other login", "POST", "/api/repos/ernie/new-session", "mallory@example.com", false},
+	} {
+		req := httptest.NewRequest(c.method, c.path, nil)
+		req.Host = "mini.tail1234.ts.net"
+		req.Header.Set("X-Forwarded-Host", "mini.tail1234.ts.net")
+		req.Header.Set("X-Forwarded-For", "100.64.0.7")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		if c.method == "POST" {
+			req.Header.Set("Origin", "https://mini.tail1234.ts.net")
+		}
+		req.Header.Set(LoginHeader, c.login)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if got := rec.Code != http.StatusForbidden; got != c.allowed || (c.allowed && rec.Code >= 400) {
+			t.Errorf("%s: %d %s", c.name, rec.Code, rec.Body)
+		}
+	}
+}
+
+// With an empty list, the refusal of a Tailscale request is logged once,
+// with where it came from, however many follow.
+func TestEmptyListRefusalLoggedOnce(t *testing.T) {
+	cfg := &config.Config{DataDir: t.TempDir(), Repos: []config.Repo{{ID: "ernie", Path: t.TempDir()}}}
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	h := New(cfg, failSpeaker{}).Handler()
+	for i := 0; i < 3; i++ {
+		req := httptest.NewRequest("GET", "/api/repos", nil)
+		req.Host = "mini.tail1234.ts.net"
+		req.Header.Set("X-Forwarded-For", "100.64.0.7")
+		req.Header.Set(LoginHeader, strings.Repeat("x", 200)+"@example.com")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("request %d: %d, want 403", i, rec.Code)
+		}
+	}
+	out := buf.String()
+	if n := strings.Count(out, "allowed_logins is empty"); n != 1 {
+		t.Errorf("logged the refusal %d times, want 1:\n%s", n, out)
+	}
+	if !strings.Contains(out, `"100.64.0.7"`) || !strings.Contains(out, `"`+strings.Repeat("x", 128)+`"`) {
+		t.Errorf("log line lacks the address or keeps more than 128 bytes of the login:\n%s", out)
 	}
 }
 

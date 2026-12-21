@@ -2,7 +2,7 @@
 // Every UI change goes through setState. Nothing from the server or Claude
 // is ever parsed as HTML: rows are built with createElement and textContent.
 
-import { ApiError, getHistory, getInfo, getRepos, newSession, openEvents, sendTurn } from './api.js?v=5';
+import { ApiError, getHistory, getInfo, getRepos, newSession, openEvents, sendTurn } from './api.js?v=6';
 
 const STATES = ['idle', 'recording', 'sending', 'thinking', 'speaking', 'error'];
 const TYPES = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'];
@@ -486,7 +486,14 @@ function showReply(text, note, audioMissing) {
 
 function errorText(err) {
   if (!(err instanceof ApiError)) return String(err && err.message ? err.message : err);
-  if (err.status === 403) return 'This Tailscale login is not allowed';
+  if (err.status === 403) {
+    // The server's own 403 reasons (security review S1 and S2) need other
+    // steps than a refused login does.
+    if (err.message === 'unknown host') return 'Open the app at 127.0.0.1, localhost or its ts.net name';
+    if (err.message.includes('allowed_logins is empty')) return 'Add your Tailscale login to allowed_logins on the server';
+    if (err.message === 'cross-site request refused') return 'Open the app from its own address';
+    return 'This Tailscale login is not allowed';
+  }
   if (err.status === 503) return 'The server is restarting';
   if (err.status === 409) return 'Still working on the last one';
   const prefix = {

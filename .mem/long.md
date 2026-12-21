@@ -22,7 +22,7 @@
 - [pwa] Client is a PWA, not an iOS Shortcut (decided 2026-12-08). Push-to-talk, repo picker, scrolling history. The Go server serves it.
 - [pwa] MediaRecorder on Safari gives MP4/AAC. The app must stay open while recording; iOS does not let a PWA record in the background.
 - [net] Only logins in `allowed_logins` get in, checked on the `Tailscale-User-Login` header (decided 2026-12-11, review P4). An empty list means only this machine: any request with a Tailscale-User-* or Tailscale-Funnel-Request header is refused (security S2, 2026-12-21).
-- [net] Host check: only 127.0.0.1/loopback, localhost and *.ts.net names (any port) get in, X-Forwarded-Host too; stops DNS rebinding (security S1, 2026-12-21). Open the app as http://127.0.0.1:8090.
+- [net] Host check: only 127.0.0.1/loopback, localhost and *.ts.net names (any port) get in, X-Forwarded-Host too; stops DNS rebinding (security S1, 2026-12-21). Open the app as http://127.0.0.1:<listen port> (8080 default, 8090 on the mini). Serve must use HTTP mode, never --tcp/--tls-terminated-tcp.
 - [net] Tailscale Serve gives the mini HTTPS with a real certificate. The mic needs HTTPS. The mini stays off the public internet.
 - [stt] Server runs ffmpeg to make 16 kHz mono wav, then whisper.cpp transcribes it.
 - [stt] Use whisper.cpp small.en, not base.en. It gets code terms and file names right more often (decided 2026-12-11).

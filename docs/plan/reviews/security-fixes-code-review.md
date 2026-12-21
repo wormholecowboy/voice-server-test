@@ -1,0 +1,59 @@
+# Code review: security S1/S2 and first-clip skips (2026-12-21)
+
+Scope: commits 8b59819 + 9732c52 (security review S1 Host allowlist, S2 empty
+`allowed_logins` fails closed for Tailscale, first-clip cut skips code, links
+and list markers). Brian: "Run the review" (2026-12-21). All rounds ran in one
+subagent; the fix review ran in a new one.
+
+## Counts
+
+- app R1: 0C/0H/1M 2L/2N
+- app R2: 0C/0H/0M 0L/2N
+- app R3: 0C/0H/0M 1L/0N
+- app R4: 0C/0H/0M 0L/1N
+- security: 0C/0H/0M 1L/0N
+- tests R1: 0C/0H/0M 3L/2N
+- tests R2: 0C/0H/0M 0L/4N
+- app R5 (fix review): 0C/0H/0M 4L/1N
+- tests R3 (fix review): 0C/0H/0M 4L/2N
+
+The fix review found only low and nit items, so the review stops there.
+
+## Waiting for Brian
+
+- **A1 (medium, security):** with an empty `allowed_logins`, a Serve request
+  from a tagged node, or one whose WhoIs fails, has no Tailscale-User-* header,
+  so it gets in. A probe confirmed 200/204. Suggested fix: with an empty list,
+  let a request in only when Host is loopback or localhost and it carries no
+  X-Forwarded-* and no Tailscale-* header. Test T1 goes with it.
+- **A5 (nit, security):** `allowedHost` takes a comma list in X-Forwarded-Host
+  as one value. Suggested fix: refuse `,` and whitespace there and in
+  `crossSite`. Test T8 goes with it.
+
+## Fixed
+
+- A2: the app shows its own text for 403 `unknown host`, `allowed_logins is
+  empty` and `cross-site request refused`.
+- A3: README port wording (the port in `listen`, 8080 by default).
+- A4: phase1-timing.sh sends LOGIN only when `allowed_logins` has a
+  non-blank entry.
+- A6: the empty-list refusal log line names X-Forwarded-For and the login
+  (each capped at 128 bytes) and says later refusals are not logged.
+- A7: dropped the extra `CanonicalHeaderKey`, with a comment.
+- A8: an odd backtick count makes the rest after the last one a no-cut span.
+- A9: removed the dead sort tie-break.
+- New: a dash break right after `,`, `;` or `:` is a bullet, not a cut.
+- S1x1: README and phase2-device say Serve must use HTTP mode only.
+- Fix review: shell cache v5 → v6; phase3-device curl steps say to leave
+  out the login header with an empty list.
+- Tests T2-T7, T9, plus: Serve-shaped POST through sameSite, hostCheck and
+  loginCheck; a lowercase Tailscale header on the wire; 403 asserted and
+  capped login checked in the log test; dash bullets after `;` and `:`;
+  backtick cases that keep earlier cuts. Each new check was mutation
+  tested.
+
+## Left as is
+
+- Fix review nit: the web flows type the three 403 bodies by hand, so a
+  reworded server message would not fail them. Recording them in the golden
+  capture is more work than the risk.

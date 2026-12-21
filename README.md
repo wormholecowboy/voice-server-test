@@ -41,7 +41,7 @@ Permission modes per repo: a repo's own `permission_mode` overrides the `claude`
 
 Once `allowed_logins` is set, local scripts need your login too: `LOGIN=you@example.com ./scripts/phase1-timing.sh`.
 
-The server answers only requests whose `Host` is `127.0.0.1`, `localhost`, `[::1]` or a `*.ts.net` name (any port); anything else gets 403 `unknown host`. This stops a web page from reaching the server through DNS rebinding. Open it as `http://127.0.0.1:8090`, not under another name.
+The server answers only requests whose `Host` is `127.0.0.1`, `localhost`, `[::1]` or a `*.ts.net` name (any port); anything else gets 403 `unknown host`. This stops a web page from reaching the server through DNS rebinding. Open it as `http://127.0.0.1:<port>`, with the port in `listen` (8080 by default), not under another name.
 
 ## Tailscale Serve
 
@@ -49,6 +49,8 @@ Step by step in `docs/plan/benchmarks/phase2-device.md` (Task 7). In short: turn
 
 ```bash
 tailscale serve --bg http://127.0.0.1:8080
+# Use this HTTP mode only. --tcp and --tls-terminated-tcp add no login
+# header, so the login check cannot tell who is asking (security review S2).
 tailscale serve status        # shows https://<mini-name>.<tailnet>.ts.net
 ```
 

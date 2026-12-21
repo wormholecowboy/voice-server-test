@@ -47,6 +47,11 @@ func CutFirst(s string) (head, rest string, ok bool) {
 	var spans [][]int
 	spans = append(spans, inlineCodeSpan.FindAllStringIndex(s, -1)...)
 	spans = append(spans, linkSpan.FindAllStringIndex(s, -1)...)
+	// An odd backtick count leaves the last one open; everything after it
+	// may be code, so no cut goes there (code review A8).
+	if strings.Count(s, "`")%2 == 1 {
+		spans = append(spans, []int{strings.LastIndex(s, "`"), len(s)})
+	}
 	inSpan := func(i int) bool {
 		for _, sp := range spans {
 			if i >= sp[0] && i < sp[1] {
@@ -55,7 +60,8 @@ func CutFirst(s string) (head, rest string, ok bool) {
 		}
 		return false
 	}
-	// Every break at or past FirstCutMin, by where it starts, then by end.
+	// Every break at or past FirstCutMin, by where it starts. No two
+	// breaks start at the same byte, so that order is total.
 	type cand struct{ at, end int }
 	var cands []cand
 	for _, b := range clauseBreaks {
@@ -69,14 +75,14 @@ func CutFirst(s string) (head, rest string, ok bool) {
 			from = at + 1
 		}
 	}
-	sort.Slice(cands, func(i, j int) bool {
-		if cands[i].at != cands[j].at {
-			return cands[i].at < cands[j].at
-		}
-		return cands[i].end < cands[j].end
-	})
+	sort.Slice(cands, func(i, j int) bool { return cands[i].at < cands[j].at })
 	for _, c := range cands {
 		if inSpan(c.at) {
+			continue
+		}
+		// A dash right after a comma, semicolon or colon is a list bullet,
+		// not a clause break: ", - item" (code review T2).
+		if c.at > 0 && s[c.at] == ' ' && strings.ContainsRune(",;:", rune(s[c.at-1])) {
 			continue
 		}
 		h, r := strings.TrimSpace(s[:c.end]), strings.TrimSpace(s[c.end:])

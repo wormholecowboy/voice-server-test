@@ -127,8 +127,10 @@ func viaTailscale(r *http.Request) bool {
 	if r.Header.Get(funnelHeader) != "" {
 		return true
 	}
+	// net/http stores header keys in canonical form, so a plain prefix
+	// test matches any case the client sent.
 	for k := range r.Header {
-		if strings.HasPrefix(http.CanonicalHeaderKey(k), "Tailscale-User-") {
+		if strings.HasPrefix(k, "Tailscale-User-") {
 			return true
 		}
 	}
@@ -160,7 +162,10 @@ func loginCheck(allowed []string, next http.Handler) http.Handler {
 		var once sync.Once
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if viaTailscale(r) && !(r.URL.Path == "/healthz" && (r.Method == http.MethodGet || r.Method == http.MethodHead)) {
-				once.Do(func() { log.Print("server: refused a request through Tailscale: allowed_logins is empty") })
+				once.Do(func() {
+					log.Printf("server: refused a request through Tailscale (from %q, login %q): allowed_logins is empty; later refusals are not logged",
+						capLog(r.Header.Get("X-Forwarded-For")), capLog(r.Header.Get(LoginHeader)))
+				})
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "not allowed: allowed_logins is empty on the server"})
 				return
 			}
@@ -194,6 +199,14 @@ func loginCheck(allowed []string, next http.Handler) http.Handler {
 }
 
 func normLogin(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+
+// capLog cuts a client-sent value to 128 bytes for the log.
+func capLog(s string) string {
+	if len(s) > 128 {
+		return s[:128]
+	}
+	return s
+}
 
 // HasAllowedLogins reports whether logins holds at least one non-blank login,
 // which is what turns the login check on.

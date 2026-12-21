@@ -41,6 +41,8 @@ In another terminal:
 ```bash
 LOGIN=you@example.com     # your entry in allowed_logins
 H="Tailscale-User-Login: $LOGIN"
+# With an empty allowed_logins, leave out -H "$H": the server refuses any
+# request with a Tailscale header then (security review S2).
 ID=$(curl -s -H "$H" --form-string repo=ernie --form-string text="Say hello in two sentences." \
   "localhost:8080/api/turn?stream=1" | jq -r .runId)
 echo "$ID"                                       # t_..., answered at once (202)
