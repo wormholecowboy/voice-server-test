@@ -35,11 +35,13 @@ The plan and its decisions are in `docs/plan/` (start with `docs/plan/main.md`).
 | `kokoro` | `model`, `voices`, `voice` (`af_heart`) and `speed` |
 | `claude` | `timeout_seconds` per turn, the default `permission_mode` (`acceptEdits` lets Claude edit files in the repo) and `allowed_tools` |
 | `max_upload_mb`, `min_max_volume_db` | upload size limit, and the loudness below which a memo counts as silent |
-| `allowed_logins` | Tailscale logins allowed to use the server. Empty means every device on your tailnet |
+| `allowed_logins` | Tailscale logins allowed to use the server. Empty means only this machine: every request that came through Tailscale Serve or Funnel is refused |
 
 Permission modes per repo: a repo's own `permission_mode` overrides the `claude` one for that repo only. `""` passes no `--permission-mode`, so Claude cannot edit files without asking (and over voice it cannot ask); `"plan"` keeps it to planning.
 
 Once `allowed_logins` is set, local scripts need your login too: `LOGIN=you@example.com ./scripts/phase1-timing.sh`.
+
+The server answers only requests whose `Host` is `127.0.0.1`, `localhost`, `[::1]` or a `*.ts.net` name (any port); anything else gets 403 `unknown host`. This stops a web page from reaching the server through DNS rebinding. Open it as `http://127.0.0.1:8090`, not under another name.
 
 ## Tailscale Serve
 

@@ -191,8 +191,8 @@ func (s *Server) begin() bool {
 	return true
 }
 
-// Handler returns the API routes and the app, behind the login check
-// when allowed_logins is set.
+// Handler returns the API routes and the app, behind the host check, the
+// cross-site guard and the login check.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /", staticHandler())
@@ -206,7 +206,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/turns/{id}/events", s.handleEvents)
 	mux.HandleFunc("GET /api/history", s.handleHistory)
 	mux.HandleFunc("GET /audio/{name}", s.handleAudio)
-	return sameSite(loginCheck(s.cfg.AllowedLogins, mux))
+	return hostCheck(sameSite(loginCheck(s.cfg.AllowedLogins, mux)))
 }
 
 type infoResponse struct {

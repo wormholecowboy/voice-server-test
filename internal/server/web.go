@@ -3,6 +3,7 @@ package server
 import (
 	"log"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -76,6 +77,64 @@ func crossSite(r *http.Request) bool {
 	return true
 }
 
+// hostCheck refuses a request whose Host (or X-Forwarded-Host, when set)
+// is not this machine's loopback name or a Tailscale name (*.ts.net), on
+// any port. This stops DNS rebinding (security review S1): a web page in
+// a browser on the mini can point its own domain at 127.0.0.1, and its
+// requests are then same-origin, carry a login header it set itself, and
+// pass sameSite. The browser still sends that domain as Host. A rebinding
+// domain cannot end in .ts.net, which Tailscale owns. /healthz is checked
+// too.
+func hostCheck(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !allowedHost(r.Host) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "unknown host"})
+			return
+		}
+		if fh := r.Header.Get("X-Forwarded-Host"); fh != "" && !allowedHost(fh) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "unknown host"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// allowedHost reports whether a Host value names this machine: localhost,
+// a loopback address, or a *.ts.net name, with or without a port.
+func allowedHost(h string) bool {
+	h = strings.TrimSpace(h)
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
+	}
+	h = strings.TrimSuffix(strings.ToLower(strings.Trim(h, "[]")), ".")
+	if h == "" {
+		return false
+	}
+	if h == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return strings.HasSuffix(h, ".ts.net") && len(h) > len(".ts.net")
+}
+
+// Tailscale Serve and Funnel add these headers to every request they pass
+// on; a request from this machine itself carries none of them.
+const funnelHeader = "Tailscale-Funnel-Request"
+
+func viaTailscale(r *http.Request) bool {
+	if r.Header.Get(funnelHeader) != "" {
+		return true
+	}
+	for k := range r.Header {
+		if strings.HasPrefix(http.CanonicalHeaderKey(k), "Tailscale-User-") {
+			return true
+		}
+	}
+	return false
+}
+
 // maxLoggedLogins caps how many refused logins are remembered for the log,
 // so random headers from a local process cannot grow memory without limit.
 const maxLoggedLogins = 100
@@ -84,9 +143,12 @@ const maxLoggedLogins = 100
 const LoginHeader = "Tailscale-User-Login"
 
 // loginCheck lets through only requests whose Tailscale login is in
-// allowed. An empty list means no check. GET and HEAD on the exact path
-// /healthz stay open. It never wraps the ResponseWriter, so handlers keep
-// http.Flusher and http.ResponseController.
+// allowed. GET and HEAD on the exact path /healthz stay open. With an
+// empty list it fails closed for the tailnet (security review S2): only a
+// request from this machine itself, which carries no Tailscale header,
+// gets in, so desktop testing at 127.0.0.1 works and nothing that came
+// through Serve or Funnel does. It never wraps the ResponseWriter, so
+// handlers keep http.Flusher and http.ResponseController.
 func loginCheck(allowed []string, next http.Handler) http.Handler {
 	set := map[string]bool{}
 	for _, l := range allowed {
@@ -95,7 +157,15 @@ func loginCheck(allowed []string, next http.Handler) http.Handler {
 		}
 	}
 	if len(set) == 0 {
-		return next
+		var once sync.Once
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if viaTailscale(r) && !(r.URL.Path == "/healthz" && (r.Method == http.MethodGet || r.Method == http.MethodHead)) {
+				once.Do(func() { log.Print("server: refused a request through Tailscale: allowed_logins is empty") })
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "not allowed: allowed_logins is empty on the server"})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
 	}
 	var mu sync.Mutex
 	logged := map[string]bool{}

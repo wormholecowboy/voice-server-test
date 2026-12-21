@@ -90,3 +90,37 @@ func TestCutFirstMarksAndSpaces(t *testing.T) {
 		t.Errorf("two commas: %q | %q | %v", h, r, ok)
 	}
 }
+
+// A break inside inline code or a Markdown link is skipped, and so is one
+// before a list, quote or heading marker; the next usable break is taken.
+func TestCutFirstSkipsSpansAndMarkers(t *testing.T) {
+	cases := []struct {
+		name, in, head, rest string
+		ok                   bool
+	}{
+		{"comma inside inline code",
+			"I changed the call to `ReadAll(r, n)` in the handler, so the upload is now read in one go before it answers.",
+			"I changed the call to `ReadAll(r, n)` in the handler,", "so the upload is now read in one go before it answers.", true},
+		{"comma inside link text",
+			"I changed the code in [the handler, and its tests](https://github.com/x/y/pull/12), so the upload is read once now.",
+			"I changed the code in [the handler, and its tests](https://github.com/x/y/pull/12),", "so the upload is read once now.", true},
+		{"only break is inside code",
+			"The slow part is the call to `ReadAll(r, n)` which reads the whole upload into memory before anything runs.",
+			"The slow part is the call to `ReadAll(r, n)` which reads the whole upload into memory before anything runs.", "", false},
+		{"break before a list number",
+			"There are two parts to the turn handler: 1) the upload is read whole, and then the stages run in order.",
+			"There are two parts to the turn handler: 1) the upload is read whole,", "and then the stages run in order.", true},
+		{"break before a quote",
+			"I found the line in the server notes, > 80 percent of the time goes to Claude, and the rest is speech work.",
+			"I found the line in the server notes, > 80 percent of the time goes to Claude,", "and the rest is speech work.", true},
+		{"break before a heading mark",
+			"The answer is in the plan under the section: # Task 11 covers the first clip and how it gets cut early.",
+			"The answer is in the plan under the section: # Task 11 covers the first clip and how it gets cut early.", "", false},
+	}
+	for _, c := range cases {
+		head, rest, ok := CutFirst(c.in)
+		if head != c.head || rest != c.rest || ok != c.ok {
+			t.Errorf("%s:\n got  %q | %q | %v\n want %q | %q | %v", c.name, head, rest, ok, c.head, c.rest, c.ok)
+		}
+	}
+}

@@ -1,6 +1,6 @@
 # Security review of the whole app, 2026-12-20
 
-Asked by Brian ("run a security review on the entire app as well"). Whole tree reviewed by hand: cmd/, internal/, web/, tts/, scripts/, deploy/, testdata and git history (the `security-review` skill could not run: this checkout has no `origin/HEAD`). **Nothing is fixed yet:** security fixes wait for Brian's OK.
+Asked by Brian ("run a security review on the entire app as well"). Whole tree reviewed by hand: cmd/, internal/, web/, tts/, scripts/, deploy/, testdata and git history (the `security-review` skill could not run: this checkout has no `origin/HEAD`). **Status:** S1 and S2 fixed 2026-12-21 on Brian's "Yes to both" (not code reviewed yet). S3-S12 left for later, as he asked.
 
 **Counts:** 0C/0H/2M 4L/6I. Locked decisions (acceptEdits, Tailscale login as the only auth, turn-based design) are not findings; weaknesses in how they are enforced are.
 

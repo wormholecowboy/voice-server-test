@@ -130,7 +130,7 @@ func loginsCheck(logins []string) func(context.Context) (string, error) {
 			}
 		}
 		if n == 0 {
-			return "", warning{"empty, so any device on the tailnet can use the server (set allowed_logins before tailscale serve)"}
+			return "", warning{"empty, so only this machine can use the server and requests through Tailscale Serve are refused (set allowed_logins before tailscale serve)"}
 		}
 		return fmt.Sprintf("%d login(s)", n), nil
 	}

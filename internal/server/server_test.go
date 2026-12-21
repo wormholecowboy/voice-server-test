@@ -612,7 +612,83 @@ func TestLoginCheckOffWhenEmpty(t *testing.T) {
 	}
 	e := newEnv(t, failSpeaker{}) // no allowed_logins
 	if code, _ := get(t, e.srv.URL+"/api/repos"); code != 200 {
-		t.Errorf("no list but %d", code)
+		t.Errorf("no list, a local request, but %d", code)
+	}
+	// With no list, anything that came through Tailscale Serve or Funnel is
+	// refused (security review S2); /healthz stays open.
+	do := func(method, path string, hdr map[string]string) int {
+		req, _ := http.NewRequest(method, e.srv.URL+path, nil)
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	for _, c := range []struct {
+		name, method, path string
+		hdr                map[string]string
+		want               int
+	}{
+		{"Serve login", "GET", "/api/repos", map[string]string{LoginHeader: "stranger@github"}, 403},
+		{"Serve name only", "GET", "/", map[string]string{"Tailscale-User-Name": "Stranger"}, 403},
+		{"Funnel", "GET", "/api/repos", map[string]string{"Tailscale-Funnel-Request": "?1"}, 403},
+		{"a turn through Serve", "POST", "/api/repos/ernie/new-session", map[string]string{LoginHeader: "stranger@github"}, 403},
+		{"health through Serve", "GET", "/healthz", map[string]string{LoginHeader: "stranger@github"}, 200},
+		{"local, no header", "GET", "/", nil, 200},
+	} {
+		if got := do(c.method, c.path, c.hdr); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// Only loopback names and *.ts.net names get in, on any port (security
+// review S1: DNS rebinding puts another domain on 127.0.0.1).
+func TestHostCheck(t *testing.T) {
+	e := newEnv(t, failSpeaker{})
+	do := func(method, path, host string, hdr map[string]string) int {
+		req, _ := http.NewRequest(method, e.srv.URL+path, nil)
+		req.Host = host
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	same := map[string]string{"Sec-Fetch-Site": "same-origin"}
+	for _, c := range []struct {
+		name, method, path, host string
+		hdr                      map[string]string
+		want                     int
+	}{
+		{"127.0.0.1 with port", "GET", "/api/repos", "127.0.0.1:8090", nil, 200},
+		{"localhost", "GET", "/api/repos", "localhost:8090", nil, 200},
+		{"LOCALHOST, no port", "GET", "/api/repos", "LOCALHOST", nil, 200},
+		{"::1", "GET", "/api/repos", "[::1]:8090", nil, 200},
+		{"127.1.2.3", "GET", "/api/repos", "127.1.2.3:8090", nil, 200},
+		{"ts.net name", "GET", "/api/repos", "mini.tail1234.ts.net", nil, 200},
+		{"ts.net name, trailing dot", "GET", "/api/repos", "mini.tail1234.ts.net.:443", nil, 200},
+		{"Serve: local Host, ts.net forwarded", "GET", "/api/repos", "127.0.0.1:8090", map[string]string{"X-Forwarded-Host": "mini.tail1234.ts.net"}, 200},
+		{"rebinding: same-origin POST", "POST", "/api/repos/ernie/new-session", "rebind.evil.example:8090", same, 403},
+		{"rebinding: read repos", "GET", "/api/repos", "rebind.evil.example:8090", same, 403},
+		{"rebinding: health", "GET", "/healthz", "rebind.evil.example:8090", nil, 403},
+		{"a name that only contains ts.net", "GET", "/api/repos", "ts.net.evil.example", nil, 403},
+		{"bare ts.net", "GET", "/api/repos", "ts.net", nil, 403},
+		{"evilts.net", "GET", "/api/repos", "evilts.net", nil, 403},
+		{"LAN address", "GET", "/api/repos", "192.168.1.20:8090", nil, 403},
+		{"forwarded host from a page", "GET", "/api/repos", "127.0.0.1:8090", map[string]string{"X-Forwarded-Host": "rebind.evil.example"}, 403},
+	} {
+		if got := do(c.method, c.path, c.host, c.hdr); got != c.want {
+			t.Errorf("%s (Host %q): %d, want %d", c.name, c.host, got, c.want)
+		}
 	}
 }
 
@@ -707,6 +783,7 @@ func TestRefusedLoginLogCapped(t *testing.T) {
 	for i := 0; i < maxLoggedLogins+50; i++ {
 		for j := 0; j < 2; j++ { // the same login twice is logged once
 			req := httptest.NewRequest("GET", "/api/repos", nil)
+			req.Host = "127.0.0.1:8090" // httptest's default example.com is refused by the host check
 			req.Header.Set(LoginHeader, fmt.Sprintf("x%d@example.com", i))
 			h.ServeHTTP(httptest.NewRecorder(), req)
 		}

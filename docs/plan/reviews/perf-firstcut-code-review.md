@@ -22,7 +22,11 @@ R3 found only low and nit items, so the review stopped there; they are fixed too
 - Docs and comments (A5, A6 bytes not characters, A9, A10 build note, A11, A12, R3 F2-F4).
 - Tests: thresholds pinned with literals (80/25/15), every break mark, two commas, padding, rest to the front of the queue, raw vs cleaned clip text, a failing cut first clip, a head that cleans to empty, multi-line dash endings, JSON errors checked.
 
-## Open (Brian decides)
+## Decided 2026-12-21 (Brian: "Yes to both"), built
+
+A2 and A3 done with the suggested defaults: `CutFirst` skips a break inside inline code or a Markdown link and one followed by a list number, bullet, `>` or `#`, and takes the next usable break. A7 left as is (lengths on raw Markdown).
+
+## Were open
 
 - **A2 (medium, judgment):** a break inside inline code or a Markdown link splits the pair, so `SpeechText` no longer removes the marks and Kokoro can read a URL or backticks aloud. Suggested default: skip breaks inside `` `…` `` and `[…](…)`.
 - **A3 (low, judgment):** a break just before a list number, `>`, `#` or bullet makes `SpeechText` drop that marker from the rest ("1)" is lost). Suggested default: skip such breaks.

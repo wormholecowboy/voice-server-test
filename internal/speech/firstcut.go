@@ -1,6 +1,10 @@
 package speech
 
-import "strings"
+import (
+	"regexp"
+	"sort"
+	"strings"
+)
 
 // A first sentence longer than FirstCutOver bytes is cut in two for TTS
 // (perf plan Task 11, F7): Kokoro takes about 0.24 s per second of audio
@@ -19,31 +23,71 @@ const (
 // pause, not as the end of a sentence.
 var clauseBreaks = []string{", ", "; ", ": ", " – ", " — ", " - "}
 
-// CutFirst cuts a long first sentence at its first clause break. ok is
-// false, and s comes back trimmed but uncut, when s is short or has no
-// break in range. Lengths are in bytes of the raw text.
+// Spans a cut must not split: SpeechText removes their Markdown marks only
+// while each pair is whole, so a cut inside one would make Kokoro read
+// backticks or a link's address aloud (code review A2).
+var (
+	inlineCodeSpan = regexp.MustCompile("`[^`]*`")
+	linkSpan       = regexp.MustCompile(`\[[^\]]+\]\([^)]*\)`)
+	// A rest that starts like a list item, quote or heading would lose
+	// that start to SpeechText's line-start rules (code review A3).
+	lineMarker = regexp.MustCompile(`^(?:\d+[.)]\s|[-*+]\s|>|#)`)
+)
+
+// CutFirst cuts a long first sentence at its first clause break that is
+// not inside inline code or a Markdown link and is not followed by a list,
+// quote or heading marker. ok is false, and s comes back trimmed but
+// uncut, when s is short, has no such break in range, or the rest after it
+// would be under FirstCutRest. Lengths are in bytes of the raw text.
 func CutFirst(s string) (head, rest string, ok bool) {
 	s = strings.TrimSpace(s)
 	if len(s) <= FirstCutOver {
 		return s, "", false
 	}
-	cut := -1
+	var spans [][]int
+	spans = append(spans, inlineCodeSpan.FindAllStringIndex(s, -1)...)
+	spans = append(spans, linkSpan.FindAllStringIndex(s, -1)...)
+	inSpan := func(i int) bool {
+		for _, sp := range spans {
+			if i >= sp[0] && i < sp[1] {
+				return true
+			}
+		}
+		return false
+	}
+	// Every break at or past FirstCutMin, by where it starts, then by end.
+	type cand struct{ at, end int }
+	var cands []cand
 	for _, b := range clauseBreaks {
-		i := strings.Index(s[FirstCutMin:], b)
-		if i < 0 {
+		for from := FirstCutMin; from < len(s); {
+			i := strings.Index(s[from:], b)
+			if i < 0 {
+				break
+			}
+			at := from + i
+			cands = append(cands, cand{at, at + len(strings.TrimRight(b, " "))})
+			from = at + 1
+		}
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].at != cands[j].at {
+			return cands[i].at < cands[j].at
+		}
+		return cands[i].end < cands[j].end
+	})
+	for _, c := range cands {
+		if inSpan(c.at) {
 			continue
 		}
-		end := FirstCutMin + i + len(strings.TrimRight(b, " "))
-		if cut < 0 || end < cut {
-			cut = end
+		h, r := strings.TrimSpace(s[:c.end]), strings.TrimSpace(s[c.end:])
+		if lineMarker.MatchString(r) {
+			continue
 		}
+		if len(r) < FirstCutRest {
+			// Every later break leaves an even shorter rest.
+			return s, "", false
+		}
+		return h, r, true
 	}
-	if cut < 0 {
-		return s, "", false
-	}
-	head, rest = strings.TrimSpace(s[:cut]), strings.TrimSpace(s[cut:])
-	if len(rest) < FirstCutRest {
-		return s, "", false
-	}
-	return head, rest, true
+	return s, "", false
 }

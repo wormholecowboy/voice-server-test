@@ -26,7 +26,7 @@ Open http://localhost:8089 in Safari or Chrome on the Mac, allow the mic, hold t
    ./voiceserver doctor          # expect "PASS  allowed logins: 1 login(s)"
    ./voiceserver serve           # leave running (launchd comes in Phase 3)
    ```
-   If `allowed_logins` is empty, `doctor` prints a WARN and `serve` logs a warning, because then any device on your tailnet can use the server.
+   If `allowed_logins` is empty, `doctor` prints a WARN and `serve` logs a warning: then only the mini itself can use the server, and every request through Tailscale Serve gets 403 `not allowed: allowed_logins is empty on the server`.
 5. In another terminal:
    ```bash
    tailscale serve --bg http://127.0.0.1:8080     # the port in config "listen"
