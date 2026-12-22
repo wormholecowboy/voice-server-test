@@ -747,6 +747,11 @@ func TestHostCheck(t *testing.T) {
 		{"A5: Host list", "GET", "/api/repos", "evil.example,mini.tail1234.ts.net", nil, 403},
 		{"empty forwarded host", "GET", "/api/repos", "127.0.0.1:8090", map[string]string{"X-Forwarded-Host": ""}, 403},
 		{"F2: forwarded host with ';'", "GET", "/api/repos", "127.0.0.1:8090", map[string]string{"X-Forwarded-Host": "evil.example;mini.tail1234.ts.net"}, 403},
+		// net/http checks Host bytes but not X-Forwarded-Host bytes, so the
+		// ASCII check is the only guard here.
+		{"F2: forwarded host with a Kelvin sign", "GET", "/api/repos", "127.0.0.1:8090", map[string]string{"X-Forwarded-Host": "mini\u212a.tail1234.ts.net"}, 403},
+		{"F2: Host with a word for a port", "GET", "/api/repos", "mini.tail1234.ts.net:abc", nil, 403},
+		{"F2: Host with IPv4 in brackets", "GET", "/api/repos", "[127.0.0.1]:8090", nil, 403},
 	} {
 		if got := do(c.method, c.path, c.host, c.hdr); got != c.want {
 			t.Errorf("%s (Host %q): %d, want %d", c.name, c.host, got, c.want)
@@ -757,6 +762,10 @@ func TestHostCheck(t *testing.T) {
 // allowedHost takes one real host name and nothing else (review F2).
 func TestAllowedHost(t *testing.T) {
 	long := strings.Repeat("a", 63)
+	longest := strings.Repeat(long+".", 3) + strings.Repeat("c", 54) + ".ts.net" // 253 bytes
+	if len(longest) != 253 {
+		t.Fatalf("longest is %d bytes", len(longest))
+	}
 	for _, c := range []struct {
 		h    string
 		want bool
@@ -773,6 +782,22 @@ func TestAllowedHost(t *testing.T) {
 		{"mini.tail1234.ts.net.:443", true},
 		{"mini-1.tail-ab.ts.net:443", true},
 		{long + ".tail1234.ts.net", true},
+		{longest, true},
+		{longest + ".", true},
+		{"Mini.Tail1234.TS.NET:443", true},
+		{"mini.tail1234.ts.net:65535", true},
+		{"mini.tail1234.ts.net:0", false},
+		{"mini.tail1234.ts.net:65536", false},
+		{"mini.tail1234.ts.net:99999", false},
+		{"mini.tail1234.ts.net:00443", false},
+		{"mini.tail1234.ts.net:+443", false},
+		{"mini\u212a.tail1234.ts.net", false}, // Kelvin sign lowers to 'k'
+		{"\u00a0mini.tail1234.ts.net", false}, // no-break space
+		{"::1", false},
+		{"::ffff:7f00:1", false},
+		{"[::1]:", false},
+		{"127.0.0.1.", false},
+		{"127.0.0.1.:8090", false},
 		{"", false},
 		{"ts.net", false},
 		{".ts.net", false},
@@ -802,6 +827,26 @@ func TestAllowedHost(t *testing.T) {
 	} {
 		if got := allowedHost(c.h); got != c.want {
 			t.Errorf("allowedHost(%q) = %v, want %v", c.h, got, c.want)
+		}
+	}
+}
+
+// normHost returns "" for anything that is not one host, and
+// nonLocalReason then calls the request not local (review F2).
+func TestNormHostRefusesMalformed(t *testing.T) {
+	for _, h := range []string{"[mini:ts.net]", "[localhost]", "[127.0.0.1]:8090", "localhost:abc", "::1", "127.0.0.1.", "[::1", "", "localhost x"} {
+		if got := normHost(h); got != "" {
+			t.Errorf("normHost(%q) = %q, want empty", h, got)
+		}
+		r := httptest.NewRequest("GET", "/api/repos", nil)
+		r.Host = h
+		if nonLocalReason(r) == "" {
+			t.Errorf("nonLocalReason with Host %q: local, want refused", h)
+		}
+	}
+	for h, want := range map[string]string{"[::1]:8090": "::1", "LOCALHOST.:8090": "localhost", "127.1.2.3": "127.1.2.3"} {
+		if got := normHost(h); got != want {
+			t.Errorf("normHost(%q) = %q, want %q", h, got, want)
 		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -81,8 +82,8 @@ func crossSite(r *http.Request) bool {
 }
 
 // hostCheck refuses a request whose Host (or X-Forwarded-Host, when set)
-// is not this machine's loopback name or a Tailscale name (*.ts.net), on
-// any port. This stops DNS rebinding (security review S1): a web page in
+// is not this machine's loopback name or a Tailscale name (*.ts.net),
+// with an optional port 1-65535. This stops DNS rebinding (security review S1): a web page in
 // a browser on the mini can point its own domain at 127.0.0.1, and its
 // requests are then same-origin, carry a login header it set itself, and
 // pass sameSite. The browser still sends that domain as Host. A rebinding
@@ -129,12 +130,21 @@ func allowedHost(h string) bool {
 var tsName = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net$`)
 
 // normHost drops the port, IPv6 brackets, case and a trailing dot from a
-// Host value, and returns "" for a value that is not one host: a port that
-// is not a number, or brackets around anything but an IPv6 address.
-// hostCheck and loginCheck both read hosts through it, so they agree on
-// what counts as this machine.
+// Host value, and returns "" for a value that is not one host: a byte that
+// is outside '!'..'~' (a space, a control byte or non-ASCII), a port that
+// is not 1 to 65535, an IPv6 address
+// without brackets, brackets around anything else, or a trailing dot on
+// an IP address. hostCheck and loginCheck both read hosts through it, so
+// they agree on what counts as this machine.
 func normHost(h string) string {
-	h = strings.TrimSpace(h)
+	h = strings.Trim(h, " \t")
+	// ASCII only, so no Unicode case folding (the Kelvin sign lowers to
+	// 'k') or Unicode space can change the name (review F2).
+	for i := 0; i < len(h); i++ {
+		if h[i] < 0x21 || h[i] > 0x7e {
+			return ""
+		}
+	}
 	bracketed := strings.HasPrefix(h, "[")
 	if host, port, err := net.SplitHostPort(h); err == nil {
 		if !isPort(port) {
@@ -144,29 +154,32 @@ func normHost(h string) string {
 	} else if bracketed && strings.HasSuffix(h, "]") {
 		h = h[1 : len(h)-1]
 	}
-	if bracketed {
-		if net.ParseIP(h) == nil || !strings.Contains(h, ":") {
+	// Brackets go with a ':' (IPv6) and a ':' needs brackets.
+	if bracketed != strings.Contains(h, ":") || bracketed && net.ParseIP(h) == nil {
+		return ""
+	}
+	h = strings.ToLower(h)
+	if strings.HasSuffix(h, ".") {
+		h = h[:len(h)-1]
+		if net.ParseIP(h) != nil {
 			return ""
 		}
 	}
-	return strings.TrimSuffix(strings.ToLower(h), ".")
+	return h
 }
 
-// isPort reports whether p is a decimal port number, 1 to 5 digits.
+// isPort reports whether p is a decimal port, 1 to 65535, with no sign or
+// leading zero.
 func isPort(p string) bool {
-	if p == "" || len(p) > 5 {
+	if p == "" || p[0] < '1' || p[0] > '9' {
 		return false
 	}
-	for _, c := range p {
-		if c < '0' || c > '9' {
-			return false
-		}
-	}
-	return true
+	n, err := strconv.Atoi(p)
+	return err == nil && n <= 65535
 }
 
 // isLoopbackHost reports whether a normHost value is localhost or a
-// loopback address (127.0.0.0/8, ::1).
+// loopback address (127.0.0.0/8, ::1, or IPv4-mapped ::ffff:127.x.x.x).
 func isLoopbackHost(h string) bool {
 	if h == "localhost" {
 		return true

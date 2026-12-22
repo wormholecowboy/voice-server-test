@@ -99,3 +99,23 @@ exact 403 bodies, more loopback Host rows, a local Host behind a proxy with
 X-Forwarded-Host, the empty X-Forwarded-Host case, the logged header reason,
 and the integration A5 case with the evil name first. Each was mutation
 tested.
+
+## F2 fix and its review (commit bf783a6 and the follow-up, 2026-12-22)
+
+Brian: "Fix F2", "Review when done". `allowedHost` takes only a loopback IP
+(127.0.0.0/8, ::1, IPv4-mapped), localhost or a DNS name under ts.net
+(labels of a-z, 0-9 and '-', at most 253 bytes). `normHost` refuses a byte
+outside '!'..'~', a port outside 1-65535 (no sign or leading zero), an
+unbracketed IPv6 address, brackets around anything else and a trailing dot
+on an IP address.
+
+- app R1: 0C/0H/0M 1L/3N
+- app R2: 0C/0H/0M 0L/1N
+- security: 0C/0H/0M 0L/0N (new; it confirmed the non-ASCII item)
+- tests R1: 0C/0H/0M 2L/2N
+- tests R2: 0C/0H/0M 0L/1N
+- app R3 (fix review): 0C/0H/0M 0L/3N
+- tests R3 (fix review): 0C/0H/0M 1L/2N
+
+All fixed. The fix review found only low and nit items, so the review stops
+there. Each new check was mutation tested.
