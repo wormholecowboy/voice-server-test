@@ -652,7 +652,7 @@ func TestHostAndEmptyLoginCheck(t *testing.T) {
 	noID := map[string]string{"Host": "mini.tail1234.ts.net", "X-Forwarded-For": "100.64.0.7", "X-Forwarded-Host": "mini.tail1234.ts.net"}
 	wantJSON(t, s.get("/api/repos", noID), 403, `{"error":"not allowed: allowed_logins is empty on the server"}`)
 	// Review A5: a list in X-Forwarded-Host is refused.
-	wantJSON(t, s.get("/api/repos", map[string]string{"X-Forwarded-Host": "mini.tail1234.ts.net,rebind.evil.example"}), 403, `{"error":"unknown host"}`)
+	wantJSON(t, s.get("/api/repos", map[string]string{"X-Forwarded-Host": "rebind.evil.example,mini.tail1234.ts.net"}), 403, `{"error":"unknown host"}`)
 	if r := s.get("/healthz", serve); r.status != 200 {
 		t.Errorf("healthz through Serve: %d", r.status)
 	}

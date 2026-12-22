@@ -614,8 +614,11 @@ func TestLoginCheckEmptyRefusesTailscale(t *testing.T) {
 	if code, _ := get(t, e.srv.URL+"/api/repos"); code != 200 {
 		t.Errorf("no list, a local request, but %d", code)
 	}
-	// With no list, anything that came through Tailscale Serve or Funnel is
-	// refused (security review S2); /healthz stays open.
+	// With no list, only a plain local request gets in: a loopback Host and
+	// no X-Forwarded-*, Forwarded or Tailscale-* header (security review
+	// S2, review A1); /healthz stays open. A refusal must be the login
+	// check's own, not the host check's.
+	const emptyList = `{"error":"not allowed: allowed_logins is empty on the server"}`
 	do := func(method, path string, hdr map[string]string) int {
 		req, _ := http.NewRequest(method, e.srv.URL+path, nil)
 		for k, v := range hdr {
@@ -629,11 +632,15 @@ func TestLoginCheckEmptyRefusesTailscale(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		if resp.StatusCode == 403 && strings.TrimSpace(string(body)) != emptyList {
+			t.Errorf("%s %s %v: 403 from another check: %s", method, path, hdr, body)
+		}
 		return resp.StatusCode
 	}
 	// A lowercase key on the wire still counts: net/http stores header
-	// keys in canonical form, which the prefix test in viaTailscale needs.
+	// keys in canonical form, which the prefix test in nonLocalReason needs.
 	raw, _ := http.NewRequest("GET", e.srv.URL+"/api/repos", nil)
 	raw.Header["tailscale-user-login"] = []string{"stranger@github"}
 	if resp, err := http.DefaultClient.Do(raw); err != nil {
@@ -663,13 +670,17 @@ func TestLoginCheckEmptyRefusesTailscale(t *testing.T) {
 		// A1: Serve requests that carry no identity header (a tagged
 		// device, a failed WhoIs) are still refused.
 		{"Serve, no identity", "GET", "/api/repos", map[string]string{"Host": "mini.tail1234.ts.net", "X-Forwarded-For": "100.64.0.7", "X-Forwarded-Host": "mini.tail1234.ts.net", "X-Forwarded-Proto": "https"}, 403},
-		{"ts.net Host only (TCP mode)", "GET", "/api/repos", map[string]string{"Host": "mini.tail1234.ts.net"}, 403},
+		{"ts.net Host, no headers", "GET", "/api/repos", map[string]string{"Host": "mini.tail1234.ts.net"}, 403},
 		{"local Host, X-Forwarded-For", "GET", "/api/repos", map[string]string{"X-Forwarded-For": "100.64.0.7"}, 403},
 		{"local Host, Forwarded", "GET", "/api/repos", map[string]string{"Forwarded": "for=100.64.0.7"}, 403},
 		{"local Host, other Tailscale header", "GET", "/api/repos", map[string]string{"Tailscale-Headers-Info": "x"}, 403},
 		{"health, Serve with no identity", "GET", "/healthz", map[string]string{"Host": "mini.tail1234.ts.net", "X-Forwarded-For": "100.64.0.7"}, 200},
 		{"localhost Host", "GET", "/api/repos", map[string]string{"Host": "localhost:8090"}, 200},
 		{"[::1] Host", "GET", "/api/repos", map[string]string{"Host": "[::1]:8090"}, 200},
+		{"[::1] Host, no port", "GET", "/api/repos", map[string]string{"Host": "[::1]"}, 200},
+		{"LOCALHOST Host", "GET", "/api/repos", map[string]string{"Host": "LOCALHOST:8090"}, 200},
+		{"localhost. Host", "GET", "/api/repos", map[string]string{"Host": "localhost.:8090"}, 200},
+		{"127.1.2.3 Host", "GET", "/api/repos", map[string]string{"Host": "127.1.2.3:8090"}, 200},
 		{"Serve login", "GET", "/api/repos", map[string]string{LoginHeader: "stranger@github"}, 403},
 		{"Serve name only", "GET", "/", map[string]string{"Tailscale-User-Name": "Stranger"}, 403},
 		{"Funnel", "GET", "/api/repos", map[string]string{"Tailscale-Funnel-Request": "?1"}, 403},
@@ -688,8 +699,8 @@ func TestLoginCheckEmptyRefusesTailscale(t *testing.T) {
 func TestHostCheck(t *testing.T) {
 	e := newEnv(t, failSpeaker{})
 	// 200 means the host check let it through: with no allowed_logins, a
-	// ts.net Host or a forwarded header then gets the login check's 403
-	// (review A1), which TestLoginCheckEmptyRefusesTailscale covers.
+	// ts.net Host or a forwarded header then gets the login check's exact
+	// 403 (review A1), which TestLoginCheckEmptyRefusesTailscale covers.
 	do := func(method, path, host string, hdr map[string]string) int {
 		req, _ := http.NewRequest(method, e.srv.URL+path, nil)
 		req.Host = host
@@ -702,7 +713,7 @@ func TestHostCheck(t *testing.T) {
 		}
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode == 403 && !strings.Contains(string(body), "unknown host") {
+		if resp.StatusCode == 403 && strings.TrimSpace(string(body)) == `{"error":"not allowed: allowed_logins is empty on the server"}` {
 			return 200
 		}
 		return resp.StatusCode
@@ -734,6 +745,7 @@ func TestHostCheck(t *testing.T) {
 		{"A5: forwarded host list", "GET", "/api/repos", "127.0.0.1:8090", map[string]string{"X-Forwarded-Host": "rebind.evil.example, mini.tail1234.ts.net"}, 403},
 		{"A5: forwarded host with a space", "GET", "/api/repos", "127.0.0.1:8090", map[string]string{"X-Forwarded-Host": "evil mini.tail1234.ts.net"}, 403},
 		{"A5: Host list", "GET", "/api/repos", "evil.example,mini.tail1234.ts.net", nil, 403},
+		{"empty forwarded host", "GET", "/api/repos", "127.0.0.1:8090", map[string]string{"X-Forwarded-Host": ""}, 403},
 	} {
 		if got := do(c.method, c.path, c.host, c.hdr); got != c.want {
 			t.Errorf("%s (Host %q): %d, want %d", c.name, c.host, got, c.want)
@@ -771,7 +783,8 @@ func TestCrossSiteRefused(t *testing.T) {
 		{"old browser, null origin", map[string]string{"Origin": "null"}, 403},
 		{"old browser, own origin", map[string]string{"Origin": "http://" + host}, 200},
 		// A Serve-shaped POST needs an allowed login now (review A1):
-		// TestServeShapedRequest covers it.
+		// TestServeShapedRequest covers it, also with a local Host and the
+		// ts.net name only in X-Forwarded-Host.
 	}
 	for _, c := range cases {
 		if got := send(c.hdr); got != c.want {
@@ -829,18 +842,22 @@ func TestServeShapedRequest(t *testing.T) {
 	cfg := &config.Config{DataDir: t.TempDir(), Repos: []config.Repo{{ID: "ernie", Path: t.TempDir()}},
 		AllowedLogins: []string{"brian@example.com"}}
 	h := New(cfg, failSpeaker{}).Handler()
+	const ts = "mini.tail1234.ts.net"
 	for _, c := range []struct {
-		name, method, path, login string
-		allowed                   bool
+		name, method, path, host, login string
+		allowed                         bool
 	}{
-		{"read, allowed login", "GET", "/api/repos", "brian@example.com", true},
-		{"read, other login", "GET", "/api/repos", "mallory@example.com", false},
+		{"read, allowed login", "GET", "/api/repos", ts, "brian@example.com", true},
+		{"read, other login", "GET", "/api/repos", ts, "mallory@example.com", false},
 		// The app's own POST: sameSite, hostCheck and loginCheck together.
-		{"POST, allowed login", "POST", "/api/repos/ernie/new-session", "brian@example.com", true},
-		{"POST, other login", "POST", "/api/repos/ernie/new-session", "mallory@example.com", false},
+		{"POST, allowed login", "POST", "/api/repos/ernie/new-session", ts, "brian@example.com", true},
+		{"POST, other login", "POST", "/api/repos/ernie/new-session", ts, "mallory@example.com", false},
+		// A proxy that keeps the local address in Host: crossSite then
+		// matches Origin with X-Forwarded-Host.
+		{"POST, local Host, allowed login", "POST", "/api/repos/ernie/new-session", "127.0.0.1:8090", "brian@example.com", true},
 	} {
 		req := httptest.NewRequest(c.method, c.path, nil)
-		req.Host = "mini.tail1234.ts.net"
+		req.Host = c.host
 		req.Header.Set("X-Forwarded-Host", "mini.tail1234.ts.net")
 		req.Header.Set("X-Forwarded-For", "100.64.0.7")
 		req.Header.Set("X-Forwarded-Proto", "https")
@@ -856,8 +873,8 @@ func TestServeShapedRequest(t *testing.T) {
 	}
 }
 
-// With an empty list, the refusal of a Tailscale request is logged once,
-// with where it came from, however many follow.
+// With an empty list, the refusal of a request not made straight from
+// this machine is logged once, with why and where it came from.
 func TestEmptyListRefusalLoggedOnce(t *testing.T) {
 	cfg := &config.Config{DataDir: t.TempDir(), Repos: []config.Repo{{ID: "ernie", Path: t.TempDir()}}}
 	var buf bytes.Buffer
@@ -878,6 +895,22 @@ func TestEmptyListRefusalLoggedOnce(t *testing.T) {
 	out := buf.String()
 	if n := strings.Count(out, "allowed_logins is empty"); n != 1 {
 		t.Errorf("logged the refusal %d times, want 1:\n%s", n, out)
+	}
+	if !strings.Contains(out, `Host "mini.tail1234.ts.net"`) {
+		t.Errorf("log line does not say why:\n%s", out)
+	}
+	// A local Host with proxy headers: the reason names the first header
+	// in sorted order, the same on every run.
+	buf.Reset()
+	h = New(cfg, failSpeaker{}).Handler()
+	req := httptest.NewRequest("GET", "/api/repos", nil)
+	req.Host = "127.0.0.1:8090"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("X-Forwarded-For", "100.64.0.7")
+	req.Header.Set("Tailscale-Headers-Info", "x")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if !strings.Contains(buf.String(), `header "Tailscale-Headers-Info"`) {
+		t.Errorf("log line does not name the header:\n%s", buf.String())
 	}
 	if !strings.Contains(out, `"100.64.0.7"`) || !strings.Contains(out, `"`+strings.Repeat("x", 128)+`"`) {
 		t.Errorf("log line lacks the address or keeps more than 128 bytes of the login:\n%s", out)

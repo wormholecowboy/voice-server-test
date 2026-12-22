@@ -490,7 +490,7 @@ function errorText(err) {
     // The server's own 403 reasons (security review S1 and S2) need other
     // steps than a refused login does.
     if (err.message === 'unknown host') return 'Open the app at 127.0.0.1, localhost or its ts.net name';
-    if (err.message.includes('allowed_logins is empty')) return 'Add your Tailscale login to allowed_logins on the server';
+    if (err.message.includes('allowed_logins is empty')) return 'Add your Tailscale login to allowed_logins on the server, or open the app straight at 127.0.0.1 with no proxy';
     if (err.message === 'cross-site request refused') return 'Open the app from its own address';
     return 'This Tailscale login is not allowed';
   }

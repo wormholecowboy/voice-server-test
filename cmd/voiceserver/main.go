@@ -134,7 +134,7 @@ func serve(args []string) int {
 	log.Printf("Kokoro ready in %.1fs", time.Since(start).Seconds())
 
 	if !server.HasAllowedLogins(cfg.AllowedLogins) {
-		log.Print("allowed_logins is empty: only this machine can use the server; requests through Tailscale Serve are refused until you set it")
+		log.Print("allowed_logins is empty: only this machine can use the server; requests through Tailscale Serve in HTTP mode are refused until you set it; never use serve --tcp or --tls-terminated-tcp")
 	}
 	srv := server.New(cfg, sidecar)
 	hs := srv.HTTPServer()

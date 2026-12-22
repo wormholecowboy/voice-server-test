@@ -65,7 +65,7 @@ await t('C3 a 409 on a second send goes back to the first turn', async () => {
 
 for (const [error, want] of [
   ['unknown host', 'Open the app at 127.0.0.1, localhost or its ts.net name'],
-  ['not allowed: allowed_logins is empty on the server', 'Add your Tailscale login to allowed_logins on the server'],
+  ['not allowed: allowed_logins is empty on the server', 'Add your Tailscale login to allowed_logins on the server, or open the app straight at 127.0.0.1 with no proxy'],
   ['cross-site request refused', 'Open the app from its own address'],
   ['not allowed', 'This Tailscale login is not allowed'],
 ]) {

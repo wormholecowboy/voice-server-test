@@ -65,3 +65,37 @@ check was mutation tested. Not code reviewed yet (asked Brian).
 - Fix review nit: the web flows type the three 403 bodies by hand, so a
   reworded server message would not fail them. Recording them in the golden
   capture is more work than the risk.
+
+## Code review of the A1/A5 fix (commit 738368b, 2026-12-22)
+
+Brian: "Run the review". App 3 passes, a security pass and tests 2 passes ran
+in one subagent; the fix review ran in a new one.
+
+- app R1: 0C/0H/0M 3L/1N
+- app R2: 0C/0H/0M 1L/1N
+- app R3: 0C/0H/0M 0L/0N
+- security: 0C/0H/0M 0L/0N (new; it confirmed F1 and F2)
+- tests R1: 0C/0H/0M 3L/2N
+- tests R2: 0C/0H/0M 1L/0N
+- app R4 (fix review): 0C/0H/0M 3L/2N
+- tests R3 (fix review): 0C/0H/0M 1L/2N
+
+Waiting for Brian:
+- **F2 (low, security, defense in depth):** `allowedHost` refuses only a
+  comma, space and tab, so `evil.example;mini.tail1234.ts.net` (or with `"`
+  or `/`) passes in X-Forwarded-Host. Not exploitable today: Go refuses `/`
+  and `@` in Host, crossSite compares X-Forwarded-Host exactly, and with an
+  empty list any forwarded header is refused. Suggested fix: accept only a
+  real host name (labels of `[a-z0-9-]` joined by dots), a loopback IP or
+  localhost.
+
+Fixed: `plainLocal` is now `nonLocalReason`, which shares `normHost` and
+`isLoopbackHost` with `allowedHost` and gives the logged reason (Host, or the
+first matching header in sorted order). Comments, README, the serve log and
+the doctor WARN say that only HTTP-mode Serve and Funnel are covered and the
+TCP modes are open whatever `allowed_logins` holds. An empty X-Forwarded-Host
+stays refused. The app's empty-list text also names a local proxy. Tests:
+exact 403 bodies, more loopback Host rows, a local Host behind a proxy with
+X-Forwarded-Host, the empty X-Forwarded-Host case, the logged header reason,
+and the integration A5 case with the evil name first. Each was mutation
+tested.
