@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -108,11 +109,6 @@ func hostCheck(next http.Handler) http.Handler {
 // allowedHost reports whether a Host value names this machine: localhost,
 // a loopback address, or a *.ts.net name, with or without a port.
 func allowedHost(h string) bool {
-	// A comma or space means a list or a malformed value, never one name
-	// (review A5).
-	if strings.ContainsAny(strings.TrimSpace(h), ", \t") {
-		return false
-	}
 	h = normHost(h)
 	if h == "" {
 		return false
@@ -123,18 +119,50 @@ func allowedHost(h string) bool {
 	if net.ParseIP(h) != nil {
 		return false
 	}
-	return strings.HasSuffix(h, ".ts.net") && len(h) > len(".ts.net")
+	// Only a real DNS name under ts.net: labels of a-z, 0-9 and '-', joined
+	// by dots. A list, a space or any other byte (';', '"', '/') is refused
+	// (review A5, F2).
+	return len(h) <= 253 && tsName.MatchString(h)
 }
 
+// tsName matches a host name under ts.net, at least one label before it.
+var tsName = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net$`)
+
 // normHost drops the port, IPv6 brackets, case and a trailing dot from a
-// Host value. hostCheck and loginCheck both read hosts through it, so they
-// agree on what counts as this machine.
+// Host value, and returns "" for a value that is not one host: a port that
+// is not a number, or brackets around anything but an IPv6 address.
+// hostCheck and loginCheck both read hosts through it, so they agree on
+// what counts as this machine.
 func normHost(h string) string {
 	h = strings.TrimSpace(h)
-	if host, _, err := net.SplitHostPort(h); err == nil {
+	bracketed := strings.HasPrefix(h, "[")
+	if host, port, err := net.SplitHostPort(h); err == nil {
+		if !isPort(port) {
+			return ""
+		}
 		h = host
+	} else if bracketed && strings.HasSuffix(h, "]") {
+		h = h[1 : len(h)-1]
 	}
-	return strings.TrimSuffix(strings.ToLower(strings.Trim(h, "[]")), ".")
+	if bracketed {
+		if net.ParseIP(h) == nil || !strings.Contains(h, ":") {
+			return ""
+		}
+	}
+	return strings.TrimSuffix(strings.ToLower(h), ".")
+}
+
+// isPort reports whether p is a decimal port number, 1 to 5 digits.
+func isPort(p string) bool {
+	if p == "" || len(p) > 5 {
+		return false
+	}
+	for _, c := range p {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // isLoopbackHost reports whether a normHost value is localhost or a

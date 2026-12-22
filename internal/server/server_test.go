@@ -746,9 +746,62 @@ func TestHostCheck(t *testing.T) {
 		{"A5: forwarded host with a space", "GET", "/api/repos", "127.0.0.1:8090", map[string]string{"X-Forwarded-Host": "evil mini.tail1234.ts.net"}, 403},
 		{"A5: Host list", "GET", "/api/repos", "evil.example,mini.tail1234.ts.net", nil, 403},
 		{"empty forwarded host", "GET", "/api/repos", "127.0.0.1:8090", map[string]string{"X-Forwarded-Host": ""}, 403},
+		{"F2: forwarded host with ';'", "GET", "/api/repos", "127.0.0.1:8090", map[string]string{"X-Forwarded-Host": "evil.example;mini.tail1234.ts.net"}, 403},
 	} {
 		if got := do(c.method, c.path, c.host, c.hdr); got != c.want {
 			t.Errorf("%s (Host %q): %d, want %d", c.name, c.host, got, c.want)
+		}
+	}
+}
+
+// allowedHost takes one real host name and nothing else (review F2).
+func TestAllowedHost(t *testing.T) {
+	long := strings.Repeat("a", 63)
+	for _, c := range []struct {
+		h    string
+		want bool
+	}{
+		{"127.0.0.1", true},
+		{"127.0.0.1:8090", true},
+		{"127.1.2.3:8090", true},
+		{"localhost", true},
+		{"LOCALHOST.:8090", true},
+		{"[::1]", true},
+		{"[::1]:8090", true},
+		{"[::ffff:127.0.0.1]:8090", true},
+		{" mini.tail1234.ts.net ", true},
+		{"mini.tail1234.ts.net.:443", true},
+		{"mini-1.tail-ab.ts.net:443", true},
+		{long + ".tail1234.ts.net", true},
+		{"", false},
+		{"ts.net", false},
+		{".ts.net", false},
+		{"evilts.net", false},
+		{"ts.net.evil.example", false},
+		{"192.168.1.20", false},
+		{"100.64.0.7:443", false},
+		{"evil.example;mini.tail1234.ts.net", false},
+		{`evil.example"mini.tail1234.ts.net`, false},
+		{"evil.example/mini.tail1234.ts.net", false},
+		{"evil.example,mini.tail1234.ts.net", false},
+		{"evil mini.tail1234.ts.net", false},
+		{"mini_x.tail1234.ts.net", false},
+		{"-mini.tail1234.ts.net", false},
+		{"mini-.tail1234.ts.net", false},
+		{"mini..tail1234.ts.net", false},
+		{long + "a.tail1234.ts.net", false},
+		{strings.Repeat("a.", 124) + "ts.net", false}, // 254 bytes
+		{"mini.tail1234.ts.net:abc", false},
+		{"mini.tail1234.ts.net:", false},
+		{"mini.tail1234.ts.net:123456", false},
+		{"[mini.tail1234.ts.net]", false},
+		{"[mini.tail1234.ts.net]:443", false},
+		{"[127.0.0.1]:8090", false},
+		{"[localhost]", false},
+		{"[::1", false},
+	} {
+		if got := allowedHost(c.h); got != c.want {
+			t.Errorf("allowedHost(%q) = %v, want %v", c.h, got, c.want)
 		}
 	}
 }
