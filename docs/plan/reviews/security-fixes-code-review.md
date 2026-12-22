@@ -19,7 +19,15 @@ subagent; the fix review ran in a new one.
 
 The fix review found only low and nit items, so the review stops there.
 
-## Waiting for Brian
+## Waiting for Brian (fixed 2026-12-22, Brian: "Fix A1 and A5")
+
+A1: with an empty list, `plainLocal` lets a request in only when its Host is
+127.0.0.1, `[::1]`, another loopback address or localhost, and it has no
+`X-Forwarded-*`, `Forwarded` or `Tailscale-*` header. Serve always sets the
+ts.net Host and X-Forwarded-For, so a tagged device or a failed WhoIs is
+refused too. A5: `allowedHost` refuses a comma or space, and hostCheck
+refuses a second X-Forwarded-Host header. Tests T1 and T8 are in, and each
+check was mutation tested. Not code reviewed yet (asked Brian).
 
 - **A1 (medium, security):** with an empty `allowed_logins`, a Serve request
   from a tagged node, or one whose WhoIs fails, has no Tailscale-User-* header,

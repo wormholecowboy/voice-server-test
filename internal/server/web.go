@@ -91,7 +91,10 @@ func hostCheck(next http.Handler) http.Handler {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "unknown host"})
 			return
 		}
-		if fh := r.Header.Get("X-Forwarded-Host"); fh != "" && !allowedHost(fh) {
+		// One X-Forwarded-Host value at most: a second header, like a comma
+		// list, could hide another name behind an allowed one (review A5).
+		fhs := r.Header.Values("X-Forwarded-Host")
+		if len(fhs) > 1 || len(fhs) == 1 && !allowedHost(fhs[0]) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "unknown host"})
 			return
 		}
@@ -103,6 +106,11 @@ func hostCheck(next http.Handler) http.Handler {
 // a loopback address, or a *.ts.net name, with or without a port.
 func allowedHost(h string) bool {
 	h = strings.TrimSpace(h)
+	// A comma or space means a list or a malformed value, never one name
+	// (review A5).
+	if strings.ContainsAny(h, ", \t") {
+		return false
+	}
 	if host, _, err := net.SplitHostPort(h); err == nil {
 		h = host
 	}
@@ -119,22 +127,29 @@ func allowedHost(h string) bool {
 	return strings.HasSuffix(h, ".ts.net") && len(h) > len(".ts.net")
 }
 
-// Tailscale Serve and Funnel add these headers to every request they pass
-// on; a request from this machine itself carries none of them.
-const funnelHeader = "Tailscale-Funnel-Request"
-
-func viaTailscale(r *http.Request) bool {
-	if r.Header.Get(funnelHeader) != "" {
-		return true
+// plainLocal reports whether a request came straight from this machine:
+// its Host is a loopback name and it carries no proxy or Tailscale header.
+// Tailscale Serve sets Host to the ts.net name and adds X-Forwarded-For to
+// every request, also one from a tagged device or one whose WhoIs failed,
+// which gets no Tailscale-User-* header (review A1). The TCP modes pass the
+// client's ts.net Host on.
+func plainLocal(r *http.Request) bool {
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return false
 	}
 	// net/http stores header keys in canonical form, so a plain prefix
 	// test matches any case the client sent.
 	for k := range r.Header {
-		if strings.HasPrefix(k, "Tailscale-User-") {
-			return true
+		if k == "Forwarded" || strings.HasPrefix(k, "X-Forwarded-") || strings.HasPrefix(k, "Tailscale-") {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // maxLoggedLogins caps how many refused logins are remembered for the log,
@@ -146,10 +161,10 @@ const LoginHeader = "Tailscale-User-Login"
 
 // loginCheck lets through only requests whose Tailscale login is in
 // allowed. GET and HEAD on the exact path /healthz stay open. With an
-// empty list it fails closed for the tailnet (security review S2): only a
-// request from this machine itself, which carries no Tailscale header,
-// gets in, so desktop testing at 127.0.0.1 works and nothing that came
-// through Serve or Funnel does. It never wraps the ResponseWriter, so
+// empty list it fails closed for the tailnet (security review S2, review
+// A1): only a plain local request (see plainLocal) gets in, so desktop
+// testing at 127.0.0.1 works and nothing that came through Serve or
+// Funnel does. It never wraps the ResponseWriter, so
 // handlers keep http.Flusher and http.ResponseController.
 func loginCheck(allowed []string, next http.Handler) http.Handler {
 	set := map[string]bool{}
@@ -161,9 +176,9 @@ func loginCheck(allowed []string, next http.Handler) http.Handler {
 	if len(set) == 0 {
 		var once sync.Once
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if viaTailscale(r) && !(r.URL.Path == "/healthz" && (r.Method == http.MethodGet || r.Method == http.MethodHead)) {
+			if !plainLocal(r) && !(r.URL.Path == "/healthz" && (r.Method == http.MethodGet || r.Method == http.MethodHead)) {
 				once.Do(func() {
-					log.Printf("server: refused a request through Tailscale (from %q, login %q): allowed_logins is empty; later refusals are not logged",
+					log.Printf("server: refused a request not made straight from this machine (from %q, login %q): allowed_logins is empty; later refusals are not logged",
 						capLog(r.Header.Get("X-Forwarded-For")), capLog(r.Header.Get(LoginHeader)))
 				})
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "not allowed: allowed_logins is empty on the server"})

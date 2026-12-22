@@ -437,12 +437,16 @@ func TestServerScripted(t *testing.T) {
 			{"Sec-Fetch-Site": "same-origin"},
 			{"Sec-Fetch-Site": "none"},
 			{"Origin": "http://" + s.addr},
-			{"Origin": "https://mini.tailnet.ts.net", "X-Forwarded-Host": "mini.tailnet.ts.net"},
 		} {
 			if r := s.postTurn("", text, nil, hdr); r.status != 200 {
 				t.Errorf("same-site POST %v: %d %s", hdr, r.status, r.body)
 			}
 		}
+		// This server has no allowed_logins, so a same-site POST through
+		// Serve passes sameSite but meets the login check (review A1).
+		// TestLoginCheck sends it with a login.
+		wantJSON(t, s.postTurn("", text, nil, map[string]string{"Origin": "https://mini.tailnet.ts.net", "X-Forwarded-Host": "mini.tailnet.ts.net"}),
+			403, `{"error":"not allowed: allowed_logins is empty on the server"}`)
 		if _, err := exec.LookPath("curl"); err == nil {
 			out, err := exec.Command("curl", "-s", "--max-time", "30", "--form-string", "repo=ernie",
 				"--form-string", "text=From curl.", s.base+"/api/turn").Output()
@@ -604,6 +608,12 @@ func TestLoginCheck(t *testing.T) {
 	if r := s.postTurn("", text, nil, me); r.status != 200 {
 		t.Errorf("turn with the login: %d %s", r.status, r.body)
 	}
+	// The shape Tailscale Serve sends for the app's POST.
+	serve := map[string]string{"Tailscale-User-Login": "brian@example.com", "Host": "mini.tailnet.ts.net",
+		"Origin": "https://mini.tailnet.ts.net", "X-Forwarded-Host": "mini.tailnet.ts.net", "X-Forwarded-For": "100.64.0.7"}
+	if r := s.postTurn("", text, nil, serve); r.status != 200 {
+		t.Errorf("turn through Serve with the login: %d %s", r.status, r.body)
+	}
 
 	r := s.postTurn("?stream=1", text, nil, me)
 	if r.status != 202 {
@@ -637,13 +647,19 @@ func TestHostAndEmptyLoginCheck(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		wantJSON(t, s.get("/api/repos", serve), 403, `{"error":"not allowed: allowed_logins is empty on the server"}`)
 	}
+	// Review A1: Serve with no identity header (a tagged device, a failed
+	// WhoIs) is refused too.
+	noID := map[string]string{"Host": "mini.tail1234.ts.net", "X-Forwarded-For": "100.64.0.7", "X-Forwarded-Host": "mini.tail1234.ts.net"}
+	wantJSON(t, s.get("/api/repos", noID), 403, `{"error":"not allowed: allowed_logins is empty on the server"}`)
+	// Review A5: a list in X-Forwarded-Host is refused.
+	wantJSON(t, s.get("/api/repos", map[string]string{"X-Forwarded-Host": "mini.tail1234.ts.net,rebind.evil.example"}), 403, `{"error":"unknown host"}`)
 	if r := s.get("/healthz", serve); r.status != 200 {
 		t.Errorf("healthz through Serve: %d", r.status)
 	}
 	if r := s.get("/api/repos", nil); r.status != 200 {
 		t.Errorf("local request: %d %s", r.status, r.body)
 	}
-	if n := strings.Count(s.log(), "refused a request through Tailscale"); n != 1 {
+	if n := strings.Count(s.log(), "refused a request not made straight from this machine"); n != 1 {
 		t.Errorf("refusal logged %d times, want once:\n%s", n, s.log())
 	}
 }

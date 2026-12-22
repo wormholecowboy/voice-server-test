@@ -35,7 +35,7 @@ The plan and its decisions are in `docs/plan/` (start with `docs/plan/main.md`).
 | `kokoro` | `model`, `voices`, `voice` (`af_heart`) and `speed` |
 | `claude` | `timeout_seconds` per turn, the default `permission_mode` (`acceptEdits` lets Claude edit files in the repo) and `allowed_tools` |
 | `max_upload_mb`, `min_max_volume_db` | upload size limit, and the loudness below which a memo counts as silent |
-| `allowed_logins` | Tailscale logins allowed to use the server. Empty means only this machine: every request that came through Tailscale Serve or Funnel is refused |
+| `allowed_logins` | Tailscale logins allowed to use the server. Empty means only this machine: a request gets in only when its Host is 127.0.0.1, `[::1]` or localhost and it has no `X-Forwarded-*`, `Forwarded` or `Tailscale-*` header, so everything through Tailscale Serve or Funnel is refused |
 
 Permission modes per repo: a repo's own `permission_mode` overrides the `claude` one for that repo only. `""` passes no `--permission-mode`, so Claude cannot edit files without asking (and over voice it cannot ask); `"plan"` keeps it to planning.
 

@@ -20,7 +20,7 @@ URL="http://$LISTEN"
 # bash 3.2 happy with an empty array under set -u.
 AUTH=()
 # With an empty allowed_logins the server refuses any request that carries
-# a Tailscale header (security review S2), so send LOGIN only when the list
+# a Tailscale or proxy header (security review S2), so send LOGIN only when the list
 # has an entry.
 if [ -n "${LOGIN:-}" ] && [ "$(jq '[.allowed_logins // [] | .[] | select(type == "string" and (gsub("\\s"; "") | length > 0))] | length' "$CONFIG")" -gt 0 ]; then
   AUTH=(-H "Tailscale-User-Login: $LOGIN")
