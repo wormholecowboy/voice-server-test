@@ -54,7 +54,9 @@ def main() -> int:
             voice = req.get("voice") or "af_heart"
             speed = float(req.get("speed") or 1.0)
             t0 = time.monotonic()
-            samples, sample_rate = kokoro.create(text, voice=voice, speed=speed, lang="en-us")
+            # Kokoro voice names start with a language letter: b = British English.
+            lang = "en-gb" if voice.startswith("b") else "en-us"
+            samples, sample_rate = kokoro.create(text, voice=voice, speed=speed, lang=lang)
             soundfile.write(out, samples, sample_rate)
             seconds = len(samples) / sample_rate
             log(f"id={req_id} {len(text)} chars -> {seconds:.1f}s audio in {time.monotonic() - t0:.2f}s")
