@@ -11,6 +11,10 @@
 - [claude] Real claude 2.1.323 still prints a `result` line after SIGINT, with `is_error` and subtype `error_during_execution`. The parser counts it as a failed turn.
 
 ## gotchas
+- [pwa] Chrome keeps its own mic choice; it can differ from the macOS default. A virtual input (BlackHole) sends pure zeros: the server logs maxVolumeDb -91 and "no speech". Check with a getUserMedia snippet in the tab console (track label).
+- [pwa] A Continuity iPhone mic made getUserMedia take 4-5 s on the laptop and pinged the phone. Words before "Recording" shows are lost.
+- [test] Claude-in-Chrome tabs could not open the mic: getUserMedia never resolved there, even with permission granted. Test mic code in the user's own tab.
+- [test] macOS has no `timeout` command; a loop that uses it reports every mutation as "not caught".
 - [test] curl is blocked for Claude. Send API calls from Chrome: open 127.0.0.1:8090 and call fetch() in the page (Brian chose this 2026-12-19). Project scripts that call curl inside still run.
 - [perf] The first timing run after setup was 2 times slower in every stage. Repeat a run before you trust the numbers.
 - [claude] On a resumed session, Claude can answer from memory and use no tool. Call POST /api/repos/{id}/new-session first to force a tool call.
@@ -30,8 +34,10 @@
 - [claude] `claude -p "<text>" --resume <session>` runs in the picked repo's folder. One session per repo, so the conversation carries over.
 - [tts] Kokoro makes reply audio. Server returns text and an audio URL together; the PWA shows and plays both.
 - [tts] Use Kokoro, not Piper, for a more natural voice (decided 2026-12-11). It needs Python or ONNX Runtime alongside the Go binary.
+- [tts] Voice is bm_daniel, a British man (Brian 2026-12-26), set in ~/.voice-server/config.json. The sidecar sends lang en-gb for a voice that starts with b, else en-us.
 - [tts] Phase 3 changes step 6: with `?stream=1` replies stream over SSE as audio segments; plain POST keeps text + audio URL together.
 - [tts] Speak each <spoken> sentence as soon as it arrives, including short lines before tool calls as progress cues (decided 2026-12-11, review P1).
+- [pwa] Desktop: hold Space is push-to-talk too (F6, 2026-12-26). Only the input that started a press ends it. Space on a focused other button still records (A2 kept). A fast "no speech" answer after a new press goes to history only (X2 kept). The silent-mic warning uses the server's maxVolumeDb (<= -90 dB), not a client AudioContext meter (iOS route risk).
 - [pwa] Close the mic after each recording, so iOS plays replies on the loudspeaker, not quietly on the earpiece (decided 2026-12-11, review P2).
 - [tts] Claude shortens long answers into natural spoken text before TTS. Start TTS on the first sentence while the rest streams.
 - [log] Stream and JSONL log use AG-UI event shapes (RUN_*, TEXT_MESSAGE_*, TOOL_CALL_*, CUSTOM voice.*), camelCase, no AG-UI SDK (decided 2026-12-11). threadId = repo id, runId = turn id.

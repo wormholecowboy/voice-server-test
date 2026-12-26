@@ -1,5 +1,5 @@
 // Drives web/app.js in node with a fake page (no browser): node tools/webtest/run.mjs
-import { $, xhrs, net, flush, state, record, advance, assert, sources, plays, revoked, store, timing, infos } from './harness.mjs';
+import { $, xhrs, net, flush, state, record, advance, assert, sources, plays, revoked, store, timing, infos, media, fireWindow } from './harness.mjs';
 import { recorded, parseSSE } from './golden.mjs';
 const results = [];
 async function t(name, fn) {
@@ -131,6 +131,23 @@ await t('C2 catch-up matches by clientId, not time', async () => {
   net.history = () => [];
 });
 
+await t('T10 a lost upload found in history still names a silent mic', async () => {
+  await record();
+  const a = xhrs.at(-1); a.upload.onload();
+  const id = a.form.get('clientId');
+  net.history = () => [{ type: 'RUN_FINISHED', timestamp: 1,
+    result: { transcript: '', reply: "I didn't catch that. Try again?", audio: 'n.wav', note: 'no speech', maxVolumeDb: -91, clientId: id } }];
+  try {
+    a.onerror();
+    await flush();
+    await flush();
+    assert.match($('note').textContent, /^Your mic "Fake Mic" sent only silence\./);
+  } finally {
+    if (state() === 'speaking') endClip();
+    net.history = () => [];
+  }
+});
+
 await t('C2 catch-up ignores answers without its clientId', async () => {
   await record();
   const a = xhrs.at(-1); a.upload.onload();
@@ -179,6 +196,452 @@ await t('C6 a row added mid-load makes history load again', async () => {
 });
 
 
+// ---------- mic and Space bar (F1, F3, F4, F6) ----------
+const SILENT = { transcript: '', reply: "I didn't catch that. Try again?", note: 'no speech' };
+const space = (extra = {}) => ({ code: 'Space', key: ' ', target: $('talk'), ...extra });
+// sendDone answers the last turn and plays its reply to the end.
+const sendDone = async (extra = {}) => { const x = xhrs.at(-1); x.upload.onload(); await reply(x, extra); endClip(); };
+
+await t('F1 mic still opening: status says so; release before it opens sends nothing and says why', async () => {
+  const n = xhrs.length;
+  media.hold = true;
+  let opening, released;
+  try {
+    $('talk').fire('pointerdown');
+    await flush();
+    opening = [state(), $('status').textContent];
+    advance(3000);
+    $('talk').fire('pointerup');
+    await flush();
+    released = $('status').textContent;
+  } finally {
+    // A held mic or a press left behind would stall every later flow.
+    $('talk').fire('pointercancel');
+    media.hold = false;
+    media.open();
+    await flush();
+  }
+  assert.deepEqual(opening, ['idle', 'Opening microphone…']);
+  assert.equal(released, 'Hold to talk', 'B2: no "Opening" text once released');
+  assert.equal(xhrs.length, n);
+  assert.ok(media.allStopped(), 'the late mic is closed');
+  assert.equal(state(), 'idle');
+  assert.equal($('status').textContent, 'Released before the mic opened. Hold until "Recording" shows.');
+});
+
+await t('F3/F4 an all-zero memo logs mic, recording and level, and names the mic', async () => {
+  infos.length = 0;
+  media.label = 'BlackHole 2ch (Virtual)';
+  try {
+    media.hold = true;
+    $('talk').fire('pointerdown');
+    await flush();
+    advance(700); // the mic takes 700 ms to open
+    media.hold = false;
+    media.open();
+    await flush();
+    advance(1000);
+    $('talk').fire('pointerup');
+    await flush();
+    const x = xhrs.at(-1);
+    x.upload.onload();
+    await reply(x, { ...SILENT, maxVolumeDb: -91 });
+    assert.equal($('note').hidden, false);
+    assert.equal($('note').textContent,
+      `Your mic "BlackHole 2ch (Virtual)" sent only silence. Choose another mic in the browser's site settings.`);
+    const mic = infos.find((a) => a[0] === 'mic');
+    assert.deepEqual(mic, ['mic', { label: 'BlackHole 2ch (Virtual)', openMs: 700, muted: false, sampleRate: 48000, channelCount: 1 }]);
+    assert.ok(infos.some((a) => a[0] === 'recording' && a[1].bytes === 100 && a[1].type === 'audio/mp4' && a[1].ms === 1000),
+      'recording logged');
+    assert.ok(infos.some((a) => a[0] === 'level' && a[1] === x.form.get('clientId') && a[2] === -91 && a[3] === 'no speech'),
+      'level logged');
+    assert.ok(media.allStopped(), 'mic closed after the recording');
+  } finally {
+    media.hold = false;
+    media.open();
+    media.label = 'Fake Mic';
+    if (state() === 'speaking') endClip();
+  }
+});
+
+await t('F4 a quiet room (-50 dB) is no speech but no mic warning', async () => {
+  await record();
+  await sendDone({ ...SILENT, maxVolumeDb: -50 });
+  assert.equal($('note').hidden, true);
+  assert.equal($('note').textContent, '');
+});
+
+await t('F4 the exact limit (-90 dB) still warns; a reply with speech never does', async () => {
+  await record();
+  await sendDone({ ...SILENT, maxVolumeDb: -90 });
+  assert.match($('note').textContent, /^Your mic "Fake Mic" sent only silence\./);
+  await record();
+  await sendDone({ maxVolumeDb: -91 }); // a typed or odd turn: no 'no speech' note
+  assert.equal($('note').hidden, true);
+});
+
+await t('F6 hold Space records and sends one turn', async () => {
+  const n = xhrs.length;
+  const down = space();
+  document.fire('keydown', down);
+  await flush();
+  assert.equal(down.prevented, true);
+  assert.equal(state(), 'recording');
+  advance(1000);
+  const up = space();
+  document.fire('keyup', up);
+  await flush();
+  assert.equal(up.prevented, true);
+  assert.equal(xhrs.length, n + 1);
+  assert.equal(state(), 'sending');
+  await sendDone();
+  assert.equal(state(), 'idle');
+});
+
+await t('F6 a Space event with only key " " (no code) works too', async () => {
+  const n = xhrs.length;
+  document.fire('keydown', { key: ' ', target: $('talk') });
+  await flush();
+  assert.equal(state(), 'recording');
+  advance(1000);
+  document.fire('keyup', { key: ' ', target: $('talk') });
+  await flush();
+  assert.equal(xhrs.length, n + 1);
+  await sendDone();
+});
+
+await t('F6 key repeat while Space is held opens the mic only once', async () => {
+  const asks = media.asks;
+  document.fire('keydown', space());
+  await flush();
+  document.fire('keydown', space({ repeat: true }));
+  document.fire('keydown', space()); // no repeat flag, still held
+  await flush();
+  assert.equal(media.asks, asks + 1);
+  advance(1000);
+  document.fire('keyup', space());
+  await flush();
+  await sendDone();
+});
+
+await t('F6 Space in the repo picker or another field is left alone', async () => {
+  const asks = media.asks;
+  for (const tagName of ['SELECT', 'INPUT', 'TEXTAREA']) {
+    const ev = space({ target: { tagName } });
+    document.fire('keydown', ev);
+    await flush();
+    assert.equal(ev.prevented, undefined, tagName);
+    document.fire('keyup', space({ target: { tagName } }));
+  }
+  for (const extra of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }, { target: { isContentEditable: true } }]) {
+    const ev = space(extra);
+    document.fire('keydown', ev);
+    await flush();
+    assert.equal(ev.prevented, undefined, JSON.stringify(extra));
+  }
+  const other = { code: 'KeyA', key: 'a', target: $('talk') };
+  document.fire('keydown', other);
+  assert.equal(other.prevented, undefined, 'not Space');
+  assert.equal(media.asks, asks);
+  assert.equal(state(), 'idle');
+});
+
+await t('F6 window blur while Space is held sends; the late keyup does nothing', async () => {
+  const n = xhrs.length;
+  document.fire('keydown', space());
+  await flush();
+  advance(1000);
+  fireWindow('blur');
+  await flush();
+  assert.equal(xhrs.length, n + 1);
+  document.fire('keyup', space());
+  await flush();
+  assert.equal(xhrs.length, n + 1);
+  await sendDone();
+});
+
+await t('F6 a tap on the button does not end a Space press, and Space does not end a mouse press', async () => {
+  const n = xhrs.length;
+  document.fire('keydown', space());
+  await flush();
+  $('talk').fire('pointerup');
+  $('talk').fire('lostpointercapture');
+  await flush();
+  assert.equal(state(), 'recording');
+  advance(1000);
+  document.fire('keyup', space());
+  await flush();
+  assert.equal(xhrs.length, n + 1);
+  await sendDone();
+  $('talk').fire('pointerdown');
+  await flush();
+  document.fire('keydown', space());
+  document.fire('keyup', space());
+  await flush();
+  assert.equal(state(), 'recording');
+  advance(1000);
+  $('talk').fire('pointerup');
+  await flush();
+  assert.equal(xhrs.length, n + 2);
+  await sendDone();
+});
+
+await t('F6 a mic that fails with Space still down: no retry on each repeat, and its keyup leaves a mouse press alone', async () => {
+  const n = xhrs.length;
+  const asks = media.asks;
+  media.fail = Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' });
+  try {
+    document.fire('keydown', space());
+    await flush();
+  } finally {
+    media.fail = null;
+  }
+  assert.equal(state(), 'error');
+  assert.equal($('status').textContent, 'Microphone: Permission denied');
+  document.fire('keydown', space({ repeat: true }));
+  document.fire('keydown', space());
+  await flush();
+  assert.equal(media.asks, asks + 1, 'no new mic request while Space is still down');
+  $('talk').fire('pointerdown');
+  await flush();
+  assert.equal(state(), 'recording');
+  document.fire('keyup', space());
+  await flush();
+  assert.equal(state(), 'recording', 'the Space keyup did not end the mouse press');
+  advance(1000);
+  $('talk').fire('pointerup');
+  await flush();
+  assert.equal(xhrs.length, n + 1);
+  await sendDone();
+  assert.equal(state(), 'idle');
+});
+
+await t('A1 a Space keyup with Option held, or on a field, still ends a Space press', async () => {
+  for (const extra of [{ altKey: true }, { target: { tagName: 'SELECT' } }]) {
+    const n = xhrs.length;
+    document.fire('keydown', space());
+    await flush();
+    assert.equal(state(), 'recording');
+    advance(1000);
+    const up = space(extra);
+    document.fire('keyup', up);
+    await flush();
+    assert.equal(up.prevented, true, JSON.stringify(extra));
+    assert.equal(xhrs.length, n + 1, JSON.stringify(extra));
+    await sendDone();
+  }
+  const stray = space({ target: { tagName: 'INPUT' } }); // Space typed in a field, no press held
+  document.fire('keyup', stray);
+  assert.equal(stray.prevented, undefined);
+});
+
+await t('A3 "no speech" with more notes joined after it still names the mic', async () => {
+  await record();
+  await sendDone({ ...SILENT, note: 'no speech; no audio: kokoro down', maxVolumeDb: -91 });
+  assert.match($('note').textContent, /^Your mic "Fake Mic" sent only silence\./);
+  await record();
+  await sendDone({ ...SILENT, note: 'no speechless', maxVolumeDb: -91 });
+  assert.equal($('note').hidden, true);
+});
+
+await t('A4/B1 a mouse pick of a repo gives up focus, so hold-Space works next; a keyboard pick keeps it', async () => {
+  const before = $('repo').blurred || 0;
+  $('repo').value = 'r1';
+  $('repo').fire('pointerdown');
+  $('repo').fire('change');
+  await flush();
+  assert.equal($('repo').blurred, before + 1);
+  $('repo').fire('keydown');
+  $('repo').fire('change');
+  await flush();
+  assert.equal($('repo').blurred, before + 1, 'arrow keys keep working');
+});
+
+await t('A5 a mic prompt that takes the touch (pointercancel) does not blame the user', async () => {
+  const n = xhrs.length;
+  media.hold = true;
+  try {
+    $('talk').fire('pointerdown');
+    await flush();
+    $('talk').fire('pointercancel');
+    await flush();
+  } finally {
+    media.hold = false;
+    media.open();
+    await flush();
+  }
+  assert.equal(xhrs.length, n);
+  assert.equal(state(), 'idle');
+  assert.equal($('status').textContent, 'Hold to talk');
+  assert.ok(media.allStopped(), 'the late mic is closed');
+});
+
+await t('T7 Space up before the mic opens gets the hint; a blur before it opens does not', async () => {
+  for (const [end, want] of [['keyup', 'Released before the mic opened. Hold until "Recording" shows.'], ['blur', 'Hold to talk']]) {
+    const n = xhrs.length;
+    media.hold = true;
+    let early;
+    try {
+      document.fire('keydown', space());
+      await flush();
+      if (end === 'keyup') document.fire('keyup', space());
+      else fireWindow('blur');
+      await flush();
+      early = $('status').textContent;
+    } finally {
+      media.hold = false;
+      media.open();
+      await flush();
+    }
+    assert.equal(early, 'Hold to talk', end);
+    assert.equal(xhrs.length, n, end);
+    assert.equal(state(), 'idle', end);
+    assert.equal($('status').textContent, want, end);
+    assert.ok(media.allStopped(), end);
+    document.fire('keyup', space()); // the real key comes up later: nothing happens
+  }
+});
+
+await t('T7 hiding the page with Space held, then coming back: the next Space records', async () => {
+  const n = xhrs.length;
+  document.fire('keydown', space());
+  await flush();
+  document.visibilityState = 'hidden';
+  for (const f of document.handlers.visibilitychange) f();
+  await flush();
+  assert.equal(xhrs.length, n, 'a recording cut by hiding is dropped');
+  document.visibilityState = 'visible';
+  for (const f of document.handlers.visibilitychange) f();
+  await flush();
+  document.fire('keydown', space()); // no keyup came for the first press
+  await flush();
+  assert.equal(state(), 'recording');
+  advance(1000);
+  document.fire('keyup', space());
+  await flush();
+  assert.equal(xhrs.length, n + 1);
+  await sendDone();
+});
+
+await t('U1/U2 an early release while the last turn still uploads keeps "Sending…", also after the mic arrives', async () => {
+  await record();
+  const x = xhrs.at(-1); // upload not done yet
+  assert.equal(state(), 'sending');
+  media.hold = true;
+  let early;
+  try {
+    $('talk').fire('pointerdown');
+    await flush();
+    $('talk').fire('pointerup');
+    await flush();
+    early = [state(), $('status').textContent];
+  } finally {
+    media.hold = false;
+    media.open();
+    await flush();
+  }
+  assert.deepEqual(early, ['sending', 'Sending…']);
+  assert.deepEqual([state(), $('status').textContent], ['sending', 'Sending…']);
+  x.upload.onload();
+  assert.equal(state(), 'thinking');
+  await reply(x);
+  endClip();
+  assert.equal(state(), 'idle');
+});
+
+await t('X1 Space let go while Cmd is down (no Space keyup): the Cmd keyup ends the press', async () => {
+  const n = xhrs.length;
+  document.fire('keydown', space());
+  await flush();
+  assert.equal(state(), 'recording');
+  advance(1000);
+  document.fire('keyup', { key: 'Meta', code: 'MetaLeft', target: $('talk') });
+  await flush();
+  assert.equal(xhrs.length, n + 1);
+  await sendDone();
+  document.fire('keyup', { key: 'Meta', code: 'MetaLeft', target: $('talk') }); // no Space press: nothing
+  await flush();
+  assert.equal(xhrs.length, n + 1);
+  assert.equal(state(), 'idle');
+});
+
+await t('T1 an early release in the error state goes back to idle at once', async () => {
+  media.fail = Object.assign(new Error('Busy'), { name: 'NotReadableError' });
+  try {
+    await record();
+  } finally {
+    media.fail = null;
+  }
+  assert.equal(state(), 'error');
+  media.hold = true;
+  let early;
+  try {
+    $('talk').fire('pointerdown');
+    await flush();
+    $('talk').fire('pointerup');
+    await flush();
+    early = [state(), $('status').textContent];
+  } finally {
+    media.hold = false;
+    media.open();
+    await flush();
+  }
+  assert.deepEqual(early, ['idle', 'Hold to talk']);
+});
+
+await t('A6 an early release during a turn reads as one sentence before "Thinking"', async () => {
+  await record();
+  const x = xhrs.at(-1);
+  x.upload.onload();
+  assert.equal(state(), 'thinking');
+  media.hold = true;
+  let waiting;
+  try {
+    $('talk').fire('pointerdown');
+    await flush();
+    $('talk').fire('pointerup');
+    await flush();
+    waiting = [state(), $('status').textContent];
+  } finally {
+    media.hold = false;
+    media.open();
+    await flush();
+  }
+  assert.deepEqual(waiting, ['thinking', 'Thinking in r1…'], 'T1: back to the turn at once, not "Opening microphone…"');
+  assert.equal(state(), 'thinking');
+  assert.equal($('status').textContent, 'Released before the mic opened. Hold until "Recording" shows. Thinking in r1…');
+  await reply(x);
+  endClip();
+  assert.equal(state(), 'idle');
+});
+
+await t('A7 a too-short Space press says to hold Space', async () => {
+  const n = xhrs.length;
+  document.fire('keydown', space());
+  await flush();
+  advance(100);
+  document.fire('keyup', space());
+  await flush();
+  assert.equal(xhrs.length, n);
+  assert.equal($('status').textContent, 'Hold Space while you speak');
+  await record(100);
+  assert.equal($('status').textContent, 'Hold to talk (hold the button while you speak)');
+});
+
+await t('F6 a desktop (fine pointer) shows the Space hint when idle', async () => {
+  globalThis.matchMedia = (q) => ({ matches: q === '(pointer: fine)' });
+  try {
+    await record();
+    await sendDone();
+    assert.equal($('status').textContent, 'Hold to talk, or hold Space');
+  } finally {
+    delete globalThis.matchMedia;
+  }
+  await record();
+  await sendDone();
+  assert.equal($('status').textContent, 'Hold to talk');
+});
+
 // ---------- Phase 3: stream turns ----------
 let runN = 0;
 // startStream records, gets 202 {runId} and returns the turn's EventSource
@@ -204,6 +667,20 @@ async function startStream() {
   return s;
 }
 const played = () => plays.map((p) => p.replace(/^blob:/, ''));
+
+await t('F4 stream turn: an all-zero memo from a mic with no name still warns', async () => {
+  media.label = '';
+  try {
+    const s = await startStream();
+    await s.finish({ ...SILENT, maxVolumeDb: -91 });
+    assert.equal($('note').textContent, "Your mic sent only silence. Choose another mic in the browser's site settings.");
+  } finally {
+    media.label = 'Fake Mic';
+    if (state() === 'speaking') endClip();
+    await flush();
+  }
+  assert.equal(state(), 'idle');
+});
 
 await t('stream turn: transcript, text, clips in seq order, speaking -> thinking -> speaking -> idle', async () => {
   plays.length = 0;
@@ -1076,6 +1553,7 @@ await t('golden: the app loads the recorded info, repos and empty history', asyn
 
 await t('golden: a plain turn shows the recorded answer and plays its audio', async () => {
   plays.length = 0;
+  infos.length = 0;
   await record();
   const x = xhrs.at(-1);
   assert.equal(x.url, G.plain.path);
@@ -1088,6 +1566,7 @@ await t('golden: a plain turn shows the recorded answer and plays its audio', as
   assert.equal($('transcript').textContent, `You: ${SAID}`);
   assert.equal($('reply').children[0].textContent, PLAIN_REPLY);
   assert.equal($('note').hidden, true);
+  assert.ok(infos.some((a) => a[0] === 'level' && a[1] === x.form.get('clientId') && a[2] === -12.3), 'the app reads maxVolumeDb');
   assert.deepEqual(plays, [`/audio/${PLAIN_RUN}.wav`]);
   endClip();
   assert.equal(state(), 'idle');
@@ -1099,6 +1578,7 @@ await t('golden: a plain turn shows the recorded answer and plays its audio', as
 await t('golden: the recorded stream turn shows its text and tool, plays every clip in order, ends idle', async () => {
   await useGolden('?stream=1');
   plays.length = 0;
+  infos.length = 0;
   const es = await startGoldenStream();
   const statuses = new Set();
   const shown = [];
@@ -1111,6 +1591,7 @@ await t('golden: the recorded stream turn shows its text and tool, plays every c
     if (state() === 'speaking') endClip(); // each clip is over at once
     await flush();
   }
+  assert.ok(infos.some((a) => a[0] === 'level' && a[2] === -12.3), 'the app reads maxVolumeDb');
   assert.equal(frames.filter((f) => f.id === null).length, 1); // the recorded voice.caughtUp
   assert.equal(es.readyState, 2);
   assert.ok(statuses.has('Using Read…') && statuses.has('Reading config.json…'), [...statuses].join(' | '));

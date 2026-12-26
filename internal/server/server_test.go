@@ -173,6 +173,9 @@ func TestTextTurnSkipsConvertAndSTT(t *testing.T) {
 	if _, ok := m["ms"].(map[string]any)["convert"]; ok {
 		t.Error("text turn ran convert")
 	}
+	if _, ok := m["maxVolumeDb"]; ok {
+		t.Error("text turn has maxVolumeDb")
+	}
 }
 
 func TestQuietMemoSkipsClaude(t *testing.T) {
@@ -183,6 +186,10 @@ func TestQuietMemoSkipsClaude(t *testing.T) {
 	code, m := post(t, e, map[string]string{"repo": "ernie"}, []byte("quiet"))
 	if code != 200 || m["reply"] != NoSpeechReply || m["note"] != NoteNoSpeech || m["audioUrl"] == "" {
 		t.Fatalf("code %d %v", code, m)
+	}
+	// The app reads maxVolumeDb to tell a silent mic from a quiet room.
+	if v, ok := m["maxVolumeDb"].(float64); !ok || v != -60 {
+		t.Errorf("maxVolumeDb = %v", m["maxVolumeDb"])
 	}
 	if _, err := os.Stat(e.argsFn); err == nil {
 		t.Error("claude ran for a quiet memo")

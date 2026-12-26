@@ -2,12 +2,16 @@
 // Every UI change goes through setState. Nothing from the server or Claude
 // is ever parsed as HTML: rows are built with createElement and textContent.
 
-import { ApiError, getHistory, getInfo, getRepos, newSession, openEvents, sendTurn } from './api.js?v=6';
+import { ApiError, getHistory, getInfo, getRepos, newSession, openEvents, sendTurn } from './api.js?v=7';
 
 const STATES = ['idle', 'recording', 'sending', 'thinking', 'speaking', 'error'];
 const TYPES = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'];
 const MIN_RECORDING_MS = 400;
 const MAX_RECORDING_MS = 120000;
+// The loudest point of an all-zero memo, as the server's ffmpeg reports it,
+// is -91 dB; a quiet room is near -60 dB. At or below this, the mic sent
+// digital silence: a muted or virtual input such as BlackHole.
+const SILENT_MIC_DB = -90;
 const FALLBACK_TURN_TIMEOUT_MS = 950000; // the server's WriteTimeout at the default settings
 const CLIENT_MARGIN_MS = 30000;
 const CATCH_UP_EVERY_MS = 5000;
@@ -64,7 +68,7 @@ function setState(next, detail = {}) {
 function render(detail) {
   const repo = currentRepo();
   const text = {
-    idle: detail.status ?? (repo ? 'Hold to talk' : ''),
+    idle: detail.status ?? (repo ? idleHint() : ''),
     recording: detail.status ?? 'Recording… 0 s',
     sending: 'Sending…',
     thinking: detail.status ?? `Thinking in ${pendingRepo() || repo}…`,
@@ -80,6 +84,12 @@ function render(detail) {
 
 function setStatus(text) {
   el.status.textContent = text;
+}
+
+// A mouse or trackpad means a desktop, which likely has a Space bar.
+function idleHint() {
+  const fine = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches;
+  return fine ? 'Hold to talk, or hold Space' : 'Hold to talk';
 }
 
 // Stop follows the clip, not the state: a history clip can play while a
@@ -298,6 +308,11 @@ function readStreamSetting() {
   streamOn = localStorage.getItem('stream') !== 'off' && typeof window.EventSource === 'function';
 }
 
+// repoByPointer: the last input on the repo list was a mouse or a touch.
+let repoByPointer = false;
+el.repo.addEventListener('pointerdown', () => { repoByPointer = true; });
+el.repo.addEventListener('keydown', () => { repoByPointer = false; });
+
 el.repo.addEventListener('change', () => {
   localStorage.setItem('repo', currentRepo());
   clearTurnView();
@@ -305,6 +320,10 @@ el.repo.addEventListener('change', () => {
   if (pending && !pending.done && pending.runId && !micBusy()) redrawStream(pending);
   if (state === 'idle' || state === 'error') setState('idle');
   loadHistory();
+  // A mouse pick leaves focus here, and Space in a <select> is not taken:
+  // without this, hold-Space would not record after each repo change.
+  // A keyboard user keeps focus, so the arrow keys go on working.
+  if (repoByPointer) el.repo.blur();
 });
 
 el.retry.addEventListener('click', () => start());
@@ -474,10 +493,11 @@ function showTranscript(t, repo) {
   el.transcript.hidden = !text;
 }
 
-function showReply(text, note, audioMissing) {
+function showReply(text, note, audioMissing, micWarning = '') {
   renderReply(el.reply, text || '');
   el.reply.hidden = !text;
   const notes = [];
+  if (micWarning) notes.push(micWarning);
   if (audioMissing) notes.push('(no audio)');
   if (note && note.includes('not saved to history')) notes.push('Not saved to history, so the next message starts a new conversation.');
   el.note.textContent = notes.join(' ');
@@ -518,6 +538,9 @@ let recTimer = 0;
 let discardRecording = false;
 let audioUnlocked = false;
 let pressMarks = null; // the marks of the press that owns the button
+let pressSource = ''; // 'pointer' or 'key': only that input ends the press
+let spaceHeld = false; // Space started the press and is not up yet
+let userReleased = false; // the finger or key came up (not a blur or a prompt)
 
 // micBusy is true from a press until its recording has been handed off.
 // An answer that lands then goes to history only, so it never plays over
@@ -528,10 +551,18 @@ function micBusy() {
 
 // settle ends a press that sent nothing. If an earlier turn is still being
 // waited on, the screen goes back to it rather than to idle (review C3).
+// backToTurn redraws what a press with no recording covered up. An upload
+// still going keeps its "Sending…" (that state shows no status text).
+function backToTurn(status) {
+  if (state === 'sending') setState('sending');
+  else settle('idle', status);
+}
+
 function settle(next, status) {
   if (pending && !pending.done) {
     const wait = `Thinking in ${pending.repo}…`;
-    setState('thinking', { status: status ? `${status}. ${wait}` : wait });
+    const sep = /[.!?…]$/.test(status || '') ? ' ' : '. ';
+    setState('thinking', { status: status ? `${status}${sep}${wait}` : wait });
     // The press cleared the view; a stream turn's text so far comes back.
     if (pending.runId) redrawStream(pending);
     return;
@@ -551,8 +582,15 @@ function closeMic(stream) {
 el.talk.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
 el.talk.addEventListener('contextmenu', (e) => e.preventDefault());
 
-el.talk.addEventListener('pointerdown', async (e) => {
-  if (e.button !== 0 || pressing || recorder) return;
+el.talk.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  startPress(e.pointerId);
+});
+
+// startPress opens the mic and starts a recording. pointerId is null for
+// the Space bar.
+async function startPress(pointerId) {
+  if (pressing || recorder) return;
   const repo = currentRepo();
   if (!repo) return;
   const mimeType = pickType();
@@ -561,18 +599,26 @@ el.talk.addEventListener('pointerdown', async (e) => {
     return;
   }
   pressing = true;
+  userReleased = false;
+  pressSource = pointerId === null ? 'key' : 'pointer';
   const press = ++pressSeq;
   const marks = { press: performance.now(), repo };
   pressMarks = marks;
-  try {
-    el.talk.setPointerCapture(e.pointerId);
-  } catch {
-    // capture is a nicety; recording still works without it
+  if (pointerId !== null) {
+    try {
+      el.talk.setPointerCapture(pointerId);
+    } catch {
+      // capture is a nicety; recording still works without it
+    }
   }
   // A turn still being waited on is kept: it is replaced only when this
   // press actually sends a recording (review C3).
   stopAudio();
+  // The mic can take seconds to open (a Continuity iPhone mic took 4-5 s):
+  // words said before "Recording" shows are lost.
+  setStatus('Opening microphone…');
 
+  const askedAt = performance.now();
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
@@ -584,15 +630,17 @@ el.talk.addEventListener('pointerdown', async (e) => {
     settle('error', `Microphone: ${err.message || err.name}`);
     return;
   }
+  const mic = describeMic(stream, performance.now() - askedAt);
   if (press !== pressSeq) {
     // Released and pressed again before this press's mic opened.
     closeMic(stream);
     return;
   }
   if (!pressing) {
-    // Released (or the permission prompt took the touch) before the mic opened.
+    // Released (or the permission prompt took the touch) before the mic
+    // opened. Only a real release gets the hint; a prompt is not the user's fault.
     closeMic(stream);
-    settle('idle');
+    backToTurn(userReleased ? 'Released before the mic opened. Hold until "Recording" shows.' : undefined);
     return;
   }
   micStream = stream;
@@ -611,7 +659,7 @@ el.talk.addEventListener('pointerdown', async (e) => {
     if (ev.data && ev.data.size > 0) chunks.push(ev.data);
   });
   recorder.addEventListener('start', () => mark(marks, 'micLive'));
-  recorder.addEventListener('stop', () => onRecorderStop(repo, marks));
+  recorder.addEventListener('stop', () => onRecorderStop(repo, marks, mic));
   recorder.start();
   recStartedAt = performance.now();
   clearInterval(recTimer);
@@ -625,7 +673,23 @@ el.talk.addEventListener('pointerdown', async (e) => {
   }, 250);
   clearTurnView();
   setState('recording');
-});
+}
+
+// describeMic logs which input the browser opened and returns its name.
+// The browser picks the input, not macOS: a virtual one sends only zeros.
+function describeMic(stream, openMs) {
+  const track = stream.getAudioTracks?.()[0];
+  const settings = track?.getSettings?.() || {};
+  const label = track?.label || '';
+  console.info('mic', {
+    label,
+    openMs: Math.round(openMs),
+    muted: track?.muted,
+    sampleRate: settings.sampleRate,
+    channelCount: settings.channelCount,
+  });
+  return { label };
+}
 
 function unlockAudio() {
   if (audioUnlocked) return;
@@ -641,29 +705,88 @@ function unlockAudio() {
   }
 }
 
-function release() {
+function release(byUser = false) {
+  if (pressing && byUser) userReleased = true;
   if (pressing) mark(pressMarks, 'release');
+  // No recorder: released while the mic still opens (or its prompt waits),
+  // so drop "Opening microphone…"; or released after the time limit already
+  // sent the recording, so show the turn it is waiting on.
+  const opening = pressing && !recorder;
   pressing = false;
   stopRecording();
+  if (opening) backToTurn();
 }
 
 el.talk.addEventListener('pointerup', () => {
   unlockAudio();
-  release();
+  releasePointer(true);
 });
-el.talk.addEventListener('pointercancel', release);
-el.talk.addEventListener('lostpointercapture', release);
+el.talk.addEventListener('pointercancel', () => releasePointer());
+el.talk.addEventListener('lostpointercapture', () => releasePointer());
+
+// A tap on the button does not end a Space press.
+function releasePointer(byUser = false) {
+  if (pressing && pressSource !== 'pointer') return;
+  release(byUser);
+}
+
+// ---------- Space bar: hold to talk on a desktop ----------
+
+// spaceKey is a plain Space press that the app takes. Space in a form
+// field keeps its own job there.
+function spaceKey(e) {
+  if (e.code !== 'Space' && e.key !== ' ') return false;
+  if (e.ctrlKey || e.metaKey || e.altKey) return false;
+  const t = e.target;
+  if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ''))) return false;
+  return true;
+}
+
+document.addEventListener('keydown', (e) => {
+  if (!spaceKey(e)) return;
+  e.preventDefault(); // no page scroll, no click on a focused button
+  if (e.repeat || spaceHeld || pressing || recorder) return;
+  spaceHeld = true;
+  unlockAudio(); // keydown counts as a user gesture, keyup does not
+  startPress(null);
+});
+
+// Any Space keyup ends a held Space press, whatever the modifiers or the
+// target: with Option down at release, a filtered keyup would leave the
+// recording running to the time limit.
+// macOS sends no keyup for a key let go while Cmd is down: hold Space,
+// press Cmd, let go of Space. The Cmd keyup then ends the press.
+document.addEventListener('keyup', (e) => {
+  if (e.key === 'Meta' && spaceHeld) {
+    releaseSpace(true);
+    return;
+  }
+  if (e.code !== 'Space' && e.key !== ' ') return;
+  if (!spaceHeld) return;
+  e.preventDefault();
+  releaseSpace(true);
+});
+
+// The keyup never comes when the window loses focus with Space held.
+window.addEventListener('blur', () => releaseSpace());
+
+function releaseSpace(byUser = false) {
+  if (!spaceHeld) return;
+  spaceHeld = false;
+  if (pressSource === 'key') release(byUser);
+}
 
 function stopRecording() {
   clearInterval(recTimer);
   if (recorder && recorder.state === 'recording') recorder.stop(); // only once
 }
 
-function onRecorderStop(repo, marks) {
+function onRecorderStop(repo, marks, mic) {
   mark(marks, 'recStop');
   const type = recorder.mimeType || 'audio/mp4';
   const blob = new Blob(chunks, { type });
   const ms = performance.now() - recStartedAt;
+  console.info('recording', { type, bytes: blob.size, ms: Math.round(ms) });
   recorder = null;
   chunks = [];
   closeMic(micStream); // before any reply plays (iOS earpiece bug)
@@ -673,10 +796,11 @@ function onRecorderStop(repo, marks) {
     return;
   }
   if (ms < MIN_RECORDING_MS || blob.size === 0) {
-    settle('idle', pending && !pending.done ? 'Too short to send' : 'Hold to talk (hold the button while you speak)');
+    const how = pressSource === 'key' ? 'Hold Space while you speak' : 'Hold to talk (hold the button while you speak)';
+    settle('idle', pending && !pending.done ? 'Too short to send' : how);
     return;
   }
-  sendRecording(repo, blob, type, marks);
+  sendRecording(repo, blob, type, marks, mic);
 }
 
 // ---------- sending a turn (Tasks 3 and 5) ----------
@@ -691,7 +815,7 @@ function newClientId() {
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
-function sendRecording(repo, blob, type, marks = null) {
+function sendRecording(repo, blob, type, marks = null, mic = null) {
   // The turn being waited on, if any, stays known as prev: if this send is
   // refused because that turn is still running, the screen goes back to it.
   const prev = pending && !pending.done ? pending : null;
@@ -704,6 +828,7 @@ function sendRecording(repo, blob, type, marks = null) {
     lost: false,
     prev,
     marks,
+    mic,
   };
   if (marks) marks.clientId = turn.clientId;
   if (prev) stopCatchUp();
@@ -758,9 +883,21 @@ function finishTurn(turn, outcome = 'finished') {
 
 function showAnswer(turn, r, play = true) {
   showTranscript(r.transcript, turn.repo);
-  showReply(r.reply, r.note, !r.audio);
+  showReply(r.reply, r.note, !r.audio, micWarning(turn, r));
   if (r.audio && play) playAudio(`/audio/${encodeURIComponent(r.audio)}`, { kind: 'reply', marks: turn.marks });
   else setState('idle');
+}
+
+// micWarning logs the memo's level and names the mic when it sent only
+// digital silence, so the fix (pick another mic) is clear.
+function micWarning(turn, r) {
+  const db = r.maxVolumeDb;
+  if (typeof db !== 'number') return '';
+  console.info('level', turn.clientId, db, r.note || '');
+  // joinNote can add more after it: "no speech; no audio: …".
+  if ((r.note || '').split('; ')[0] !== 'no speech' || db > SILENT_MIC_DB) return '';
+  const name = turn.mic?.label ? `Your mic "${turn.mic.label}"` : 'Your mic';
+  return `${name} sent only silence. Choose another mic in the browser's site settings.`;
 }
 
 function showFailure(turn, transcript, err) {
@@ -771,7 +908,8 @@ function showFailure(turn, transcript, err) {
 function turnAnswered(turn, resp) {
   if (turn.done) return;
   const name = resp.audioUrl ? resp.audioUrl.replace(/^\/audio\//, '') : '';
-  const result = { transcript: resp.transcript, reply: resp.reply, audio: name, note: resp.note, clientId: turn.clientId };
+  const result = { transcript: resp.transcript, reply: resp.reply, audio: name, note: resp.note,
+    maxVolumeDb: resp.maxVolumeDb, clientId: turn.clientId };
   addLocalRow(turn.repo, { type: 'RUN_FINISHED', timestamp: Date.now(), runId: resp.runId, result });
   if (!finishTurn(turn)) return;
   showAnswer(turn, result);
@@ -1217,7 +1355,7 @@ function streamFinished(turn, ev, fromHistory = false) {
     return;
   }
   showTranscript(r.transcript ?? turn.transcript, turn.repo);
-  showReply(r.reply ?? turn.msgText, r.note, !r.audio);
+  showReply(r.reply ?? turn.msgText, r.note, !r.audio, micWarning(turn, r));
   if (playing && playing.turn === turn) return; // speaking goes on
   if (!pump(turn)) setState('idle');
 }
@@ -1326,6 +1464,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     if (pending && !pending.done && pending.runId) pending.away = true;
     pressing = false; // a mic still opening is closed when it arrives
+    spaceHeld = false; // its keyup goes to another app
     if (recorder && recorder.state === 'recording') {
       discardRecording = true;
       pressing = false;

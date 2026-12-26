@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-22
+updated: 2026-12-26
 ---
 ## next
 - [net] Security review 2026-12-20 (docs/plan/reviews/security-review-2026-12-20.md). S1 and S2 fixed 2026-12-21 (Brian: "Yes to both"): Host allowlist (loopback + *.ts.net, any port; X-Forwarded-Host checked too); empty allowed_logins refuses any request carrying Tailscale-User-* or Tailscale-Funnel-Request (healthz stays open). Code reviewed 2026-12-21 (docs/plan/reviews/security-fixes-code-review.md), all L/N fixed. A1 and A5 fixed 2026-12-22 (Brian: "Fix A1 and A5"): empty list allows only a plain local request (nonLocalReason); X-Forwarded-Host one value, no comma or space. Code reviewed 2026-12-22 (app 3 + security + tests 2, fix review), all L/N fixed. F2 fixed 2026-12-22 (Brian: "Fix F2", "Review when done"): allowedHost takes only a loopback IP, localhost or a DNS name under ts.net (tsName regex, <=253 bytes); normHost refuses non-ASCII or space bytes, a port outside 1-65535, unbracketed IPv6, brackets around anything else and a trailing dot on an IP. Code reviewed 2026-12-22 (app 2 + security + tests 2, fix review), all L/N fixed. IPv4-mapped loopback ([::ffff:127.0.0.1]) is accepted; README says so. S3-S12 left for later.
@@ -8,7 +8,7 @@ updated: 2026-12-22
 - [pwa] Phase 2 built, code review all fixed. Brian's steps: docs/plan/benchmarks/phase2-device.md (Tailscale Serve to port 8090, allowed_logins, iPhone checklist). Brian skipped Tailscale for now (2026-12-19). Task 7 step 8 checks the cross-site guard through Serve.
 - [mvp] Phase 3 device steps: §1-§3 done 2026-12-19 (parser holds on real claude output). Left: §4 launchd (ask before install; reboot check needs Tailscale), §5 iPhone test, and the build report's 6 smaller points.
 - [test] Integration tests (tag integration, internal/integration): scripted real binary, golden server responses replayed in tools/webtest, crash/restart. Refresh golden: go test -tags integration ./internal/integration/ -run TestGolden -update. Nothing open.
+- [test] TestDirAndStdin (internal/run) fails on this laptop: `pwd` prints /var/..., the test wants /private/var/... Not caused by the mic change; not fixed.
 ## qs
 - [test] Real stream recordings in ~/.voice-server/streams/: add them as new short fixtures plus a parse test (suggested), swap the old fixtures as §2 step 6 says, or do nothing? The swap breaks many tests and copies image-wormhole code into the repo. (asked 2026-12-19)
-- [pwa] Is the Kokoro voice OK? Listen: `afplay ~/.voice-server/audio/t_20261219T230416_1035.wav` (asked 2026-12-19)
 - [perf] Why was the first timing run (18:03, just after setup) 2 times slower in every stage? (asked 2026-12-19)

@@ -46,7 +46,7 @@ All JSON is camelCase. The server listens on `127.0.0.1` only (config rejects ot
 |---|---|---|
 | `GET /healthz` | `{"ok":true}` | |
 | `GET /api/repos` | `[{"id":"ernie"}]` | never local paths |
-| `POST /api/turn` (multipart `repo` + `audio`, or `repo` + `text`) | `200 {"runId","transcript","reply","audioUrl","ms":{convert,loudness,stt,claude,tts,total},"note"?}` | `ms` stages that did not run are absent; `note` is absent when empty |
+| `POST /api/turn` (multipart `repo` + `audio`, or `repo` + `text`) | `200 {"runId","transcript","reply","audioUrl","ms":{convert,loudness,stt,claude,tts,total},"note"?,"maxVolumeDb"?}` | `ms` stages that did not run are absent; `note` is absent when empty; `maxVolumeDb` (added 2026-12-26) is the memo's loudest point, absent for a text turn |
 | `GET /api/history?repo=<id>&n=50` | AG-UI events, **newest first**, `n` 1..500 (larger values are capped at 500; below 1 or not a number is 400) | `RUN_FINISHED` and `RUN_ERROR` only today; Task 6 adds the reset line |
 | `GET /audio/{name}` | `audio/wav` (Kokoro, 24 kHz) | `name` must match `^t_[0-9A-Za-z_]+\.wav$`; files older than 14 days are deleted at startup, so old history audio can 404 |
 

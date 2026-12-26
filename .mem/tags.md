@@ -11,3 +11,4 @@
 - [perf] memory and speed on the M1 Mac mini
 - [plan] planning documents and their locations
 - [test] unit, integration and web tests, fixtures, test tooling
+- [review] code review rounds, findings and counts

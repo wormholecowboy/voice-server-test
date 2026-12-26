@@ -564,6 +564,10 @@ func TestStreamQuietMemo(t *testing.T) {
 	if len(text) != 1 || text[0] != NoSpeechReply || audios != 1 || last.Result.Note != NoteNoSpeech || last.Result.Segments != 1 {
 		t.Errorf("text %q audios %d last %+v", text, audios, last.Result)
 	}
+	// The app reads maxVolumeDb to tell a silent mic from a quiet room.
+	if v := last.Result.MaxVolumeDB; v == nil || *v != -60 {
+		t.Errorf("maxVolumeDb = %v", v)
+	}
 	if _, err := os.Stat(e.argsFn); err == nil {
 		t.Error("claude ran for a quiet memo")
 	}

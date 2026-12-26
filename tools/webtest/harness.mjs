@@ -15,6 +15,7 @@ class El {
   fire(t, ev = {}) { for (const f of this.handlers[t] || []) f({ preventDefault() {}, stopPropagation() {}, button: 0, pointerId: 1, ...ev }); }
   querySelector(sel) { if (sel === '.talk-label') return (this.label ||= new El()); return null; }
   setPointerCapture() {}
+  blur() { this.blurred = (this.blurred || 0) + 1; }
   // A real element fires playing once sound starts (the silent unlock too),
   // timing.playingDelay ms later, and drops it if the src changed meanwhile.
   play() {
@@ -40,8 +41,13 @@ globalThis.document = {
   querySelector: (s) => (s === 'main' ? main : null),
   createElement: () => new El(),
   addEventListener(t, f) { (this.handlers[t] ||= []).push(f); },
+  // fire hands a key event to the app; ev.prevented tells if it called preventDefault.
+  fire(t, ev = {}) { for (const f of this.handlers[t] || []) f(Object.assign(ev, { preventDefault() { ev.prevented = true; } })); },
 };
 globalThis.window = globalThis;
+const winHandlers = {};
+globalThis.addEventListener = (t, f) => { (winHandlers[t] ||= []).push(f); };
+export const fireWindow = (t) => { for (const f of winHandlers[t] || []) f({}); };
 // The app's timing and wake-lock notes, kept for the flows to read.
 export const infos = [];
 console.info = (...a) => { infos.push(a); };
@@ -79,7 +85,27 @@ globalThis.EventSource = class {
 export const revoked = [];
 URL.createObjectURL = (b) => `blob:${b.path}`;
 URL.revokeObjectURL = (u) => { revoked.push(u); };
-Object.defineProperty(globalThis, "navigator", { value: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } }, configurable: true });
+// media.hold keeps each getUserMedia call open until a flow calls
+// media.open(); media.fail makes the calls throw it; media.label names the
+// fake mic; media.asks counts the calls.
+// media.tracks keeps every track handed out; each one's stopped is set when
+// the app closes it (the mic light goes off).
+export const media = { hold: false, fail: null, label: 'Fake Mic', asks: 0, waiting: [], tracks: [],
+  open() { for (const r of this.waiting.splice(0)) r(); },
+  allStopped() { return this.tracks.every((t) => t.stopped); } };
+const fakeStream = () => {
+  const track = { label: media.label, muted: false, stopped: false, stop() { this.stopped = true; },
+    getSettings: () => ({ sampleRate: 48000, channelCount: 1 }) };
+  media.tracks.push(track);
+  return { getTracks: () => [track], getAudioTracks: () => [track] };
+};
+Object.defineProperty(globalThis, "navigator", { value: { mediaDevices: { getUserMedia: async () => {
+  media.asks++;
+  if (media.fail) throw media.fail;
+  // The stream is made when the mic opens, so its label is the one set then.
+  if (media.hold) await new Promise((r) => media.waiting.push(r));
+  return fakeStream();
+} } }, configurable: true });
 globalThis.MediaRecorder = class {
   static isTypeSupported(t) { return t === 'audio/mp4'; }
   constructor() { this.state = 'inactive'; this.mimeType = 'audio/mp4'; this.h = {}; }

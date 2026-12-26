@@ -310,6 +310,9 @@ type turnResponse struct {
 	AudioURL   string       `json:"audioUrl"`
 	MS         agui.Timings `json:"ms"`
 	Note       string       `json:"note,omitempty"`
+	// MaxVolumeDB is the memo's loudest point; the app warns when it is
+	// digital silence (a muted or virtual mic). Absent for a text turn.
+	MaxVolumeDB *float64 `json:"maxVolumeDb,omitempty"`
 }
 
 // errorResponse is the body of a failed request. Fields after stage are
@@ -683,6 +686,7 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 
 	ms.Total = time.Since(start).Milliseconds()
 	resp.MS = ms
+	resp.MaxVolumeDB = maxVol
 	var usage agui.TokenUsageList
 	if res.Usage != nil {
 		usage = agui.TokenUsageList{*res.Usage}
