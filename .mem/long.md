@@ -45,6 +45,8 @@
 - [stt] ffmpeg loudness check before whisper skips near-silent memos (decided 2026-12-11, review P6).
 - [claude] On timeout, claude gets SIGINT and 10 s to stop cleanly (review P7). Server shutdown does the same and logs RUN_ERROR (code review C3).
 - [claude] The prompt goes to `claude -p` on stdin, never as an argument, so speech starting with "-" is safe (code review C1, 2026-12-12).
+- [pwa] Two channels (Brian 2026-12-26): a reply is <spoken> then <screen>, no full answer (Q20). Screen = markdown with fixed sections (Status token, Facts, Question, Next), not HTML: injection, tokens, streaming (Q16). Main tab: one screen, back/forward (Q17); live tool steps while working (Q18).
+- [net] Add-repo browser lists only folders in config browse_roots (default ~/things/myc, ~/.dotfiles); only folders with .git (Q19, 2026-12-26).
 - [arch] POST /api/turn stays synchronous by default; streaming is `?stream=1` (decided 2026-12-11, review P9).
 - [perf] Keep FileVault, no auto-login: after a reboot Brian logs in once and launchd starts the server (decided 2026-12-11, review P3).
 - [log] One JSONL line per turn per repo. The log also feeds the history view.
@@ -57,6 +59,7 @@
 - [perf] Device results → docs/plan/benchmarks/phase1.md (2 runs), perf-device.md (server baseline), phase3-device.md (§2 recordings, §3 Kokoro).
 - [plan] Voice-to-repos plan → docs/plan/main.md
 - [plan] Implementation plans → docs/plan/impl/phase1-impl.md, phase2-impl.md, phase3-impl.md
+- [plan] Two-channels PRD (F1 voice + screen, F2 add repo, F3 debug tab, F4 replay, F5 follow-up; R1-R47 + sub-ids, G1-G8) → docs/plan/prd-two-channels.md; review (4 rounds, P/V/W/X) → docs/plan/reviews/prd-two-channels-review.md
 - [plan] Phase 2 plan review (P10-P14 resolved, all suggested options) → docs/plan/reviews/phase2-review.md
 - [pwa] iPhone app (PWA) lives in web/, embedded in the binary; Mac mini + iPhone steps and results → docs/plan/benchmarks/phase2-device.md
 - [perf] Performance plan (F1-F12 from the 2026-12-19 review, Tasks 1-17, stages A-F) → docs/plan/impl/perf-impl.md; device steps and tables → docs/plan/benchmarks/perf-device.md; plan review (R1-R32, J1-J6) → docs/plan/reviews/perf-plan-review.md
