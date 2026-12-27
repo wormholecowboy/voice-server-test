@@ -39,6 +39,7 @@ func TestPromptProbe(t *testing.T) {
 			[]string{"FAIL", "UNCLEAR", "Look:", "Probe 2 again"}},
 		{"live-status", 0, 23, []string{"FAIL    Same prompt after a file edit: cache lost", "The same round again", "Probe 2 again", "GATE 0: PASS", bothFlags}, nil},
 		{"text-outside", 0, 17, []string{"GATE 0: PASS", "Look: there is text after the screen block"}, nil},
+		{"blocks-twice", 0, 17, []string{"GATE 0: PASS", "Look: there is more than one spoken or screen block"}, nil},
 		{"lower-word", 0, 17, []string{"GATE 0: PASS"}, nil},
 		{"one-miss", 0, 21, []string{"FAIL    Same prompt after a commit: cache lost", "PASS    Same prompt after a commit", "GATE 0: PASS", snapshotOff}, []string{"Probe 2 again"}},
 		{"off-ignored", 1, 10, []string{"FAIL    1.", "not run 2.", "GATE 0: NOT PASSED", fallback}, []string{runAgain, fixPrompt}},

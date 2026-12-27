@@ -27,6 +27,7 @@
 #     text-before     normal replies have text before <spoken>
 #     empty-blocks    normal replies have both blocks with nothing in them
 #     two-spoken      normal replies have two spoken blocks
+#     blocks-twice    normal replies have the two blocks two times
 #     screen-first    normal replies have <screen> first
 #     text-between    normal replies have text between the blocks
 #     screen-follow   a follow-up has a <screen> too
@@ -160,6 +161,7 @@ $screen</spoken>"
     case $mode in
       no-screen) reply=$spoken ;;
       text-before) reply="Here it is. $spoken $screen" ;;
+      blocks-twice) reply="$spoken $screen $spoken $screen" ;;
       empty-blocks) reply="<spoken> </spoken><screen></screen>" ;;
       two-spoken) reply="$spoken Then: $spoken $screen" ;;
       screen-first) reply="$screen $spoken" ;;

@@ -67,8 +67,7 @@ elif [ -z "${CLAUDE:-}" ]; then
   CLAUDE_FROM="PATH, because there is no $CONFIG"
 fi
 case $CLAUDE in
-  /*) ;;
-  */*) CLAUDE="$CLAUDE_BASE/$CLAUDE" ;;
+  ./* | ../*) CLAUDE="$CLAUDE_BASE/$CLAUDE" ;;
 esac
 command -v "$CLAUDE" >/dev/null || stop "claude not found: $CLAUDE (from $CLAUDE_FROM)"
 CLAUDE_HELP=$("$CLAUDE" --help 2>&1) || stop "$CLAUDE does not start: $(printf '%s' "$CLAUDE_HELP" | head -n 3)"
@@ -326,7 +325,8 @@ Log line $line: the probe wrote this line to make the conversation longer."
 }
 
 # One cache miss can be chance. So a round that lost the cache runs one more
-# time from its start, and only the same case lost two times fails the probe.
+# time from its start, and only the same case lost two times counts as a lost
+# cache. An answer from the old prompt fails the probe at once.
 probe_cache() { # probe_cache flag…
   PROBE_RESULT=PASS
   LOST_CASE=""
@@ -369,6 +369,9 @@ check_two_blocks() { # check_two_blocks "case"
   # Not part of the gate. They show what to change in the prompt.
   reply_matches '</screen>\s*$' ||
     note "Look: there is text after the screen block"
+  if reply_matches '</screen>\s*<(spoken|screen)>'; then
+    note "Look: there is more than one spoken or screen block"
+  fi
   reply_matches '<screen>\s*\[(done|needs-you|failed|info)\]' ||
     note "Look: the screen does not start with a status token"
   print_reply
