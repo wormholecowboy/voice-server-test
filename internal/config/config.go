@@ -167,6 +167,10 @@ func build(r *raw, file string) (*Config, error) {
 	if !filepath.IsAbs(c.DataDir) {
 		return nil, fieldErr("data_dir", errors.New("must be an absolute path, ~/..., or ./..."))
 	}
+	c.DataDir = filepath.Clean(c.DataDir)
+	if err := checkDataDirNotHome(c.DataDir); err != nil {
+		return nil, fieldErr("data_dir", err)
+	}
 
 	tools := []struct {
 		name string
@@ -311,6 +315,25 @@ func ExpandHome(p string) (string, error) {
 		return "", fmt.Errorf("expand ~: %w", err)
 	}
 	return filepath.Join(home, strings.TrimPrefix(p, "~")), nil
+}
+
+// checkDataDirNotHome refuses / and the home folder or any folder above
+// it as data_dir, because start-up deletes files in <data_dir>/tmp and
+// <data_dir>/audio and sets data_dir to 0700 (security review S6). The
+// match ignores case, as the default macOS file system does.
+func checkDataDirNotHome(dataDir string) error {
+	if dataDir == "/" {
+		return errors.New(`must not be "/"`)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil
+	}
+	home = filepath.Clean(home)
+	if strings.EqualFold(home, dataDir) || strings.HasPrefix(strings.ToLower(home), strings.ToLower(dataDir)+"/") {
+		return fmt.Errorf("%q must not be the home folder or a folder above it; use a folder of its own such as ~/.voice-server", dataDir)
+	}
+	return nil
 }
 
 // resolve expands ~ and resolves ./ and ../ against dir. Other values,

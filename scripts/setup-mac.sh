@@ -42,7 +42,10 @@ echo "==> Installing the Kokoro sidecar's Python packages (tts/.venv)"
 uv sync --project tts
 
 echo "==> Config"
+# 0700: other macOS accounts must not read the config, log or recordings
+# (security review S5).
 mkdir -p ~/.voice-server
+chmod 700 ~/.voice-server
 if [ -e ~/.voice-server/config.json ]; then
   echo "    keeping existing ~/.voice-server/config.json"
 else
@@ -58,6 +61,7 @@ else
   echo "    wrote ~/.voice-server/config.json"
   echo "    EDIT repos[] in it to the real checkout paths on this Mac before serving."
 fi
+chmod 600 ~/.voice-server/config.json
 
 echo "==> Checking whisper-cli flags (-m -f -l -nt -np are used)"
 whisper-cli --help 2>&1 | grep -E -- '(^|\s)-(m|f|l|nt|np)[ ,]' || \

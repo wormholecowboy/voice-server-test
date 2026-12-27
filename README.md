@@ -28,7 +28,7 @@ The plan and its decisions are in `docs/plan/` (start with `docs/plan/main.md`).
 | field | what it is |
 |---|---|
 | `listen` | where the server listens, `127.0.0.1:8080`. Keep it on 127.0.0.1: Tailscale Serve is the only way in |
-| `data_dir` | logs, reply audio and temp files, `~/.voice-server` |
+| `data_dir` | logs, reply audio and temp files, `~/.voice-server`. Give it a folder of its own: start-up sets it to 0700 and deletes the server's old temp files and reply audio in it, so `/`, the home folder and any folder above home are refused |
 | `repos` | `id` (shown in the app) and `path`; optional `permission_mode` and `allowed_tools` per repo |
 | `tools` | absolute paths to `ffmpeg`, `whisper` (whisper-cli), `claude` and `uv`. launchd does not read your shell profile, so a bare name like `claude` may not be found; `doctor` warns about it. `which claude` gives the path (often `~/.local/bin/claude`) |
 | `whisper_model` | the ggml small.en model |

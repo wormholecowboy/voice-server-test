@@ -94,29 +94,53 @@ func New(cfg *config.Config, speaker Speaker) *Server {
 	return s
 }
 
-// Prepare creates the data folders, empties tmp/, deletes reply audio
-// older than AudioMaxAge and stream segments whose joined file exists.
+// Prepare creates the data folders, sets the data folder to 0700, deletes
+// the server's own leftovers in tmp/, and deletes reply audio older than
+// AudioMaxAge and stream segments whose joined file exists.
 func Prepare(dataDir string) error {
 	for _, d := range []string{"logs", "audio", "tmp"} {
 		if err := os.MkdirAll(filepath.Join(dataDir, d), 0o700); err != nil {
 			return err
 		}
 	}
+	// Other macOS accounts must not read the config, log or recordings
+	// (security review S5). An older install made this folder 0755.
+	if err := os.Chmod(dataDir, 0o700); err != nil {
+		return err
+	}
+	// Only names the server makes go (security review S6): uploads and
+	// converted memos left by a crash.
 	tmp, _ := filepath.Glob(filepath.Join(dataDir, "tmp", "*"))
 	for _, f := range tmp {
-		os.RemoveAll(f)
+		if isServerTmpName(filepath.Base(f)) {
+			os.Remove(f)
+		}
 	}
 	cleanSegments(filepath.Join(dataDir, "audio"))
 	return CleanOldAudio(filepath.Join(dataDir, "audio"), AudioMaxAge, time.Now())
 }
 
-// CleanOldAudio deletes .wav files in dir last changed before now-maxAge.
+// isServerTmpName reports whether name is one the server makes in tmp/:
+// an upload (os.CreateTemp "upload-*") or a converted memo (<runId>.wav).
+func isServerTmpName(name string) bool {
+	if rest, ok := strings.CutPrefix(name, "upload-"); ok {
+		return rest != "" && strings.Trim(rest, "0123456789") == ""
+	}
+	runID, ok := strings.CutSuffix(name, ".wav")
+	return ok && turnIDPattern.MatchString(runID)
+}
+
+// CleanOldAudio deletes reply audio (audioName files) in dir last changed
+// before now-maxAge. Other .wav files stay (security review S6).
 func CleanOldAudio(dir string, maxAge time.Duration, now time.Time) error {
 	files, err := filepath.Glob(filepath.Join(dir, "*.wav"))
 	if err != nil {
 		return err
 	}
 	for _, f := range files {
+		if !audioName.MatchString(filepath.Base(f)) {
+			continue
+		}
 		if fi, err := os.Stat(f); err == nil && now.Sub(fi.ModTime()) > maxAge {
 			if err := os.Remove(f); err != nil {
 				log.Printf("server: remove old audio: %v", err)

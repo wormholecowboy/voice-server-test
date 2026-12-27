@@ -347,10 +347,19 @@ func TestTTSFailureKeepsReplyAndSession(t *testing.T) {
 func TestCleanOldAudio(t *testing.T) {
 	dir := t.TempDir()
 	old, fresh := filepath.Join(dir, "t_old.wav"), filepath.Join(dir, "t_new.wav")
-	os.WriteFile(old, nil, 0o600)
-	os.WriteFile(fresh, nil, 0o600)
+	// Not a reply audio name: an old one stays (security review S6).
+	other := filepath.Join(dir, "other.wav")
 	past := time.Now().Add(-15 * 24 * time.Hour)
-	os.Chtimes(old, past, past)
+	for _, f := range []string{old, fresh, other} {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{old, other} {
+		if err := os.Chtimes(f, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := CleanOldAudio(dir, AudioMaxAge, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -359,6 +368,9 @@ func TestCleanOldAudio(t *testing.T) {
 	}
 	if _, err := os.Stat(fresh); err != nil {
 		t.Error("fresh audio deleted")
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Error("old non-reply .wav deleted")
 	}
 }
 
@@ -1039,5 +1051,85 @@ func TestRefusedLoginLogCapped(t *testing.T) {
 	}
 	if n := strings.Count(buf.String(), "refused login"); n != maxLoggedLogins {
 		t.Errorf("logged %d refused logins, want %d", n, maxLoggedLogins)
+	}
+}
+
+// A refused login is cut to 128 bytes before the log and the dedupe map
+// see it, so a local process cannot fill either (security review S8).
+func TestRefusedLoginCutTo128Bytes(t *testing.T) {
+	cfg := &config.Config{DataDir: t.TempDir(), Repos: []config.Repo{{ID: "ernie", Path: t.TempDir()}},
+		AllowedLogins: []string{"brian@example.com"}}
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	h := New(cfg, failSpeaker{}).Handler()
+	long := strings.Repeat("x", 200<<10)
+	// The last one matches the first in its first 128 bytes, so it is the
+	// same map key and is not logged again.
+	for _, login := range []string{"a" + long, "b" + long, "c" + long, "a" + long + "different tail"} {
+		req := httptest.NewRequest("GET", "/api/repos", nil)
+		req.Host = "127.0.0.1:8090"
+		req.Header.Set(LoginHeader, login)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("login %.8q...: %d, want 403", login, rec.Code)
+		}
+	}
+	// Count only these lines: a goroutine left by an earlier test may log too.
+	var lines []string
+	for _, l := range strings.Split(buf.String(), "\n") {
+		if strings.Contains(l, "server: refused login") {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) != 3 {
+		t.Fatalf("logged %d refused logins, want 3", len(lines))
+	}
+	for i, first := range []string{"a", "b", "c"} {
+		want := `"` + first + strings.Repeat("x", 127) + `"`
+		if !strings.Contains(lines[i], want) {
+			t.Errorf("line %d does not hold the login cut to exactly 128 bytes: %.200s", i, lines[i])
+		}
+	}
+}
+
+// Prepare deletes only the names the server makes in tmp/ (security
+// review S6) and sets the data folder to 0700 (security review S5).
+func TestPrepareDeletesOnlyServerTmpNames(t *testing.T) {
+	data := t.TempDir()
+	if err := os.Chmod(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(data, "tmp")
+	if err := os.MkdirAll(filepath.Join(tmp, "keep"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gone := []string{"upload-123", "upload-4294967295", "t_20261223T120000_ab12.wav"}
+	kept := []string{"notes.txt", "upload-", "upload-abc", "upload-12.txt", "x_20261223T120000_ab12.wav", "t_bad name.wav", "keep"}
+	for _, n := range append(append([]string{}, gone...), kept[:len(kept)-1]...) {
+		if err := os.WriteFile(filepath.Join(tmp, n), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Prepare(data); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range gone {
+		if _, err := os.Stat(filepath.Join(tmp, n)); !os.IsNotExist(err) {
+			t.Errorf("%s kept, want deleted", n)
+		}
+	}
+	for _, n := range kept {
+		if _, err := os.Stat(filepath.Join(tmp, n)); err != nil {
+			t.Errorf("%s deleted, want kept", n)
+		}
+	}
+	fi, err := os.Stat(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o700 {
+		t.Errorf("data folder mode %o, want 700", got)
 	}
 }

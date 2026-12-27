@@ -38,6 +38,13 @@ case "${1:-}" in
     echo "==> Checking the setup (voiceserver doctor)"
     ./voiceserver doctor || { echo "doctor found a problem; fix it, then install again." >&2; exit 1; }
     mkdir -p "$HOME/Library/LaunchAgents" "$HOME/.voice-server"
+    # Other macOS accounts must not read the config or log (security review S5).
+    # launchd appends to the log, so making it here first fixes its mode
+    # on a first install too.
+    chmod 700 "$HOME/.voice-server"
+    chmod 600 "$HOME/.voice-server/config.json"
+    touch "$HOME/.voice-server/voiceserver.log"
+    chmod 600 "$HOME/.voice-server/voiceserver.log"
     echo "==> Writing $PLIST"
     sed -e "s|__HOME__|$HOME|g" -e "s|__CHECKOUT__|$PWD|g" "deploy/$LABEL.plist" > "$PLIST"
     plutil -lint "$PLIST"

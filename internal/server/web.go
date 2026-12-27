@@ -264,7 +264,9 @@ func loginCheck(allowed []string, next http.Handler) http.Handler {
 		}
 		login := normLogin(r.Header.Get(LoginHeader))
 		if login == "" || !set[login] {
-			key := login
+			// Cut before it becomes a map key, so neither the log nor the
+			// map holds a long client-sent value (security review S8).
+			key := capLog(login)
 			if key == "" {
 				key = "(no login header)"
 			}

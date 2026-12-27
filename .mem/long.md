@@ -4,7 +4,7 @@
 
 ## learnings
 - [perf] On the mini, `listen` is `127.0.0.1:8090`, because Brian uses 8080. Tailscale Serve must point at 8090.
-- [perf] The code lives in the worktree ~/things/myc/voice-server-test/fm3snv (bare repo layout). The `main` worktree has only LICENSE.
+- [perf] Bare repo layout. On the laptop, the code is in the `main` worktree (fast-forwarded to fm3snv 2026-12-23). The mini may use a `fm3snv` worktree (not checked).
 - [tts] Kokoro on an idle M1: about 0.24 s per second of audio. The first call after start costs about 0.6 s more. A short sentence takes about 0.5 s.
 - [stt] Warm whisper small.en: 0.8-1.2 s for a short memo.
 - [perf] Peak RSS in a timing run: whisper-cli 836 MB, Kokoro 595 MB, voiceserver 17 MB.
@@ -19,6 +19,9 @@
 - [perf] The first timing run after setup was 2 times slower in every stage. Repeat a run before you trust the numbers.
 - [claude] On a resumed session, Claude can answer from memory and use no tool. Call POST /api/repos/{id}/new-session first to force a tool call.
 
+- [test] TestDirAndStdin (internal/run) fails on the laptop: `pwd` gives /var/..., the test wants /private/var/.... Not a server bug.
+- [review] The security-review skill fails here (no origin/HEAD). Apply its checklist to `git diff` by hand.
+
 ## arch
 - [arch] One Go binary plus a few CLI tools. JSONL instead of a database. Keep dependencies minimal.
 - [arch] No local LLM. Claude does all the thinking (decided 2026-12-05).
@@ -27,6 +30,7 @@
 - [pwa] MediaRecorder on Safari gives MP4/AAC. The app must stay open while recording; iOS does not let a PWA record in the background.
 - [net] Only logins in `allowed_logins` get in, checked on the `Tailscale-User-Login` header (decided 2026-12-11, review P4). An empty list means only this machine: only a loopback/localhost Host with no X-Forwarded-*, Forwarded or Tailscale-* header gets in (security S2 2026-12-21, A1 2026-12-22, nonLocalReason in web.go). This covers HTTP-mode Serve and Funnel only: Serve --tcp/--tls-terminated-tcp let a client send Host: 127.0.0.1 with no headers, so they are open whatever allowed_logins holds; never use them. X-Forwarded-Host: one non-empty value (A5). Host and X-Forwarded-Host must be one real host: loopback IP, localhost or a DNS name under ts.net (labels a-z0-9-), numeric port, brackets only for IPv6 (F2, 2026-12-22).
 - [net] Host check: only loopback, localhost and DNS names under ts.net (numeric port 1-65535, see F2 above) get in, X-Forwarded-Host too; stops DNS rebinding (security S1, 2026-12-21). Open the app as http://127.0.0.1:<listen port> (8080 default, 8090 on the mini). Serve must use HTTP mode, never --tcp/--tls-terminated-tcp.
+- [net] data_dir: start-up sets it to 0700 and deletes only server-made names (tmp/ `upload-<digits>`, `<runId>.wav`; audio/ `t_*.wav`). Config refuses `/`, home and any folder above home (S5/S6, 2026-12-23).
 - [net] Tailscale Serve gives the mini HTTPS with a real certificate. The mic needs HTTPS. The mini stays off the public internet.
 - [stt] Server runs ffmpeg to make 16 kHz mono wav, then whisper.cpp transcribes it.
 - [stt] Use whisper.cpp small.en, not base.en. It gets code terms and file names right more often (decided 2026-12-11).
@@ -64,7 +68,8 @@
 - [pwa] iPhone app (PWA) lives in web/, embedded in the binary; Mac mini + iPhone steps and results → docs/plan/benchmarks/phase2-device.md
 - [perf] Performance plan (F1-F12 from the 2026-12-19 review, Tasks 1-17, stages A-F) → docs/plan/impl/perf-impl.md; device steps and tables → docs/plan/benchmarks/perf-device.md; plan review (R1-R32, J1-J6) → docs/plan/reviews/perf-plan-review.md
 - [perf] Timing marks: app ?timing=1 (localStorage `timing`=on, last 20 in `timings`, line in #timing); server ms adds claudeFirstLine/Text/Spoken (stream only, from the spawn that gave the result, first `type: system` line; also in RUN_ERROR metadata.ms, Brian Dec 19) and firstAudioTTS (Kokoro work after holding the sidecar, via TimedSpeaker); agui.MS stores at least 1 ms.
-- [net] Security review 2026-12-20 → docs/plan/reviews/security-review-2026-12-20.md (S1-S12, none fixed yet).
+- [net] Security review 2026-12-20 → docs/plan/reviews/security-review-2026-12-20.md (S1, S2, S5, S6, S8 fixed; S3, S4, S7, S9-S12 open).
+- [net] S5/S6/S8 code review and open decisions → .mem/artifacts/ref_security-s5-s6-s8-review.md
 - [plan] Phase 1 code review (C1-C5, all fixed 2026-12-12) → docs/plan/reviews/phase1-code-review.md
 - [plan] Impl plan review (2 rounds, P1-P9 all resolved 2026-12-11) → docs/plan/reviews/impl-review.md
 - [log] AG-UI spec → https://docs.ag-ui.com/sdk/js/core/events

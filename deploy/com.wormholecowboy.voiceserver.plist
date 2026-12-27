@@ -33,6 +33,9 @@
   <!-- Shutdown can take 30 s for running turns plus 30 s for requests. -->
   <key>ExitTimeOut</key>
   <integer>75</integer>
+  <!-- 63 is octal 077: new files (voiceserver.log) are 0600 (security review S5). -->
+  <key>Umask</key>
+  <integer>63</integer>
 
   <!-- launchd does not expand ~, so these paths are absolute. -->
   <key>StandardOutPath</key>

@@ -196,3 +196,47 @@ func TestAllowedLoginsLoad(t *testing.T) {
 		t.Errorf("allowed_logins = %v", c.AllowedLogins)
 	}
 }
+
+// Start-up deletes files under data_dir and sets it to 0700, so / and the
+// home folder or a folder above it are refused (security review S6).
+func TestDataDirNotHomeOrAbove(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	t.Setenv("HOME", home)
+	const root, above = `must not be "/"`, "home folder or a folder above it"
+	// want is the error text for a refused value, or the exact resolved
+	// path for an accepted one; CFG stands for the config file's folder.
+	for _, c := range []struct{ dir, wantErr, want string }{
+		{"/", root, ""},
+		{"~", above, ""},
+		{"~/", above, ""},
+		{"~/..", above, ""},
+		{home, above, ""},
+		{home + "/.", above, ""},
+		{home + "/", above, ""},
+		{strings.ToUpper(home), above, ""}, // the default macOS file system ignores case
+		{base, above, ""},                  // a folder above home
+		{strings.ToUpper(base), above, ""}, // above home, other case
+		{"~/.voice-server", "", home + "/.voice-server"},
+		{"./data", "", "CFG/data"},
+		{home + "/data/", "", home + "/data"},         // cleaned
+		{base + "/x/../data", "", base + "/data"},     // cleaned
+		{filepath.Join(base, "ho"), "", base + "/ho"}, // a name prefix of home, not a folder above it
+	} {
+		file := write(t, strings.Replace(minimal, `"whisper_model"`, `"data_dir": "`+c.dir+`", "whisper_model"`, 1))
+		cfg, err := Load(file)
+		if c.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), "data_dir") || !strings.Contains(err.Error(), c.wantErr) {
+				t.Errorf("data_dir %q: err = %v, want one with %q", c.dir, err, c.wantErr)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("data_dir %q: %v", c.dir, err)
+			continue
+		}
+		if want := strings.Replace(c.want, "CFG", filepath.Dir(file), 1); cfg.DataDir != want {
+			t.Errorf("data_dir %q: resolved to %q, want %q", c.dir, cfg.DataDir, want)
+		}
+	}
+}
