@@ -171,7 +171,7 @@ func TestPromptProbe(t *testing.T) {
 			if len(run.calls) > 6 {
 				checkShapeCalls(t, run.calls[len(run.calls)-4:], c.shapeFlags)
 			}
-			if entries, err := filepath.Glob(filepath.Join(run.home, "*")); err != nil || len(entries) != 0 {
+			if entries, err := os.ReadDir(run.home); err != nil || len(entries) != 0 {
 				t.Errorf("the probe wrote to the home folder: %v (%v)", entries, err)
 			}
 			// The temp repo goes away, unless the raw answers can help.
@@ -197,8 +197,9 @@ func probePrompt(t *testing.T) string {
 }
 
 // checkProbeCalls checks that each claude run was in the temp repo and had
-// the probe's flags (those of agent.StreamArgs, without partial messages), that no message was an argument, and that all runs
-// after probe 1 (6 runs) had the prompt of the file.
+// the probe's flags, that no message was an argument, and that all runs after
+// probe 1 (6 runs) had the prompt of the file. The flags are kept in step with
+// agent.StreamArgs by hand.
 func checkProbeCalls(t *testing.T, run probeRun) {
 	t.Helper()
 	const probeFlags = "-p --output-format stream-json --verbose --permission-prompts none --permission-mode acceptEdits "

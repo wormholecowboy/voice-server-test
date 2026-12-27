@@ -18,7 +18,8 @@
 #     after-tool      the turn after a turn with a tool loses the cache
 #     plain-input     the conversation is sent without the cache
 #     first-resume    the second turn of each conversation loses the cache
-#     exclude-breaks-new  with the exclude flag, a conversation keeps its first prompt
+#     exclude-breaks-new  with the exclude flag, a conversation keeps its first
+#                     prompt; without it, as live-status
 #     no-usage        the answers have no token numbers
 #     no-tool         never uses a tool
 #     no-code-word    never says the code word

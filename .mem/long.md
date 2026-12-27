@@ -16,6 +16,7 @@
 - [pwa] Chrome keeps its own mic choice; it can differ from the macOS default. A virtual input (BlackHole) sends pure zeros: the server logs maxVolumeDb -91 and "no speech". Check with a getUserMedia snippet in the tab console (track label).
 - [pwa] A Continuity iPhone mic made getUserMedia take 4-5 s on the laptop and pinged the phone. Words before "Recording" shows are lost.
 - [test] Claude-in-Chrome tabs could not open the mic: getUserMedia never resolved there, even with permission granted. Test mic code in the user's own tab.
+- [test] A test that runs a script which can find `claude` must put the fake first on PATH and clear CLAUDE and CONFIG, or `go test` can start real Claude turns. runProbe in internal/integration/probe_test.go does this.
 - [test] macOS has no `timeout` command; a loop that uses it reports every mutation as "not caught".
 - [test] curl is blocked for Claude. Send API calls from Chrome: open 127.0.0.1:8090 and call fetch() in the page (Brian chose this 2026-12-19). Project scripts that call curl inside still run.
 - [perf] The first timing run after setup was 2 times slower in every stage. Repeat a run before you trust the numbers.
@@ -69,6 +70,7 @@
 - [plan] Two-channels PRD (F1 voice + screen, F2 add repo, F3 debug tab, F4 replay, F5 follow-up; R1-R47 + sub-ids, G1-G8) → docs/plan/prd-two-channels.md; review (4 rounds, P/V/W/X) → docs/plan/reviews/prd-two-channels-review.md; implementation plan (20 tasks, stages 0 and A-E, map of every R and G to a task) → docs/plan/impl/two-channels-impl.md; plan review (5 rounds, T/U/W/X/Y) → docs/plan/reviews/two-channels-plan-review.md
 - [claude] The two-block system prompt is in internal/agent/system-prompt.txt (one sentence group per line, joined with a space). scripts/prompt-probe.sh tests it with real Claude; Task 3 embeds it. The server still uses the SystemPrompt constant in claude.go.
 - [tts] Reply parser with three parts → internal/speech/reply.go (Reply, SplitReply, Parts); cases in testdata/reply-cases.json. No caller yet: Task 4 moves internal/agent to it and deletes spoken.go.
+- [review] Two-channels Tasks 1-2 code review (A1-A20, B1-B7, C1-C4, D1-D5, T1-T17, U1-U7, V1-V3) → docs/plan/reviews/two-channels-tasks-1-2-code-review.md
 - [plan] Phase 2 plan review (P10-P14 resolved, all suggested options) → docs/plan/reviews/phase2-review.md
 - [pwa] iPhone app (PWA) lives in web/, embedded in the binary; Mac mini + iPhone steps and results → docs/plan/benchmarks/phase2-device.md
 - [perf] Performance plan (F1-F12 from the 2026-12-19 review, Tasks 1-17, stages A-F) → docs/plan/impl/perf-impl.md; device steps and tables → docs/plan/benchmarks/perf-device.md; plan review (R1-R32, J1-J6) → docs/plan/reviews/perf-plan-review.md
