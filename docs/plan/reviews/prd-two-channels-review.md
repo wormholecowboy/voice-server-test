@@ -24,7 +24,7 @@ Count: 0C/2H/12M 8L/2N.
 | P14 | 1 | low | R22/R43 | One const prompt; the follow-up needs a second one picked per turn. | Fixed: R43a |
 | P15 | 1 | low | R37/R39 | How the app knows audio expired, and Replay during recording, not said. | Fixed: R39, R39a |
 | P16 | 2 | medium | R44 | Screen text sent back as the user's words turns tool output into user instructions. | Waits for Brian |
-| P17 | 2 | medium | R31 | One tap gives `acceptEdits` to forks and dotfiles; hooks and MCP servers may run commands. | Waits for Brian |
+| P17 | 2 | medium | R31 | One tap gives `acceptEdits` to forks and dotfiles; hooks and MCP servers may run commands. | Fixed: R28a (Brian: choice 1, warn and confirm) |
 | P18 | 2 | medium | R27 | Input form not set; absolute paths leak; a string prefix lets `~/things/myc2` pass. | Fixed: R27a-R27d |
 | P19 | 2 | low | R27/R29 | A folder swapped for a symlink after the add. | Fixed: R27e |
 | P20 | 2 | medium | R29 | Two adds at once, a cut write, and ids also in config.json. | Fixed: R29a, R29b |
@@ -106,4 +106,4 @@ Count: 0C/0H/0M 6L/2N. Only low and nit, so the review stops. All fixed in the P
 | R3 | 0C/0H/2M 11L/2N |
 | R4 | 0C/0H/0M 6L/2N |
 
-Open: P16 and P17 wait for Brian.
+Open: P16 waits for Brian.
