@@ -9,7 +9,7 @@
 #     resume-off-ignored  the flag does nothing in a conversation that started without it
 #     live-status     the system prompt holds the git status, unless
 #                     --exclude-dynamic-system-prompt-sections is given
-#     live-log        the same, but only the git log is in it
+#     live-log        the same with the git log in place of the status
 #     no-cache        no turn ever reads the cache
 #     all-cached      every turn reads everything from the cache
 #     one-miss        one turn, the fourth of probe 2, loses the cache by chance
@@ -36,6 +36,9 @@
 #     screen-first    normal replies have <screen> first
 #     text-between    normal replies have text between the blocks
 #     screen-follow   a follow-up has a <screen> too
+#     follow-outside  a follow-up has text after its spoken block
+#     follow-before   a follow-up has text before its spoken block
+#     follow-no-block  a follow-up has no spoken block
 #     screen-inside   a follow-up has a <screen> in its spoken block
 #     text-outside    normal replies have text after </screen>
 #     error           a failed turn, as with a lapsed login
@@ -47,6 +50,10 @@
 set -euo pipefail
 mode=${FAKE_PROBE_MODE:-}
 state=$FAKE_PROBE_STATE
+if [ -n "$mode" ] && ! grep -q "^#     $mode " "$0"; then
+  echo "unknown FAKE_PROBE_MODE $mode" >&2
+  exit 1
+fi
 
 case ${1:-} in
   --version) echo "2.1.300 (Claude Code)"; exit 0 ;;
@@ -73,7 +80,7 @@ echo "a warning on stdout that is not JSON"
 
 failed_turn='{type: "result", subtype: "success", is_error: true, result: "Not logged in", session_id: "x"}'
 case $mode in
-  error) jq -nc "$failed_turn"; exit 1 ;;
+  error) echo "stderr of the failed turn" >&2; jq -nc "$failed_turn"; exit 1 ;;
   error-exit0) jq -nc "$failed_turn"; exit 0 ;;
   bad-subtype) jq -nc '{type: "result", subtype: "error_max_turns", is_error: false, session_id: "x"}'; exit 0 ;;
   no-result) exit 0 ;;
@@ -100,7 +107,7 @@ if [ "$snapshot" = on ]; then
   answer_system=$system
 fi
 if { [ "$mode" = live-status ] || [ "$mode" = exclude-breaks-new ]; } && [ -z "$exclude" ]; then
-  system="$system $(git status --porcelain) $(git log --format=%H)"
+  system="$system $(git status --porcelain)"
 fi
 [ "$mode" = live-log ] && [ -z "$exclude" ] && system="$system $(git log --format=%H)"
 
@@ -185,6 +192,9 @@ case $message in
     ;;
   "[follow-up]"*)
     reply=$spoken
+    [ "$mode" = follow-outside ] && reply="$spoken And more."
+    [ "$mode" = follow-before ] && reply="Here it is. $spoken"
+    [ "$mode" = follow-no-block ] && reply="It keeps notes."
     [ "$mode" = screen-follow ] && reply="$spoken $screen"
     [ "$mode" = screen-inside ] && reply="<spoken>It keeps notes.
 $screen</spoken>"

@@ -93,7 +93,7 @@ func TestPromptProbe(t *testing.T) {
 			"PASS    Flag only on the resume", "PASS    Flag on both turns",
 			"must give the new word, CEDAR. It said: CEDAR", "GATE 0: PASS", usesOff},
 			[]string{"FAIL", "UNCLEAR", "Look:", "Probe 2 again"}},
-		{"lower-word", 0, 17, probeSnapshotOff, []string{"GATE 0: PASS"}, nil},
+		{"lower-word", 0, 17, probeSnapshotOff, []string{"It said: cedar", "GATE 0: PASS"}, nil},
 
 		// Probe 1
 		{"off-ignored", 1, 10, "", []string{"FAIL    Flag only on the resume", "FAIL    Flag on both turns", "FAIL    1.", "not run 2.", "GATE 0: NOT PASSED", fallback}, []string{runAgain, fixPrompt}},
@@ -120,7 +120,7 @@ func TestPromptProbe(t *testing.T) {
 		{"text-outside", 0, 17, probeSnapshotOff, []string{"GATE 0: PASS", "Look: there is text after the screen block"}, nil},
 		{"blocks-twice", 0, 17, probeSnapshotOff, []string{"GATE 0: PASS", "Look: there is more than one spoken or screen block"}, nil},
 		{"no-token", 0, 17, probeSnapshotOff, []string{"GATE 0: PASS", "Look: the screen does not start with a status token"}, nil},
-		{"no-screen", 1, 17, probeSnapshotOff, badShape, []string{fallback, runAgain}},
+		{"no-screen", 1, 17, probeSnapshotOff, append(badShape, "Claude's raw answers: /"), []string{fallback, runAgain}},
 		{"open-screen", 1, 17, probeSnapshotOff, badShape, nil},
 		{"empty-spoken", 1, 17, probeSnapshotOff, badShape, nil},
 		{"empty-screen", 1, 17, probeSnapshotOff, badShape, nil},
@@ -128,11 +128,14 @@ func TestPromptProbe(t *testing.T) {
 		{"text-between", 1, 17, probeSnapshotOff, badShape, nil},
 		{"two-spoken", 1, 17, probeSnapshotOff, badShape, nil},
 		{"screen-first", 1, 17, probeSnapshotOff, badShape, nil},
+		{"follow-outside", 1, 17, probeSnapshotOff, badFollowUp, nil},
+		{"follow-before", 1, 17, probeSnapshotOff, badFollowUp, nil},
+		{"follow-no-block", 1, 17, probeSnapshotOff, badFollowUp, nil},
 		{"screen-inside", 1, 17, probeSnapshotOff, badFollowUp, nil},
 		{"screen-follow", 1, 17, probeSnapshotOff, badFollowUp, nil},
 
 		// The probe cannot run
-		{"error", 2, 1, "", []string{"STOP  claude failed (exit 1): Not logged in"}, []string{"GATE 0"}},
+		{"error", 2, 1, "", []string{"STOP  claude failed (exit 1): Not logged in", "stderr of the failed turn", "Claude's raw answers: /"}, []string{"GATE 0"}},
 		{"error-exit0", 2, 1, "", []string{"STOP  claude failed (exit 0): Not logged in"}, []string{"GATE 0"}},
 		{"bad-subtype", 2, 1, "", []string{"STOP  claude failed (exit 0): error_max_turns"}, []string{"GATE 0"}},
 		{"bad-exit", 2, 1, "", []string{"STOP  claude failed (exit 1)"}, []string{"GATE 0"}},
@@ -168,25 +171,18 @@ func TestPromptProbe(t *testing.T) {
 			if len(run.calls) > 6 {
 				checkShapeCalls(t, run.calls[len(run.calls)-4:], c.shapeFlags)
 			}
-			checkEntries(t, "home folder", run.home, 0)
+			if entries, err := filepath.Glob(filepath.Join(run.home, "*")); err != nil || len(entries) != 0 {
+				t.Errorf("the probe wrote to the home folder: %v (%v)", entries, err)
+			}
 			// The temp repo goes away, unless the raw answers can help.
 			wantKept := 0
 			if c.exit != 0 && c.calls > 0 {
 				wantKept = 1
 			}
-			checkEntries(t, "temp folder", run.temp, wantKept)
+			if kept, err := filepath.Glob(filepath.Join(run.temp, "prompt-probe.*")); err != nil || len(kept) != wantKept {
+				t.Errorf("the temp folder holds %v (%v), want %d entries", kept, err, wantKept)
+			}
 		})
-	}
-}
-
-func checkEntries(t *testing.T, name, dir string, want int) {
-	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != want {
-		t.Errorf("the %s holds %v, want %d entries", name, entries, want)
 	}
 }
 
@@ -201,11 +197,11 @@ func probePrompt(t *testing.T) string {
 }
 
 // checkProbeCalls checks that each claude run was in the temp repo and had
-// the flags of the server, that no message was an argument, and that all runs
+// the probe's flags (those of agent.StreamArgs, without partial messages), that no message was an argument, and that all runs
 // after probe 1 (6 runs) had the prompt of the file.
 func checkProbeCalls(t *testing.T, run probeRun) {
 	t.Helper()
-	const serverFlags = "-p --output-format stream-json --verbose --permission-prompts none --permission-mode acceptEdits "
+	const probeFlags = "-p --output-format stream-json --verbose --permission-prompts none --permission-mode acceptEdits "
 	realTemp, err := filepath.EvalSymlinks(run.temp)
 	if err != nil {
 		t.Fatal(err)
@@ -216,8 +212,8 @@ func checkProbeCalls(t *testing.T, run probeRun) {
 		if filepath.Dir(filepath.Dir(dir)) != realTemp || filepath.Base(dir) != "notes-app" {
 			t.Errorf("run %d was not in the temp repo but in %s", i+1, dir)
 		}
-		if !strings.HasPrefix(args, serverFlags) {
-			t.Errorf("run %d does not start with the server's flags: %s", i+1, args)
+		if !strings.HasPrefix(args, probeFlags) {
+			t.Errorf("run %d does not start with the probe's flags: %s", i+1, args)
 		}
 		if strings.Contains(args, "Reply with the word ready.") || strings.Contains(args, "Reply with one short line.") {
 			t.Errorf("run %d has the message as an argument, not on stdin: %s", i+1, args)
@@ -282,37 +278,40 @@ func TestPromptProbeFindsClaude(t *testing.T) {
 	const configClaude = `{"tools":{"claude":"./my-claude"}}`
 	cases := []struct {
 		name, config string // no config file when ""
+		startIn      string // the folder under home to start in
 		env          []string
 		exit         int
 		want         string
 	}{
-		{"home path", `{"tools":{"claude":"~/.voice-server/my-claude"}}`, nil, 0, "/.voice-server/my-claude, from "},
-		{"relative to the config", configClaude, nil, 0, "my-claude, from "},
-		{"relative to the start folder", `{"tools":{"claude":"/no/claude"}}`, []string{"CLAUDE=./my-claude"}, 0, "my-claude, from CLAUDE)"},
-		{"relative config", configClaude, []string{"CONFIG=config.json"}, 0, "my-claude, from "},
-		{"no config", "", nil, 0, "(claude, from PATH, because there is no "},
-		{"own config that is missing", configClaude, []string{"CONFIG=other.json"}, 2, "STOP  there is no "},
-		{"missing claude", `{"tools":{"claude":"/no/claude"}}`, nil, 2, "claude not found: /no/claude"},
-		{"broken config", `{"tools":`, nil, 2, "no tools.claude in "},
-		{"no claude in the config", `{"tools":{}}`, nil, 2, "no tools.claude in "},
+		{"home path", `{"tools":{"claude":"~/.voice-server/my-claude"}}`, "elsewhere", nil, 0, "/.voice-server/my-claude, from "},
+		{"relative to the config", configClaude, "elsewhere", nil, 0, "my-claude, from "},
+		{"relative to the start folder", `{"tools":{"claude":"/no/claude"}}`, "elsewhere", []string{"CLAUDE=./start-claude"}, 0, "start-claude, from CLAUDE)"},
+		{"relative config", configClaude, ".voice-server", []string{"CONFIG=config.json"}, 0, "my-claude, from "},
+		{"no config", "", "elsewhere", nil, 0, "(claude, from PATH, because there is no "},
+		{"own config that is missing", configClaude, ".voice-server", []string{"CONFIG=other.json"}, 2, "STOP  there is no "},
+		{"missing claude", `{"tools":{"claude":"/no/claude"}}`, "elsewhere", nil, 2, "claude not found: /no/claude"},
+		{"broken config", `{"tools":`, "elsewhere", nil, 2, "no tools.claude in "},
+		{"no claude in the config", `{"tools":{}}`, "elsewhere", nil, 2, "no tools.claude in "},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			home := t.TempDir()
 			dir := filepath.Join(home, ".voice-server")
-			if err := os.Mkdir(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(testdata("bin", "claude-probe"), filepath.Join(dir, "my-claude")); err != nil {
-				t.Fatal(err)
+			for _, link := range []string{filepath.Join(dir, "my-claude"), filepath.Join(home, "elsewhere", "start-claude")} {
+				if err := os.Mkdir(filepath.Dir(link), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(testdata("bin", "claude-probe"), link); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if c.config != "" {
 				if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(c.config), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
-			run := runProbe(t, dir, append([]string{"CLAUDE=", "HOME=" + home}, c.env...)...)
+			run := runProbe(t, filepath.Join(home, c.startIn), append([]string{"CLAUDE=", "HOME=" + home}, c.env...)...)
 			if run.exit != c.exit || !strings.Contains(run.output, c.want) {
 				t.Errorf("exit = %d, want %d and %q in the output", run.exit, c.exit, c.want)
 			}
