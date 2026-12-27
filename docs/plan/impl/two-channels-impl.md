@@ -1,7 +1,7 @@
 # Two-Channels Implementation Plan: Voice and Screen, Add a Repo, Debug Tab, Replay, Follow-up
 
 **PRD Reference:** `../prd-two-channels.md` (R1-R47, G1-G8)
-**Status:** Written 2026-12-26. Not reviewed. No code is written. Q1-Q3 (below) wait for Brian.
+**Status:** Written 2026-12-26. Not reviewed. No code is written. Brian decided Q1-Q3 (below) the same day. No question is open.
 **Base:** `main` at `b0757c8`. All Go, web and integration tests pass there (checked 2026-12-26, Linux, fake tools).
 
 ## Overview
@@ -27,37 +27,41 @@ A reply gets two parts: a voice part and a screen part. The app shows one screen
 
 ## Questions for Brian
 
-### Q1 🟠 (Important): How does Claude learn that a turn is a follow-up?
+### Q1 (decided: choice 1): How does Claude learn that a turn is a follow-up?
 
-**The problem:** R43a gives a follow-up its own system prompt. Claude Code does not work that way by default.
+**Decision:** Brian, 2026-12-26: "Mark the message". R43a in the PRD now says this.
+
+**The problem:** the first R43a gave a follow-up its own system prompt. Claude Code does not work that way by default.
 - ✓ Claude Code records the system prompt on the first request of a conversation. Each later `--resume` uses the recorded text and ignores a new `--append-system-prompt` (`claude --help` of 2.1.358, and the [CLI reference](https://code.claude.com/docs/en/cli-reference#system-prompt-flags-in-resumed-conversations)).
 - ✓ This server resumes one conversation per repo (`turnlog.LastSession`), so nearly every turn is a resume.
 - ✓ `--system-prompt-snapshot off` makes Claude Code use the new text. It exists from version 2.1.257, and `doctor` already asks for 2.1.290.
 - ✓ A changed system prompt makes Claude read the whole conversation again without the cache. That turn is slower and uses more of the plan ([prompt caching](https://code.claude.com/docs/en/prompt-caching)).
 - ✗ Nobody has tested this on the mini. Task 1 does.
 
-**What breaks without a decision:** the follow-up writes a screen that the server then drops, so the answer comes later. The new two-block prompt also does not reach the conversations that are open now.
+**What this avoids:** the follow-up writes a screen that the server then drops, so the answer comes later. The new two-block prompt also does not reach the conversations that are open now.
 
-1. **One prompt for both kinds of turn (suggested).** The prompt says: "If the message starts with [follow-up], answer with `<spoken>` only." The server puts that marker in the message. The cache stays, because the system prompt never changes between turns.
-2. **Two prompts, as R43a says.** Each change between a normal turn and a follow-up reads the whole conversation again.
+1. **One prompt for both kinds of turn (chosen).** The prompt says: "If the message starts with [follow-up], answer with `<spoken>` only." The server puts that marker in the message. The cache stays, because the system prompt never changes between turns.
+2. **Two prompts, as the first R43a said (not chosen).** Each change between a normal turn and a follow-up reads the whole conversation again.
 
-Both choices pass `--system-prompt-snapshot off`, so a new prompt also reaches open conversations. The tasks below use choice 1. With choice 2, only Tasks 3 and 13 change.
+Each turn also passes `--system-prompt-snapshot off`, so a new prompt reaches open conversations.
 
-### Q2 🟠 (Important): What id does a repo folder named `main` get?
+### Q2 (decided: choice 1): What id does a repo folder named `main` get?
 
-**The problem:** R30 makes the id from the folder name. Brian keeps worktrees in folders such as `~/things/myc/image-wormhole/main` (✓ `.mem/long.md`). So the first repo he adds this way gets the id `main`, and the picker does not say which repo it is. The next one gets `voice-server-test-main`.
+**Decision:** Brian, 2026-12-26: "Parent's name". R30 in the PRD now says this.
 
-1. **For a folder named `main` or `master`, use the parent's name (suggested).** `~/things/myc/voice-server-test/main` gets `voice-server-test`. This matches the id he chose by hand for `image-wormhole`.
+**The problem:** the first R30 made the id only from the folder name. Brian keeps worktrees in folders such as `~/things/myc/image-wormhole/main` (✓ `.mem/long.md`). So the first repo he adds this way gets the id `main`, and the picker does not say which repo it is. The next one gets `voice-server-test-main`.
+
+1. **For a folder named `main` or `master`, use the parent's name (chosen).** `~/things/myc/voice-server-test/main` gets `voice-server-test`. This matches the id he chose by hand for `image-wormhole`.
 2. **Put the parent's name in front for every worktree:** `voice-server-test-main`.
-3. **Keep R30 as it is:** `main`.
+3. **Keep the first R30:** `main`.
 
-The tasks below use choice 1. Only Task 17 changes with the answer.
+### Q3 (decided: choice 1): May the app add the server's own code as a repo?
 
-### Q3 🟡 (Minor): May the app add the server's own code as a repo?
+**Decision:** Brian, 2026-12-26: "Yes, with a warning". The new R28b in the PRD says this.
 
 **The problem:** `~/things/myc` is a default browse root, so `voice-server-test` can be added with one tap. Claude then has edit rights on the server that runs it. Finding S4 of the security review warns about this and is still open.
 
-1. **Allow it, and name it in the warning that Brian must confirm (suggested, and the default).**
+1. **Allow it, and name it in the warning that Brian must confirm (chosen).**
 2. **Refuse it.**
 3. **Treat it as any other repo.**
 
@@ -65,7 +69,7 @@ The tasks below use choice 1. Only Task 17 changes with the answer.
 
 | Id | PRD | What the code or Claude Code does | What the plan does |
 |---|---|---|---|
-| M1 | R43a | A resumed conversation keeps its first system prompt ✓ | Q1, Tasks 1, 3 and 13 |
+| M1 | R43a | A resumed conversation keeps its first system prompt ✓ | R43a changed: one prompt and a mark in the message (Q1, Tasks 1, 3 and 13) |
 | M2 | R22 | For the same reason, open conversations never get the new prompt ✓ | `--system-prompt-snapshot off` on every turn (Task 3) |
 | M3 | R20c | Step texts are made only in the app (`toolText` in `web/app.js`). The server knows only tool names ✓ | The server makes the step text and sends it (`voice.step`). The app copy goes away (Tasks 4 and 11) |
 | M4 | R18a, R20c | Plain mode reads one JSON result, so the server sees no tool calls ✓ | A plain turn has no `steps`. The debug tab shows none |
@@ -160,7 +164,7 @@ The PRD leaves these open. Each has a default here, and Brian can change any of 
 
 ### Task 3: System Prompt and Claude Flags
 
-**ID:** `tc-task3` · **Complexity:** S · **PRD:** R1, R2, R4-R12, R22, R43, R43a · **Blocked By:** Task 1 gate, Q1
+**ID:** `tc-task3` · **Complexity:** S · **PRD:** R1, R2, R4-R12, R22, R43, R43a · **Blocked By:** Task 1 gate
 
 **Implementation Details:**
 - UPDATE (`internal/agent/claude.go`): the new `SystemPrompt`. It stays one line, because the fake Claude logs one argument per line. Text to probe in Task 1:
@@ -184,7 +188,7 @@ with no <screen>.
 If the message starts with [follow-up], answer with <spoken>…</spoken> only, and no <screen>.
 ```
 - IMPLEMENT: `buildArgs` adds `--system-prompt-snapshot off` (M2).
-- IMPLEMENT: `Opts.FollowUp bool`. With Q1 choice 1 it adds the marker line `[follow-up]` before the prompt text on stdin. With choice 2 it picks `FollowUpPrompt`.
+- IMPLEMENT: `Opts.FollowUp bool`. It adds the marker line `[follow-up]` before the prompt text on stdin. The system prompt is the same for every turn.
 - NOTE: `doctor` needs no change, because `MinClaudeVersion` (2.1.290) is newer than the flag (2.1.257).
 
 **Validation:**
@@ -344,7 +348,7 @@ If the message starts with [follow-up], answer with <spoken>…</spoken> only, a
 
 ### Task 13: Follow-up Turns on the Server
 
-**ID:** `tc-task13` · **Complexity:** M · **PRD:** R15c, R40a, R41-R44b, R46a · **Blocked By:** Tasks 3, 5, 7, Q1
+**ID:** `tc-task13` · **Complexity:** M · **PRD:** R15c, R40a, R41-R44b, R46a · **Blocked By:** Tasks 3, 5, 7
 
 **Implementation Details:**
 - UPDATE (`readTurnForm`): fields `followUp` (`1` or absent) and `screenRunId` (the turn id pattern, at most 64 characters). One without the other gives 400.
@@ -413,24 +417,25 @@ If the message starts with [follow-up], answer with <spoken>…</spoken> only, a
 
 ### Task 17: Add API
 
-**ID:** `tc-task17` · **Complexity:** M · **PRD:** R28, R28a, R29, R29a, R30, R30a, R31, R31a, R32 · **Blocked By:** Task 16, Q2, Q3
+**ID:** `tc-task17` · **Complexity:** M · **PRD:** R28, R28a, R28b, R29, R29a, R30, R30a, R31, R31a, R32 · **Blocked By:** Task 16
 
 **Implementation Details:**
 - CREATE (`internal/repos/add.go`) and `POST /api/repos` with the body `{"root":0,"names":["x"],"confirm":[]}`, at most 8 KB. It goes through the same host, cross-site and login checks as the other routes. No CORS header.
 - IMPLEMENT: refuse a folder with no `.git` (400) and a folder that is a repo already (409). Compare the `EvalSymlinks` results, and also use `os.SameFile`, because the macOS file system ignores case.
-- IMPLEMENT (R28a): look for `hooks` in `.claude/settings.json` and `.claude/settings.local.json`, and for `.mcp.json`. A settings file that cannot be read or parsed counts as a warning. Add the Q3 warning.
+- IMPLEMENT (R28a): look for `hooks` in `.claude/settings.json` and `.claude/settings.local.json`, and for `.mcp.json`. A settings file that cannot be read or parsed counts as a warning.
+- IMPLEMENT (R28b): warn "this is the server's own code" when the folder is, holds, or is in the server's working folder. Take that folder from `os.Getwd` at start, after `EvalSymlinks`.
 - IMPLEMENT: with warnings that `confirm` does not list, answer 200 `{"added":false,"warnings":[…]}` and change nothing (D13). Else answer 201 `{"added":true,"id":"x"}`.
-- IMPLEMENT (R30, R30a, Q2): `newID(folder, parent, taken)`. For `main` or `master` it starts with the parent's name. If the parent is outside the roots or is the home folder, R30 applies with no change. An id is taken when the store, `repos.json` or `logs/<id>.jsonl` has it.
+- IMPLEMENT (R30, R30a): `newID(folder, parent, taken)`. For `main` or `master` it tries the parent's id first, then goes to step 4 with the folder's own name. If the parent is outside the roots or is the home folder, the normal steps apply. An id is taken when the store, `repos.json` or `logs/<id>.jsonl` has it.
 - IMPLEMENT (R29a, D10, D11): one mutex covers the read of the file, the checks, the write and the change of the list. Write a temp file with mode 0600 in `data_dir`, sync it, rename it, then swap the list and the lock map together.
 
 **Validation (G2, G7, Gate D part 1):**
-- Unit table for the ids: `.dotfiles`, each step of R30, a home root, a log file that exists, `main` (Q2).
-- Integration tests: add, then a turn with no restart; add, then a restart; a duplicate through a symlink; hooks and `.mcp.json` need a confirm; a new warning after the confirm asks again; a cross-site POST gets 403; the file mode is 0600; a hand edit survives; a bad file is copied to `repos.json.bad`.
+- Unit table for the ids: `.dotfiles`, each step of R30, a home root, a log file that exists, `main` and `master`, two `main` folders with the same parent name, and a root that is itself named `main`.
+- Integration tests: add, then a turn with no restart; add, then a restart; a duplicate through a symlink; hooks, `.mcp.json` and the server's own folder need a confirm; a new warning after the confirm asks again; a cross-site POST gets 403; the file mode is 0600; a hand edit survives; a bad file is copied to `repos.json.bad`.
 - Race test: 20 adds during turns and history reads, with `go test -race`. A second server binary is built with `-race` too, as now.
 
 ### Task 18: Plus Button and Folder Sheet
 
-**ID:** `tc-task18` · **Complexity:** M · **PRD:** R23, R24, R26, R28a, R31, R36 · **Blocked By:** Tasks 10, 17
+**ID:** `tc-task18` · **Complexity:** M · **PRD:** R23, R24, R26, R28a, R28b, R31, R36 · **Blocked By:** Tasks 10, 17
 
 **Implementation Details:**
 - CREATE (`web/addrepo.js`): a `<dialog>` with the folder list, a back row, and an Add button on each folder with `.git`. A folder that is a repo already shows "added". `more: true` shows "More folders are not shown".
@@ -514,7 +519,7 @@ If the message starts with [follow-up], answer with <spoken>…</spoken> only, a
 | R27d | 16 | G7 |
 | R27e | 15 | G7 |
 | R28 | 17 | G2 |
-| R28a | 17, 18 | G3, G7 |
+| R28a, R28b | 17, 18 | G3, G7 |
 | R29 | 15, 17 | G7 |
 | R29a | 17 | G7 |
 | R29b | 15 | G7 |

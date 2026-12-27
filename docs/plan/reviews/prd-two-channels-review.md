@@ -21,7 +21,7 @@ Count: 0C/2H/12M 8L/2N.
 | P11 | 1 | low | Gates | No gate for reload, plain mode, restart, race, Replay, expired audio, follow-up screen. | Fixed: G7, G8 |
 | P12 | 1 | low | R12, G4 | "When possible" and "about 8" cannot be tested. | Fixed: R12, G4 |
 | P13 | 1 | low | R35/R36 | "New conversation" is in the header now; its new place was not clear. | Fixed: R35, R36 |
-| P14 | 1 | low | R22/R43 | One const prompt; the follow-up needs a second one picked per turn. | Fixed: R43a |
+| P14 | 1 | low | R22/R43 | One const prompt; the follow-up needs a second one picked per turn. | Fixed: R43a. Changed 2026-12-26 (Brian: "Mark the message"): one prompt and a mark in the message |
 | P15 | 1 | low | R37/R39 | How the app knows audio expired, and Replay during recording, not said. | Fixed: R39, R39a |
 | P16 | 2 | medium | R44 | Screen text sent back as the user's words turns tool output into user instructions. | Fixed: R44b (Brian: choice 1, quoted data from the log, 8 KB cap) |
 | P17 | 2 | medium | R31 | One tap gives `acceptEdits` to forks and dotfiles; hooks and MCP servers may run commands. | Fixed: R28a (Brian: choice 1, warn and confirm) |
