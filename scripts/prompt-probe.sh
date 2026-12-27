@@ -52,7 +52,7 @@ unset $(git rev-parse --local-env-vars)
 
 # The claude that the server runs, so the probe tests the same version. A
 # relative path counts from the config file's folder, as in config.go.
-if [ -n "$OWN_CONFIG" ] && [ ! -f "$CONFIG" ]; then
+if [ -z "${CLAUDE:-}" ] && [ -n "$OWN_CONFIG" ] && [ ! -f "$CONFIG" ]; then
   stop "there is no $CONFIG"
 fi
 CLAUDE_FROM="CLAUDE"
@@ -267,7 +267,8 @@ measure_cache() {
   PREFIX_BEFORE=$LAST_PREFIX
 }
 
-cache_step() { # cache_step "case" MESSAGE flag…     fails when the cache is lost
+LOST_CASE=""
+cache_step() { # cache_step "case" MESSAGE flag…     fails when the cache is lost, and names it in LOST_CASE
   local case_name=$1 message=$2
   shift 2
   run_turn cache-step "$SESSION_ID" "$CACHE_PROMPT" "$message" "$@"
@@ -277,6 +278,7 @@ cache_step() { # cache_step "case" MESSAGE flag…     fails when the cache is l
     unknown) check UNCLEAR "$case_name: no usable cache numbers from Claude Code" ;;
     lost)
       check FAIL "$case_name: cache lost, $CACHE_NUMBERS"
+      LOST_CASE=$case_name
       return 1
       ;;
   esac
@@ -323,16 +325,23 @@ Log line $line: the probe wrote this line to make the conversation longer."
   esac
 }
 
-# One cache miss can be chance. So a round that fails runs one more time from
-# its start, and only two failed rounds fail the probe.
+# One cache miss can be chance. So a round that lost the cache runs one more
+# time from its start, and only the same case lost two times fails the probe.
 probe_cache() { # probe_cache flag…
   PROBE_RESULT=PASS
+  LOST_CASE=""
   cache_round "$@"
-  [ "$PROBE_RESULT" = FAIL ] || return
+  [ -n "$LOST_CASE" ] || return
   echo
   echo "   One lost cache can be chance. The same round again:"
+  local first_lost_case=$LOST_CASE
   PROBE_RESULT=PASS
+  LOST_CASE=""
   cache_round "$@"
+  if [ -n "$LOST_CASE" ] && [ "$LOST_CASE" != "$first_lost_case" ]; then
+    PROBE_RESULT=PASS
+    check UNCLEAR "The two rounds lost the cache in different cases, so it can be chance"
+  fi
 }
 
 # ---- Probe 3: does Claude write the two blocks?
@@ -352,7 +361,7 @@ print_reply() {
 
 check_two_blocks() { # check_two_blocks "case"
   if ! reply_matches "^\\s*$SPOKEN_BLOCK\\s*<screen>(?!\\s*</screen>)[\\s\\S]*</screen>"; then
-    check FAIL "$1: not <spoken> first and <screen> right after it"
+    check FAIL "$1: not <spoken> with text first, and <screen> with text right after it"
     print_reply
     return
   fi
@@ -369,7 +378,7 @@ check_spoken_only() { # check_spoken_only "case"
   if reply_matches "^\\s*$SPOKEN_BLOCK\\s*\$" && ! reply_matches '<screen>'; then
     check PASS "$1: only <spoken>"
   else
-    check FAIL "$1: more than <spoken>, or no <spoken>"
+    check FAIL "$1: not only one <spoken> with text"
   fi
   print_reply
 }

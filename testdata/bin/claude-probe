@@ -11,6 +11,7 @@
 #     no-cache        no turn ever reads the cache
 #     all-cached      every turn reads everything from the cache
 #     one-miss        one turn, the fourth of probe 2, loses the cache by chance
+#     two-misses      two turns lose the cache by chance, in different cases
 #     tool-loss       the first request of a turn with a tool loses the cache
 #     after-tool      the turn after a turn with a tool loses the cache
 #     plain-input     the conversation is sent without the cache
@@ -100,6 +101,9 @@ request() { # request TEXT: sets the usage numbers and caches TEXT
   plain_tokens=3
   [ "$mode" = no-cache ] && read_tokens=0
   [ "$mode" = one-miss ] && [ "$(grep -c -e '^--END--$' "$state/calls")" -eq 10 ] && read_tokens=0
+  if [ "$mode" = two-misses ]; then
+    case $(grep -c -e '^--END--$' "$state/calls") in 8 | 12) read_tokens=0 ;; esac
+  fi
   [ "$mode" = first-resume ] && [ "$(grep -c "^USER: " "$state/$session.talk")" -eq 2 ] && read_tokens=0
   [ "$mode" = tool-loss ] && [ "$turn_kind" = tool ] && read_tokens=0
   [ "$mode" = after-tool ] && [ -f "$state/$session.tool" ] && [ "$turn_kind" = plain ] && read_tokens=0
