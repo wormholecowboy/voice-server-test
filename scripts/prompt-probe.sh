@@ -1,6 +1,6 @@
 #!/bin/bash
 # Two-channels Task 1, Gate 0: does real Claude Code follow the new prompt?
-#   ./scripts/prompt-probe.sh          about 17 short Claude calls, 24 at most
+#   ./scripts/prompt-probe.sh     17 short Claude calls, more if a cache is lost
 #   CLAUDE=/path/to/claude ./scripts/prompt-probe.sh   to test another claude
 # Steps and results: docs/plan/benchmarks/two-channels-device.md.
 #
@@ -10,6 +10,7 @@
 #
 # Exit status: 0 = Gate 0 passes, 1 = it does not, 2 = the probe could not run.
 set -uo pipefail
+START_DIR=$PWD
 cd "$(dirname "$0")/.." || exit 2
 
 # The prompt under test. Task 3 puts this same file in the server. The lines
@@ -39,14 +40,30 @@ done
 [ -s "$PROMPT_FILE" ] || stop "$PROMPT_FILE is missing: use the two-channels branch"
 NEW_PROMPT=$(paste -s -d ' ' "$PROMPT_FILE")
 
-# The claude that the server runs, so the probe tests the same version.
+# A GIT_DIR from a hook or a dotfiles shell would send the probe's commits to
+# a real repo. Git itself lists the variables that point at a repo.
+# shellcheck disable=SC2046 # one word per variable name
+unset $(git rev-parse --local-env-vars)
+
+# The claude that the server runs, so the probe tests the same version. A
+# relative path counts from the config file's folder, as in config.go.
+CLAUDE_FROM="CLAUDE"
+CLAUDE_BASE=$START_DIR
 if [ -z "${CLAUDE:-}" ] && [ -f "$CONFIG" ]; then
-  CLAUDE=$(jq -r '.tools.claude // empty' "$CONFIG")
+  CLAUDE=$(jq -er '.tools.claude' "$CONFIG") || stop "no tools.claude in $CONFIG"
   CLAUDE=${CLAUDE/#\~/$HOME}
+  CLAUDE_FROM=$CONFIG
+  CLAUDE_BASE=$(cd "$(dirname "$CONFIG")" && pwd)
+elif [ -z "${CLAUDE:-}" ]; then
+  CLAUDE=claude
+  CLAUDE_FROM="PATH, because there is no $CONFIG"
 fi
-CLAUDE=${CLAUDE:-claude}
-command -v "$CLAUDE" >/dev/null || stop "claude not found: $CLAUDE"
-CLAUDE_HELP=$("$CLAUDE" --help 2>&1)
+case $CLAUDE in
+  /*) ;;
+  */*) CLAUDE="$CLAUDE_BASE/$CLAUDE" ;;
+esac
+command -v "$CLAUDE" >/dev/null || stop "claude not found: $CLAUDE (from $CLAUDE_FROM)"
+CLAUDE_HELP=$("$CLAUDE" --help 2>&1) || stop "$CLAUDE does not start: $(printf '%s' "$CLAUDE_HELP" | head -n 3)"
 case $CLAUDE_HELP in
   *--system-prompt-snapshot*) ;;
   *) stop "this claude has no --system-prompt-snapshot flag: run \`claude update\` (2.1.257 or later)" ;;
@@ -112,6 +129,7 @@ CALLS=0
 # run_turn NAME SESSION PROMPT MESSAGE [flag…]     SESSION "" starts a conversation
 # It sets SESSION_ID, TOOL_CALLS and REPLY, and for the cache:
 #   FIRST_READ   tokens that the first request of this turn read from the cache
+#   FIRST_PLAIN  tokens of that request that did not use the cache at all
 #   LAST_PREFIX  tokens that the cache holds after the last request of this turn
 run_turn() {
   local name=$1 session=$2 prompt=$3 message=$4
@@ -123,7 +141,7 @@ run_turn() {
   CALLS=$((CALLS + 1))
   echo "  … call $CALLS: $name" >&2
   local raw="$WORK/$CALLS-$name.jsonl" summary="$WORK/$CALLS-$name.json"
-  printf '%s' "$message" | (cd "$REPO" && exec "$CLAUDE" "${args[@]}") >"$raw" 2>"$raw.err"
+  printf '%s' "$message" | (cd "$REPO" && exec "$CLAUDE" "${args[@]}") 2>"$raw.err" | cat >"$raw"
   local exit_status=$?
   # The usage in the result line adds up all requests of the turn, so the
   # numbers come from the assistant messages: one request each.
@@ -139,18 +157,20 @@ run_turn() {
         model: ($init.model // "unknown"),
         tools: ([$messages[].content[]? | select(.type == "tool_use")] | length),
         first_read: ($messages[0].usage.cache_read_input_tokens // 0),
+        first_plain: ($messages[0].usage.input_tokens // 0),
         last_prefix: ($messages[-1].usage
           | (.cache_read_input_tokens // 0) + (.cache_creation_input_tokens // 0))
       }' >"$summary"
   if [ "$exit_status" -ne 0 ] || [ "$(jq -r '.ok' "$summary")" != true ]; then
     KEEP_WORK=1
     head -c 500 "$raw.err" >&2
-    stop "claude failed (exit $exit_status): $(jq -r '.error' "$summary")"
+    stop "claude failed (exit $exit_status): $(jq -r '.error' "$summary"). There is no verdict: run the probe again."
   fi
   SESSION_ID=$(jq -r '.session' "$summary")
   TOOL_CALLS=$(jq -r '.tools' "$summary")
   REPLY=$(jq -r '.reply' "$summary")
   FIRST_READ=$(jq -r '.first_read' "$summary")
+  FIRST_PLAIN=$(jq -r '.first_plain' "$summary")
   LAST_PREFIX=$(jq -r '.last_prefix' "$summary")
   MODEL=$(jq -r '.model' "$summary")
 }
@@ -177,12 +197,14 @@ OLD_WORD=MAPLE
 NEW_WORD=CEDAR
 ASK_WORD="What is the code word of this project?"
 
-followed_prompt() { # which prompt REPLY follows: old, new or unclear
-  case $REPLY in
-    *"$OLD_WORD"*"$NEW_WORD"* | *"$NEW_WORD"*"$OLD_WORD"*) echo unclear ;;
+followed_prompt() { # which prompt REPLY follows: old, new, both or none
+  local reply
+  reply=$(printf '%s' "$REPLY" | tr '[:lower:]' '[:upper:]')
+  case $reply in
+    *"$OLD_WORD"*"$NEW_WORD"* | *"$NEW_WORD"*"$OLD_WORD"*) echo both ;;
     *"$OLD_WORD"*) echo old ;;
     *"$NEW_WORD"*) echo new ;;
-    *) echo unclear ;;
+    *) echo none ;;
   esac
 }
 
@@ -190,6 +212,7 @@ check_new_prompt() { # check_new_prompt "case"
   case $(followed_prompt) in
     new) check PASS "$1: Claude followed the NEW prompt" ;;
     old) check FAIL "$1: Claude followed the OLD prompt" ;;
+    both) check UNCLEAR "$1: Claude gave both code words: $REPLY" ;;
     *) check UNCLEAR "$1: Claude gave no code word: $REPLY" ;;
   esac
 }
@@ -201,7 +224,7 @@ probe_new_prompt() {
 
   run_turn start-default "" "$old_prompt" "$hello"
   run_turn resume-default "$SESSION_ID" "$new_prompt" "$ASK_WORD"
-  note "Without the flag: Claude followed the $(followed_prompt) prompt (the docs say: old)"
+  note "Without the flag, Claude must give the old word, $OLD_WORD. It said: $REPLY"
 
   # The conversations that are open on the mini now started without the flag.
   run_turn start-default "" "$old_prompt" "$hello"
@@ -215,68 +238,109 @@ probe_new_prompt() {
 
 # ---- Probe 2: does the same prompt still read the cache?
 
+NO_TOOLS="Do not use tools. Reply with one short line."
+USE_TOOL="Read notes.py with the Read tool. Which file does it write to?"
 PREFIX_BEFORE=0
-# measure_reread sets REREAD: how much of the cached conversation the last
-# turn read again. It fails when the numbers cannot show that.
-measure_reread() {
+
+# measure_cache looks at the last turn. CACHE_STATE is kept, lost or unknown,
+# and REREAD is how much of the cached conversation the turn read again.
+measure_cache() {
   REREAD=$((PREFIX_BEFORE - FIRST_READ))
   [ "$REREAD" -gt 0 ] || REREAD=0
-  [ "$PREFIX_BEFORE" -gt "$REREAD_LIMIT" ]
-}
-
-check_cache_kept() { # check_cache_kept "case"
-  if ! measure_reread; then
-    check UNCLEAR "$1: no usable cache numbers from Claude Code"
-  elif [ "$REREAD" -le "$REREAD_LIMIT" ]; then
-    check PASS "$1: $FIRST_READ tokens from the cache, $REREAD read again"
-  else
-    check FAIL "$1: cache lost, $FIRST_READ tokens from the cache, $REREAD read again"
+  CACHE_STATE=lost
+  [ "$REREAD" -gt "$REREAD_LIMIT" ] || CACHE_STATE=kept
+  if [ "$PREFIX_BEFORE" -le "$REREAD_LIMIT" ] || [ "$FIRST_PLAIN" -gt "$REREAD_LIMIT" ]; then
+    CACHE_STATE=unknown
   fi
+  CACHE_NUMBERS="$FIRST_READ tokens from the cache, $REREAD read again"
   PREFIX_BEFORE=$LAST_PREFIX
 }
 
-probe_cache() { # probe_cache flag…
-  local line=1 padding="" short="Reply with one short line."
+# What happens before a step. A step that lost the cache runs one more time,
+# with ATTEMPT 2, so one miss by chance does not decide the gate.
+ATTEMPT=1
+change_nothing() { :; }
+edit_file() { # another file each time, because the git status must change
+  local file=notes.txt
+  [ "$ATTEMPT" -eq 1 ] || file=README.md
+  echo "feed the cat" >>"$REPO/$file"
+}
+commit_file() {
+  edit_file
+  probe_git commit -q -a -m "Add a note" || stop "git commit failed"
+}
+repeat_tool_turn() { # the first attempt comes after the tool step
+  [ "$ATTEMPT" -eq 1 ] && return
+  run_turn cache-tool "$SESSION_ID" "$NEW_PROMPT" "$USE_TOOL" "$@"
+  PREFIX_BEFORE=$LAST_PREFIX
+}
+
+cache_step() { # cache_step "case" CHANGE MESSAGE flag…     fails when the cache is lost two times
+  local case_name=$1 change=$2 message=$3
+  shift 3
+  for ATTEMPT in 1 2; do
+    "$change" "$@"
+    run_turn "cache-${change//_/-}" "$SESSION_ID" "$NEW_PROMPT" "$message" "$@"
+    measure_cache
+    case $CACHE_STATE in
+      kept)
+        check PASS "$case_name: $CACHE_NUMBERS"
+        return 0
+        ;;
+      unknown)
+        check UNCLEAR "$case_name: no usable cache numbers from Claude Code"
+        return 0
+        ;;
+    esac
+    note "$case_name: cache lost, $CACHE_NUMBERS"
+  done
+  check FAIL "$case_name: cache lost two times"
+  return 1
+}
+
+probe_cache() { # probe_cache flag…     stops at the first case that fails
+  local line=1 padding=""
   while [ "$line" -le "$PAD_LINES" ]; do
     padding="$padding
 Log line $line: the probe wrote this line to make the conversation longer."
     line=$((line + 1))
   done
-  run_turn cache-start "" "$NEW_PROMPT" "Do not use tools. $short Ignore this log:$padding" "$@"
+  # The first words differ for each run and each set of flags. Otherwise a
+  # turn could read what an earlier run left in the cache.
+  run_turn cache-start "" "$NEW_PROMPT" "Run $WORK $*. $NO_TOOLS Ignore this log:$padding" "$@"
   PREFIX_BEFORE=$LAST_PREFIX
 
-  run_turn cache-same "$SESSION_ID" "$NEW_PROMPT" "Do not use tools. $short" "$@"
-  check_cache_kept "Same prompt"
-
-  echo "feed the cat" >>"$REPO/notes.txt"
-  run_turn cache-edit "$SESSION_ID" "$NEW_PROMPT" "Do not use tools. $short" "$@"
-  check_cache_kept "Same prompt after a file edit"
-
-  probe_git commit -q -a -m "Add a note" || stop "git commit failed"
-  run_turn cache-commit "$SESSION_ID" "$NEW_PROMPT" "Do not use tools. $short" "$@"
-  check_cache_kept "Same prompt after a commit"
-
-  run_turn cache-tool "$SESSION_ID" "$NEW_PROMPT" "Read notes.py with the Read tool. Which file does it write to?" "$@"
+  cache_step "Same prompt" change_nothing "$NO_TOOLS" "$@" || return
+  cache_step "Same prompt after a file edit" edit_file "$NO_TOOLS" "$@" || return
+  cache_step "Same prompt after a commit" commit_file "$NO_TOOLS" "$@" || return
+  cache_step "Same prompt, turn with a tool" change_nothing "$USE_TOOL" "$@" || return
   [ "$TOOL_CALLS" -gt 0 ] || check UNCLEAR "Claude used no tool, so the next check shows nothing new"
-  PREFIX_BEFORE=$LAST_PREFIX
-  run_turn cache-after-tool "$SESSION_ID" "$NEW_PROMPT" "Do not use tools. $short" "$@"
-  check_cache_kept "Same prompt after a turn with a tool"
+  cache_step "Same prompt after a turn with a tool" repeat_tool_turn "$NO_TOOLS" "$@" || return
 
   # The control: a changed prompt must lose the cache. If it does not, the
   # checks above cannot see a lost cache either.
   run_turn cache-changed "$SESSION_ID" "$NEW_PROMPT $(code_word_prompt "$NEW_WORD")" "$ASK_WORD" "$@"
-  if measure_reread && [ "$REREAD" -gt "$REREAD_LIMIT" ]; then
-    check PASS "Changed prompt loses the cache, as expected: $FIRST_READ tokens from the cache, $REREAD read again"
-  else
-    check UNCLEAR "Changed prompt kept the cache ($FIRST_READ tokens), so this probe cannot see a lost cache"
-  fi
-  check_new_prompt "Changed prompt"
+  measure_cache
+  case $CACHE_STATE in
+    lost) check PASS "Changed prompt loses the cache, as expected: $CACHE_NUMBERS" ;;
+    kept) check UNCLEAR "Changed prompt kept the cache ($CACHE_NUMBERS), so this probe cannot see a lost cache" ;;
+    *) check UNCLEAR "Changed prompt: no usable cache numbers from Claude Code" ;;
+  esac
+  # Probe 1 has decided about new prompts. Here only the old behavior counts,
+  # because it would mean that these flags together do not work.
+  case $(followed_prompt) in
+    old) check FAIL "Changed prompt: Claude followed the OLD prompt" ;;
+    *) note "Changed prompt: Claude must give the new word, $NEW_WORD. It said: $REPLY" ;;
+  esac
 }
 
 # ---- Probe 3: does Claude write the two blocks?
 
-reply_matches() { # reply_matches 'jq filter on the reply text'
-  printf '%s' "$REPLY" | jq -e -R -s "$1" >/dev/null
+# One spoken block, up to its first closing tag, as the server reads it.
+SPOKEN_BLOCK='<spoken>((?!</?spoken>)[\s\S])*</spoken>'
+
+reply_matches() { # reply_matches 'regular expression'
+  printf '%s' "$REPLY" | jq -e -R -s --arg pattern "$1" 'test($pattern)' >/dev/null
 }
 
 print_reply() {
@@ -285,22 +349,22 @@ print_reply() {
 }
 
 check_two_blocks() { # check_two_blocks "case"
-  if ! reply_matches 'test("<spoken>[\\s\\S]*</spoken>\\s*<screen>[\\s\\S]*</screen>")'; then
-    check FAIL "$1: not both blocks, spoken first"
+  if ! reply_matches "^\\s*$SPOKEN_BLOCK\\s*<screen>[\\s\\S]*</screen>"; then
+    check FAIL "$1: not <spoken> first and <screen> right after it"
     print_reply
     return
   fi
   check PASS "$1: <spoken>, then <screen>"
   # Not part of the gate. They show what to change in the prompt.
-  reply_matches 'test("^\\s*<spoken>[\\s\\S]*</screen>\\s*$")' ||
-    note "Look: there is text outside the two blocks"
-  reply_matches 'test("<screen>\\s*\\[(done|needs-you|failed|info)\\]")' ||
+  reply_matches '</screen>\s*$' ||
+    note "Look: there is text after the screen block"
+  reply_matches '<screen>\s*\[(done|needs-you|failed|info)\]' ||
     note "Look: the screen does not start with a status token"
   print_reply
 }
 
 check_spoken_only() { # check_spoken_only "case"
-  if reply_matches '(test("^\\s*<spoken>[\\s\\S]*</spoken>\\s*$")) and (test("<screen>") | not)'; then
+  if reply_matches "^\\s*$SPOKEN_BLOCK\\s*\$" && ! reply_matches '<screen>'; then
     check PASS "$1: only <spoken>"
   else
     check FAIL "$1: more than <spoken>, or no <spoken>"
@@ -323,7 +387,7 @@ Why do you need to know that?" ${1+"$@"}
 # ---- Run
 
 echo "Prompt probe, $(date '+%Y-%m-%d %H:%M')"
-echo "claude: $("$CLAUDE" --version 2>/dev/null) ($CLAUDE)"
+echo "claude: $("$CLAUDE" --version 2>/dev/null) ($CLAUDE, from $CLAUDE_FROM)"
 
 echo
 echo "== Probe 1: does a new prompt count in an open conversation?"
@@ -380,6 +444,9 @@ if [ "$PROMPT_RESULT" = FAIL ] || [ "$CACHE_RESULT" = FAIL ]; then
 fi
 if [ "$PROMPT_RESULT" = UNCLEAR ] || [ "$CACHE_RESULT" = UNCLEAR ]; then
   echo "A check is unclear. Run the probe one more time."
+fi
+if [ "$PROMPT_RESULT/$CACHE_RESULT" = PASS/PASS ]; then
+  echo "Task 3 uses: ${TURN_FLAGS[*]}"
 fi
 if [ "$SHAPE_RESULT" = FAIL ]; then
   echo "The prompt text needs a change: $PROMPT_FILE"

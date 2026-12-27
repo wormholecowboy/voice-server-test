@@ -259,6 +259,13 @@
     "other": "Rest `x`"
   },
   {
+    "name": "a closing fence of four marks does not pair with a later backtick",
+    "raw": "<screen>````\ncode\n````</screen>Rest `x`",
+    "spoken": "",
+    "screen": "````\ncode\n````",
+    "other": "Rest `x`"
+  },
+  {
     "name": "backticks in a fence do not count",
     "raw": "<screen>```\necho `date\n```\n[info]</screen>",
     "spoken": "",

@@ -268,14 +268,18 @@ func (c *codeSpans) next(b byte) {
 		c.lineText = true
 		return
 	}
-	c.inInline = !c.inInline
 	if c.lineText {
+		c.inInline = !c.inInline
 		return
 	}
 	c.ticks++
+	if c.ticks < len(fenceMark) {
+		c.inInline = !c.inInline
+	}
 	if c.ticks == len(fenceMark) {
 		c.inFence, c.inInline = !c.inFence, false
 	}
+	// More backticks belong to the mark, so they pair with nothing.
 }
 
 // partialSuffix returns the length of the longest proper suffix of s that
