@@ -3,69 +3,142 @@
 package integration
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
+
+const (
+	probeSnapshotOff = "--system-prompt-snapshot off"
+	probeBothFlags   = "--system-prompt-snapshot off --exclude-dynamic-system-prompt-sections"
+)
+
+// probeRun is one finished run of scripts/prompt-probe.sh.
+type probeRun struct {
+	output     string
+	exit       int
+	calls      [][]string // per claude run: its folder, then its arguments
+	home, temp string
+}
+
+// runProbe runs the probe from dir on the fake claude. The fake is also the
+// first claude on PATH, and the caller's CLAUDE and CONFIG do not count, so no
+// test can start a real claude. env comes last and wins.
+func runProbe(t *testing.T, dir string, env ...string) probeRun {
+	t.Helper()
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq is not installed")
+	}
+	fakeClaude := testdata("bin", "claude-probe")
+	fakePath, state := t.TempDir(), t.TempDir()
+	if err := os.Symlink(fakeClaude, filepath.Join(fakePath, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	run := probeRun{home: t.TempDir(), temp: t.TempDir()}
+	cmd := exec.Command(filepath.Join(repoRoot, "scripts", "prompt-probe.sh"))
+	cmd.Dir = dir
+	cmd.Env = append(cleanEnv(), "CLAUDE="+fakeClaude, "CONFIG=", "HOME="+run.home, "TMPDIR="+run.temp,
+		"FAKE_PROBE_STATE="+state, "PATH="+fakePath+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if err != nil && !errors.As(err, &exitErr) {
+		t.Fatal(err)
+	}
+	run.output, run.exit = string(out), cmd.ProcessState.ExitCode()
+
+	data, err := os.ReadFile(filepath.Join(state, "calls"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	for _, call := range strings.SplitAfter(string(data), "\n--END--\n") {
+		if call != "" {
+			run.calls = append(run.calls, strings.Split(strings.TrimSuffix(call, "\n--END--\n"), "\n"))
+		}
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("output:\n%s", run.output)
+		}
+	})
+	return run
+}
 
 // TestPromptProbe runs scripts/prompt-probe.sh (two-channels Task 1) on a
 // fake Claude Code that keeps conversations and a prompt cache. It checks
 // that each way in which Gate 0 can fail gives the right verdict. It says
 // nothing about real Claude: Brian runs the script on the mini for that.
 func TestPromptProbe(t *testing.T) {
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Skip("jq is not installed")
-	}
 	const (
-		snapshotOff = "Task 3 uses: --system-prompt-snapshot off\n"
-		bothFlags   = "Task 3 uses: --system-prompt-snapshot off --exclude-dynamic-system-prompt-sections\n"
-		fallback    = "Task 3 needs its fallback"
-		runAgain    = "Run the probe one more time."
-		fixPrompt   = "The prompt text needs a change: internal/agent/system-prompt.txt"
+		usesOff   = "Task 3 uses: " + probeSnapshotOff + "\n"
+		usesBoth  = "Task 3 uses: " + probeBothFlags + "\n"
+		fallback  = "Task 3 needs its fallback"
+		runAgain  = "Run the probe one more time."
+		fixPrompt = "The prompt text needs a change: internal/agent/system-prompt.txt"
 	)
+	badShape := []string{"FAIL    Question 1", "FAIL    Question 2", "FAIL    Question 3", "PASS    Follow-up", "FAIL    3.", fixPrompt, usesOff}
+	badFollowUp := []string{"PASS    Question 3", "FAIL    Follow-up", "FAIL    3.", fixPrompt, usesOff}
 	cases := []struct {
-		mode  string // FAKE_PROBE_MODE
-		exit  int
-		calls int
-		want  []string
-		never []string
+		mode       string // FAKE_PROBE_MODE
+		exit       int
+		calls      int
+		shapeFlags string // the flags of probe 3
+		want       []string
+		never      []string
 	}{
-		{"", 0, 17, []string{"GATE 0: PASS", snapshotOff, "It said: MAPLE", "must give the new word, CEDAR. It said: CEDAR"},
+		{"", 0, 17, probeSnapshotOff, []string{"model: fake-model", "It said: MAPLE",
+			"PASS    Flag only on the resume", "PASS    Flag on both turns",
+			"must give the new word, CEDAR. It said: CEDAR", "GATE 0: PASS", usesOff},
 			[]string{"FAIL", "UNCLEAR", "Look:", "Probe 2 again"}},
-		{"live-status", 0, 23, []string{"FAIL    Same prompt after a file edit: cache lost", "The same round again", "Probe 2 again", "GATE 0: PASS", bothFlags}, nil},
-		{"text-outside", 0, 17, []string{"GATE 0: PASS", "Look: there is text after the screen block"}, nil},
-		{"blocks-twice", 0, 17, []string{"GATE 0: PASS", "Look: there is more than one spoken or screen block"}, nil},
-		{"lower-word", 0, 17, []string{"GATE 0: PASS"}, nil},
-		{"one-miss", 0, 21, []string{"FAIL    Same prompt after a commit: cache lost", "PASS    Same prompt after a commit", "GATE 0: PASS", snapshotOff}, []string{"Probe 2 again"}},
-		{"off-ignored", 1, 10, []string{"FAIL    1.", "not run 2.", "GATE 0: NOT PASSED", fallback}, []string{runAgain, fixPrompt}},
-		{"two-misses", 1, 16, []string{"FAIL    Same prompt: cache lost", "FAIL    Same prompt after a commit: cache lost", "UNCLEAR 2.", runAgain}, []string{"Probe 2 again", fallback}},
-		{"exclude-breaks-new", 1, 23, []string{"FAIL    Changed prompt: Claude followed the OLD prompt", fallback}, []string{runAgain}},
-		{"first-resume", 1, 18, []string{"FAIL    Same prompt: cache lost", fallback}, []string{runAgain}},
-		{"after-tool", 1, 34, []string{"PASS    Same prompt, turn with a tool", "FAIL    Same prompt after a turn with a tool: cache lost", fallback}, []string{runAgain}},
-		{"tool-loss", 1, 30, []string{"FAIL    Same prompt, turn with a tool: cache lost", fallback}, []string{runAgain}},
-		{"plain-input", 1, 17, []string{"UNCLEAR 2.", "no usable cache numbers", runAgain}, []string{fallback}},
-		{"no-cache", 1, 18, []string{"PASS    1.", "FAIL    2.", fallback}, []string{runAgain, fixPrompt}},
-		{"all-cached", 1, 17, []string{"UNCLEAR 2.", runAgain}, []string{fallback, fixPrompt}},
-		{"no-usage", 1, 17, []string{"UNCLEAR 2.", "no usable cache numbers", runAgain}, []string{fallback, fixPrompt}},
-		{"no-tool", 1, 17, []string{"UNCLEAR 2.", "Claude used no tool", runAgain}, []string{fallback, fixPrompt}},
-		{"no-code-word", 1, 10, []string{"UNCLEAR 1.", "Claude gave no code word: I cannot say.", "not run 2.", runAgain}, []string{fallback, fixPrompt}},
-		{"both-words", 1, 10, []string{"UNCLEAR 1.", "Claude gave both code words", runAgain}, []string{fallback}},
-		{"text-before", 1, 17, []string{"FAIL    Question 1", "FAIL    3.", fixPrompt}, []string{fallback, runAgain}},
-		{"empty-blocks", 1, 17, []string{"FAIL    Question 1", "FAIL    3.", fixPrompt}, []string{fallback, runAgain}},
-		{"two-spoken", 1, 17, []string{"FAIL    Question 1", "FAIL    3.", fixPrompt}, []string{fallback, runAgain}},
-		{"no-screen", 1, 17, []string{"FAIL    Question 1", "FAIL    3.", fixPrompt, snapshotOff}, []string{fallback, runAgain}},
-		{"screen-first", 1, 17, []string{"FAIL    Question 1", "FAIL    3.", fixPrompt}, []string{fallback, runAgain}},
-		{"text-between", 1, 17, []string{"FAIL    Question 1", "FAIL    3.", fixPrompt}, []string{fallback, runAgain}},
-		{"screen-inside", 1, 17, []string{"PASS    Question 3", "FAIL    Follow-up", "FAIL    3.", fixPrompt}, []string{fallback, runAgain}},
-		{"screen-follow", 1, 17, []string{"PASS    Question 3", "FAIL    Follow-up", "FAIL    3.", fixPrompt}, []string{fallback, runAgain}},
-		{"error", 2, 1, []string{"STOP  claude failed (exit 1): Not logged in"}, []string{"GATE 0"}},
-		{"bad-start", 2, 0, []string{"does not start: env: node"}, []string{"GATE 0", "claude update"}},
-		{"no-flag", 2, 0, []string{"run `claude update`"}, []string{"GATE 0"}},
+		{"lower-word", 0, 17, probeSnapshotOff, []string{"GATE 0: PASS"}, nil},
+
+		// Probe 1
+		{"off-ignored", 1, 10, "", []string{"FAIL    Flag only on the resume", "FAIL    Flag on both turns", "FAIL    1.", "not run 2.", "GATE 0: NOT PASSED", fallback}, []string{runAgain, fixPrompt}},
+		{"resume-off-ignored", 1, 10, "", []string{"FAIL    Flag only on the resume", "PASS    Flag on both turns", "FAIL    1.", fallback}, []string{runAgain}},
+		{"no-code-word", 1, 10, "", []string{"UNCLEAR 1.", "Claude gave no code word: I cannot say.", "not run 2.", runAgain}, []string{fallback, fixPrompt}},
+		{"both-words", 1, 10, "", []string{"UNCLEAR 1.", "Claude gave both code words", runAgain}, []string{fallback}},
+
+		// Probe 2
+		{"live-status", 0, 23, probeBothFlags, []string{"FAIL    Same prompt after a file edit: cache lost", "The same round again", "Probe 2 again", "GATE 0: PASS", usesBoth}, nil},
+		{"live-log", 0, 25, probeBothFlags, []string{"PASS    Same prompt after a file edit", "FAIL    Same prompt after a commit: cache lost", "GATE 0: PASS", usesBoth}, nil},
+		{"one-miss", 0, 21, probeSnapshotOff, []string{"FAIL    Same prompt after a commit: cache lost", "PASS    Same prompt after a commit", "GATE 0: PASS", usesOff}, []string{"Probe 2 again"}},
+		{"two-misses", 1, 16, probeSnapshotOff, []string{"FAIL    Same prompt: cache lost", "FAIL    Same prompt after a commit: cache lost", "UNCLEAR 2.", runAgain}, []string{"Probe 2 again", fallback}},
+		{"exclude-breaks-new", 1, 23, "", []string{"FAIL    Changed prompt: Claude followed the OLD prompt", fallback}, []string{runAgain}},
+		{"first-resume", 1, 18, "", []string{"FAIL    Same prompt: cache lost", fallback}, []string{runAgain}},
+		{"after-tool", 1, 34, "", []string{"PASS    Same prompt, turn with a tool", "FAIL    Same prompt after a turn with a tool: cache lost", fallback}, []string{runAgain}},
+		{"tool-loss", 1, 30, "", []string{"FAIL    Same prompt, turn with a tool: cache lost", fallback}, []string{runAgain}},
+		{"no-cache", 1, 18, "", []string{"PASS    1.", "FAIL    2.", fallback}, []string{runAgain, fixPrompt}},
+		{"plain-input", 1, 17, probeSnapshotOff, []string{"UNCLEAR 2.", "UNCLEAR Changed prompt: no usable cache numbers", runAgain}, []string{fallback}},
+		{"no-usage", 1, 17, probeSnapshotOff, []string{"UNCLEAR 2.", "UNCLEAR Changed prompt: no usable cache numbers", runAgain}, []string{fallback, fixPrompt}},
+		{"all-cached", 1, 17, probeSnapshotOff, []string{"UNCLEAR 2.", "UNCLEAR Changed prompt kept the cache", runAgain}, []string{fallback, fixPrompt}},
+		{"no-tool", 1, 17, probeSnapshotOff, []string{"UNCLEAR 2.", "Claude used no tool", runAgain}, []string{fallback, fixPrompt}},
+
+		// Probe 3
+		{"text-outside", 0, 17, probeSnapshotOff, []string{"GATE 0: PASS", "Look: there is text after the screen block"}, nil},
+		{"blocks-twice", 0, 17, probeSnapshotOff, []string{"GATE 0: PASS", "Look: there is more than one spoken or screen block"}, nil},
+		{"no-token", 0, 17, probeSnapshotOff, []string{"GATE 0: PASS", "Look: the screen does not start with a status token"}, nil},
+		{"no-screen", 1, 17, probeSnapshotOff, badShape, []string{fallback, runAgain}},
+		{"open-screen", 1, 17, probeSnapshotOff, badShape, nil},
+		{"empty-spoken", 1, 17, probeSnapshotOff, badShape, nil},
+		{"empty-screen", 1, 17, probeSnapshotOff, badShape, nil},
+		{"text-before", 1, 17, probeSnapshotOff, badShape, nil},
+		{"text-between", 1, 17, probeSnapshotOff, badShape, nil},
+		{"two-spoken", 1, 17, probeSnapshotOff, badShape, nil},
+		{"screen-first", 1, 17, probeSnapshotOff, badShape, nil},
+		{"screen-inside", 1, 17, probeSnapshotOff, badFollowUp, nil},
+		{"screen-follow", 1, 17, probeSnapshotOff, badFollowUp, nil},
+
+		// The probe cannot run
+		{"error", 2, 1, "", []string{"STOP  claude failed (exit 1): Not logged in"}, []string{"GATE 0"}},
+		{"error-exit0", 2, 1, "", []string{"STOP  claude failed (exit 0): Not logged in"}, []string{"GATE 0"}},
+		{"bad-subtype", 2, 1, "", []string{"STOP  claude failed (exit 0): error_max_turns"}, []string{"GATE 0"}},
+		{"bad-exit", 2, 1, "", []string{"STOP  claude failed (exit 1)"}, []string{"GATE 0"}},
+		{"no-result", 2, 1, "", []string{"STOP  claude failed (exit 0): no result line"}, []string{"GATE 0"}},
+		{"bad-start", 2, 0, "", []string{"does not start: env: node"}, []string{"GATE 0", "claude update"}},
+		{"no-flag", 2, 0, "", []string{"run `claude update`"}, []string{"GATE 0"}},
 	}
 	for _, c := range cases {
 		name := c.mode
@@ -74,103 +147,109 @@ func TestPromptProbe(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			state, home, temp := t.TempDir(), t.TempDir(), t.TempDir()
-			cmd := exec.Command(filepath.Join(repoRoot, "scripts", "prompt-probe.sh"))
-			cmd.Env = append(cleanEnv(), "HOME="+home, "TMPDIR="+temp, "CLAUDE="+testdata("bin", "claude-probe"),
-				"FAKE_PROBE_STATE="+state, "FAKE_PROBE_MODE="+c.mode)
-			var out bytes.Buffer
-			cmd.Stdout, cmd.Stderr = &out, &out
-			err := cmd.Run()
-			var exitErr *exec.ExitError
-			if err != nil && !errors.As(err, &exitErr) {
-				t.Fatal(err)
-			}
-			if got := cmd.ProcessState.ExitCode(); got != c.exit {
-				t.Errorf("exit = %d, want %d", got, c.exit)
+			run := runProbe(t, repoRoot, "FAKE_PROBE_MODE="+c.mode)
+			if run.exit != c.exit {
+				t.Errorf("exit = %d, want %d", run.exit, c.exit)
 			}
 			for _, w := range c.want {
-				if !strings.Contains(out.String(), w) {
+				if !strings.Contains(run.output, w) {
 					t.Errorf("output lacks %q", w)
 				}
 			}
 			for _, n := range c.never {
-				if strings.Contains(out.String(), n) {
+				if strings.Contains(run.output, n) {
 					t.Errorf("output has %q", n)
 				}
 			}
-			lastCall := checkProbeCalls(t, state, temp, c.calls)
-			usesFallback := slices.Contains(c.want, fallback)
-			if usesFallback && strings.Contains(lastCall, "--system-prompt-snapshot") {
-				t.Error("probe 3 used the flag that Task 3 will not use")
+			if len(run.calls) != c.calls {
+				t.Errorf("claude ran %d times, want %d", len(run.calls), c.calls)
 			}
-			if files, _ := os.ReadDir(home); len(files) != 0 {
-				t.Errorf("the probe wrote to the home folder: %v", files)
+			checkProbeCalls(t, run)
+			if len(run.calls) > 6 {
+				checkShapeCalls(t, run.calls[len(run.calls)-4:], c.shapeFlags)
 			}
+			checkEntries(t, "home folder", run.home, 0)
 			// The temp repo goes away, unless the raw answers can help.
-			kept, _ := os.ReadDir(temp)
-			if wantKept := c.exit != 0 && c.calls > 0; (len(kept) == 1) != wantKept {
-				t.Errorf("temp folder holds %d entries, want it kept: %v", len(kept), wantKept)
+			wantKept := 0
+			if c.exit != 0 && c.calls > 0 {
+				wantKept = 1
 			}
-			if t.Failed() {
-				t.Logf("output:\n%s", &out)
-			}
+			checkEntries(t, "temp folder", run.temp, wantKept)
 		})
 	}
 }
 
-// checkProbeCalls checks how often the probe ran Claude, that each run was in
-// the temp repo, and that no message or prompt went in the wrong place. It
-// returns the folder and the arguments of the last run.
-func checkProbeCalls(t *testing.T, state, temp string, want int) (lastCall string) {
+func checkEntries(t *testing.T, name, dir string, want int) {
 	t.Helper()
-	data, _ := os.ReadFile(filepath.Join(state, "calls"))
-	calls := strings.Split(string(data), "\n--END--\n")
-	calls = calls[:len(calls)-1]
-	if len(calls) != want {
-		t.Errorf("claude ran %d times, want %d", len(calls), want)
-	}
-	realTemp, err := filepath.EvalSymlinks(temp)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	promptFile, err := os.ReadFile(filepath.Join(repoRoot, "internal", "agent", "system-prompt.txt"))
-	if err != nil {
-		t.Fatal(err)
+	if len(entries) != want {
+		t.Errorf("the %s holds %v, want %d entries", name, entries, want)
 	}
-	prompt := strings.ReplaceAll(strings.TrimSuffix(string(promptFile), "\n"), "\n", " ")
-	withPrompt := 0
-	for _, call := range calls {
-		if dir, _, _ := strings.Cut(call, "\n"); !strings.HasPrefix(dir, realTemp) {
-			t.Errorf("claude ran outside the temp repo, in %s", dir)
-		}
-		if strings.Contains(call, "Reply with") {
-			t.Errorf("the message is an argument, not stdin: %s", call)
-		}
-		if strings.Contains(call, "\n"+prompt) {
-			withPrompt++
-		}
-		lastCall = call
-	}
-	// Every call of probes 2 and 3 uses the prompt file; probe 1 has 6 calls.
-	if wantPrompt := max(want-6, 0); withPrompt != wantPrompt {
-		t.Errorf("%d calls had the prompt of system-prompt.txt, want %d", withPrompt, wantPrompt)
-	}
-	return lastCall
 }
 
-// runProbe runs the probe from dir, for tests that need more than a mode of the fake.
-func runProbe(t *testing.T, dir string, env ...string) (output string, exit int) {
+// probePrompt is system-prompt.txt as one line.
+func probePrompt(t *testing.T) string {
 	t.Helper()
-	cmd := exec.Command(filepath.Join(repoRoot, "scripts", "prompt-probe.sh"))
-	cmd.Dir = dir
-	cmd.Env = append(cleanEnv(), "TMPDIR="+t.TempDir(), "FAKE_PROBE_STATE="+t.TempDir())
-	cmd.Env = append(cmd.Env, env...)
-	out, err := cmd.CombinedOutput()
-	var exitErr *exec.ExitError
-	if err != nil && !errors.As(err, &exitErr) {
+	text, err := os.ReadFile(filepath.Join(repoRoot, "internal", "agent", "system-prompt.txt"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	return string(out), cmd.ProcessState.ExitCode()
+	return strings.ReplaceAll(strings.TrimSuffix(string(text), "\n"), "\n", " ")
+}
+
+// checkProbeCalls checks that each claude run was in the temp repo and had
+// the flags of the server, that no message was an argument, and that all runs
+// after probe 1 (6 runs) had the prompt of the file.
+func checkProbeCalls(t *testing.T, run probeRun) {
+	t.Helper()
+	const serverFlags = "-p --output-format stream-json --verbose --permission-prompts none --permission-mode acceptEdits "
+	realTemp, err := filepath.EvalSymlinks(run.temp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := probePrompt(t)
+	for i, call := range run.calls {
+		dir, args := call[0], strings.Join(call[1:], " ")
+		if filepath.Dir(filepath.Dir(dir)) != realTemp || filepath.Base(dir) != "notes-app" {
+			t.Errorf("run %d was not in the temp repo but in %s", i+1, dir)
+		}
+		if !strings.HasPrefix(args, serverFlags) {
+			t.Errorf("run %d does not start with the server's flags: %s", i+1, args)
+		}
+		if strings.Contains(args, "Reply with the word ready.") || strings.Contains(args, "Reply with one short line.") {
+			t.Errorf("run %d has the message as an argument, not on stdin: %s", i+1, args)
+		}
+		if hasPrompt := strings.Contains(args, "--append-system-prompt "+prompt); hasPrompt != (i >= 6) {
+			t.Errorf("run %d has the prompt of system-prompt.txt: %v, want %v", i+1, hasPrompt, i >= 6)
+		}
+	}
+}
+
+// checkShapeCalls checks the 4 runs of probe 3: one conversation, the plain
+// prompt, and the flags that the verdict names.
+func checkShapeCalls(t *testing.T, calls [][]string, wantFlags string) {
+	t.Helper()
+	session := func(call []string) string {
+		_, after, _ := strings.Cut(strings.Join(call, "\n"), "\n--resume\n")
+		id, _, _ := strings.Cut(after, "\n")
+		return id
+	}
+	if id := session(calls[0]); id != "" {
+		t.Errorf("question 1 resumed the conversation %s", id)
+	}
+	if session(calls[1]) == "" || session(calls[1]) != session(calls[2]) || session(calls[2]) != session(calls[3]) {
+		t.Errorf("probe 3 used the conversations %q, %q and %q", session(calls[1]), session(calls[2]), session(calls[3]))
+	}
+	prompt := probePrompt(t)
+	for i, call := range calls {
+		_, flags, _ := strings.Cut(strings.Join(call, " "), prompt)
+		if strings.TrimSpace(flags) != wantFlags {
+			t.Errorf("run %d of probe 3 had the flags %q, want %q", i+1, flags, wantFlags)
+		}
+	}
 }
 
 // With GIT_DIR set, as in a git hook, git -C does not choose the repo. The
@@ -186,10 +265,9 @@ func TestPromptProbeLeavesRealRepoAlone(t *testing.T) {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	out, exit := runProbe(t, realRepo, "HOME="+t.TempDir(), "CLAUDE="+testdata("bin", "claude-probe"),
-		"GIT_DIR="+filepath.Join(realRepo, ".git"), "GIT_WORK_TREE="+realRepo)
-	if exit != 0 {
-		t.Errorf("exit = %d\n%s", exit, out)
+	run := runProbe(t, realRepo, "GIT_DIR="+filepath.Join(realRepo, ".git"), "GIT_WORK_TREE="+realRepo)
+	if run.exit != 0 {
+		t.Errorf("exit = %d", run.exit)
 	}
 	count, err := git(realRepo, "rev-list", "--count", "--all").Output()
 	if err != nil || strings.TrimSpace(string(count)) != "1" {
@@ -201,23 +279,21 @@ func TestPromptProbeLeavesRealRepoAlone(t *testing.T) {
 // never another one when the config is broken.
 func TestPromptProbeFindsClaude(t *testing.T) {
 	t.Parallel()
-	fake, err := os.ReadFile(testdata("bin", "claude-probe"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	const configClaude = `{"tools":{"claude":"./my-claude"}}`
 	cases := []struct {
-		name, config string
+		name, config string // no config file when ""
 		env          []string
 		exit         int
 		want         string
 	}{
 		{"home path", `{"tools":{"claude":"~/.voice-server/my-claude"}}`, nil, 0, "/.voice-server/my-claude, from "},
-		{"relative to the config", `{"tools":{"claude":"./my-claude"}}`, nil, 0, "my-claude, from "},
+		{"relative to the config", configClaude, nil, 0, "my-claude, from "},
 		{"relative to the start folder", `{"tools":{"claude":"/no/claude"}}`, []string{"CLAUDE=./my-claude"}, 0, "my-claude, from CLAUDE)"},
+		{"relative config", configClaude, []string{"CONFIG=config.json"}, 0, "my-claude, from "},
+		{"no config", "", nil, 0, "(claude, from PATH, because there is no "},
+		{"own config that is missing", configClaude, []string{"CONFIG=other.json"}, 2, "STOP  there is no "},
 		{"missing claude", `{"tools":{"claude":"/no/claude"}}`, nil, 2, "claude not found: /no/claude"},
 		{"broken config", `{"tools":`, nil, 2, "no tools.claude in "},
-		{"relative config", `{"tools":{"claude":"./my-claude"}}`, []string{"CONFIG=config.json"}, 0, "my-claude, from "},
-		{"own config that is missing", `{"tools":{"claude":"./my-claude"}}`, []string{"CONFIG=other.json"}, 2, "other.json"},
 		{"no claude in the config", `{"tools":{}}`, nil, 2, "no tools.claude in "},
 	}
 	for _, c := range cases {
@@ -228,15 +304,17 @@ func TestPromptProbeFindsClaude(t *testing.T) {
 			if err := os.Mkdir(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(c.config), 0o600); err != nil {
+			if err := os.Symlink(testdata("bin", "claude-probe"), filepath.Join(dir, "my-claude")); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(dir, "my-claude"), fake, 0o700); err != nil {
-				t.Fatal(err)
+			if c.config != "" {
+				if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(c.config), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
-			out, exit := runProbe(t, dir, append(c.env, "HOME="+home)...)
-			if exit != c.exit || !strings.Contains(out, c.want) {
-				t.Errorf("exit = %d, want %d and %q in:\n%s", exit, c.exit, c.want, out)
+			run := runProbe(t, dir, append([]string{"CLAUDE=", "HOME=" + home}, c.env...)...)
+			if run.exit != c.exit || !strings.Contains(run.output, c.want) {
+				t.Errorf("exit = %d, want %d and %q in the output", run.exit, c.exit, c.want)
 			}
 		})
 	}
@@ -247,10 +325,9 @@ func TestPromptProbeFindsClaude(t *testing.T) {
 func TestPromptProbeRunsTwice(t *testing.T) {
 	t.Parallel()
 	state := t.TempDir()
-	for run := 1; run <= 2; run++ {
-		out, exit := runProbe(t, repoRoot, "HOME="+t.TempDir(), "CLAUDE="+testdata("bin", "claude-probe"), "FAKE_PROBE_STATE="+state)
-		if exit != 0 {
-			t.Errorf("run %d: exit = %d\n%s", run, exit, out)
+	for i := 1; i <= 2; i++ {
+		if run := runProbe(t, repoRoot, "FAKE_PROBE_STATE="+state); run.exit != 0 {
+			t.Errorf("run %d: exit = %d", i, run.exit)
 		}
 	}
 }

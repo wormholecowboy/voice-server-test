@@ -21,6 +21,13 @@
     "other": ""
   },
   {
+    "name": "tabs and carriage returns around the tags",
+    "raw": "\t<spoken>Done.</spoken>\r\n\t<screen>[done] Built</screen>\r\n",
+    "spoken": "Done.",
+    "screen": "[done] Built",
+    "other": ""
+  },
+  {
     "name": "no blocks",
     "raw": "Just an answer.",
     "spoken": "",
@@ -109,6 +116,13 @@
     "raw": "<spoken>Two tests fail.\r\n\r\n \t<screen>[failed] 2 tests</screen>",
     "spoken": "Two tests fail.\r\n\r\n",
     "screen": "[failed] 2 tests",
+    "other": ""
+  },
+  {
+    "name": "screen after a carriage return on a new spoken line",
+    "raw": "<spoken>Done.\n\r<screen>[done] Built</screen>",
+    "spoken": "Done.\n",
+    "screen": "[done] Built",
     "other": ""
   },
   {
@@ -266,6 +280,13 @@
     "other": "Rest `x`"
   },
   {
+    "name": "screen end in a fence of four marks",
+    "raw": "<screen>````\n</screen>\n````</screen>Rest",
+    "spoken": "",
+    "screen": "````\n</screen>\n````",
+    "other": "Rest"
+  },
+  {
     "name": "backticks in a fence do not count",
     "raw": "<screen>```\necho `date\n```\n[info]</screen>",
     "spoken": "",
@@ -277,6 +298,13 @@
     "raw": "<screen>- use ```` here\n</screen>Rest",
     "spoken": "",
     "screen": "- use ```` here\n",
+    "other": "Rest"
+  },
+  {
+    "name": "an indented fence mark is no fence",
+    "raw": "<screen>- a\n  ```\n</screen>\nRest",
+    "spoken": "",
+    "screen": "- a\n  ```\n",
     "other": "Rest"
   },
   {

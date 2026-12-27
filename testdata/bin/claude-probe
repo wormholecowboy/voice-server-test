@@ -6,8 +6,10 @@
 # A request reads the longest prefix that an earlier request put in the cache.
 #   FAKE_PROBE_MODE   what goes wrong (default: nothing)
 #     off-ignored     the flag does nothing
+#     resume-off-ignored  the flag does nothing in a conversation that started without it
 #     live-status     the system prompt holds the git status, unless
 #                     --exclude-dynamic-system-prompt-sections is given
+#     live-log        the same, but only the git log is in it
 #     no-cache        no turn ever reads the cache
 #     all-cached      every turn reads everything from the cache
 #     one-miss        one turn, the fourth of probe 2, loses the cache by chance
@@ -20,12 +22,15 @@
 #     no-usage        the answers have no token numbers
 #     no-tool         never uses a tool
 #     no-code-word    never says the code word
-#     lower-word      says the code word as Cedar
+#     lower-word      says the code word in lower case
 #     both-words      says the old and the new code word
 #     bad-start       does not start: --help fails
 #     no-screen       normal replies have no <screen>
 #     text-before     normal replies have text before <spoken>
-#     empty-blocks    normal replies have both blocks with nothing in them
+#     empty-spoken    normal replies have nothing in <spoken>
+#     empty-screen    normal replies have nothing in <screen>
+#     open-screen     normal replies have no </screen>
+#     no-token        normal replies have a screen without a status token
 #     two-spoken      normal replies have two spoken blocks
 #     blocks-twice    normal replies have the two blocks two times
 #     screen-first    normal replies have <screen> first
@@ -34,6 +39,10 @@
 #     screen-inside   a follow-up has a <screen> in its spoken block
 #     text-outside    normal replies have text after </screen>
 #     error           a failed turn, as with a lapsed login
+#     error-exit0     the same, but with exit status 0
+#     bad-subtype     a turn that stopped early, with exit status 0
+#     bad-exit        a good answer, but exit status 1
+#     no-result       no result line, with exit status 0
 #     no-flag         an old version, without the snapshot flag
 set -euo pipefail
 mode=${FAKE_PROBE_MODE:-}
@@ -62,16 +71,24 @@ done
 message=$(cat)
 echo "a warning on stdout that is not JSON"
 
-if [ "$mode" = error ]; then
-  jq -nc '{type: "result", subtype: "success", is_error: true, result: "Not logged in", session_id: "x"}'
-  exit 1
-fi
+failed_turn='{type: "result", subtype: "success", is_error: true, result: "Not logged in", session_id: "x"}'
+case $mode in
+  error) jq -nc "$failed_turn"; exit 1 ;;
+  error-exit0) jq -nc "$failed_turn"; exit 0 ;;
+  bad-subtype) jq -nc '{type: "result", subtype: "error_max_turns", is_error: false, session_id: "x"}'; exit 0 ;;
+  no-result) exit 0 ;;
+esac
 
 if [ -z "$session" ]; then
   session="s$(find "$state" -name '*.talk' | wc -l | tr -d ' ')"
   : >"$state/$session.talk"
 fi
+if [ ! -f "$state/$session.talk" ]; then
+  echo "No conversation found with session ID: $session" >&2
+  exit 1
+fi
 [ "$mode" = off-ignored ] && snapshot=on
+[ "$mode" = resume-off-ignored ] && [ -f "$state/$session.system" ] && snapshot=on
 answer_system=$system
 if [ "$mode" = exclude-breaks-new ] && [ -n "$exclude" ]; then
   [ -f "$state/$session.first" ] || printf '%s' "$system" >"$state/$session.first"
@@ -85,7 +102,11 @@ fi
 if { [ "$mode" = live-status ] || [ "$mode" = exclude-breaks-new ]; } && [ -z "$exclude" ]; then
   system="$system $(git status --porcelain) $(git log --format=%H)"
 fi
+[ "$mode" = live-log ] && [ -z "$exclude" ] && system="$system $(git log --format=%H)"
 
+# The tools and Claude Code's own prompt come before the appended prompt, so
+# every turn reads them from the cache, also when the rest is lost.
+ALWAYS_CACHED=5000
 turn_kind=plain
 case $message in Read*) turn_kind=tool ;; esac
 read_tokens=0
@@ -110,15 +131,25 @@ request() { # request TEXT: sets the usage numbers and caches TEXT
   [ "$mode" = after-tool ] && [ -f "$state/$session.tool" ] && [ "$turn_kind" = plain ] && read_tokens=0
   [ "$mode" = plain-input ] && plain_tokens=9000
   [ "$mode" = all-cached ] && read_tokens=$total
+  if [ "$mode" != no-cache ]; then
+    read_tokens=$((read_tokens + ALWAYS_CACHED))
+  fi
+  total=$((total + ALWAYS_CACHED))
   printf '%s' "$text" >"$state/$(find "$state" -name '*.cache' | wc -l | tr -d ' ').cache"
 }
-say() { # say CONTENT-JSON: one assistant message, printed twice as real Claude Code can do
+say() { # say CONTENT-JSON: one request, with one line for each content block, all with the same usage
   local usage
   usage=$(jq -nc --argjson r "$read_tokens" --argjson t "$total" --argjson p "$plain_tokens" \
     '{input_tokens: $p, cache_read_input_tokens: $r, cache_creation_input_tokens: ($t - $r)}')
   [ "$mode" = no-usage ] && usage=null
   jq -nc --argjson c "$1" --argjson u "$usage" \
-    '{type: "assistant", parent_tool_use_id: null, message: {content: [$c], usage: $u}}'
+    '{type: "text", text: "hm"} as $first | ($first, $c)
+      | {type: "assistant", parent_tool_use_id: null, message: {content: [.], usage: $u}}'
+}
+subagent_line() { # a request of a subagent: the probe must not count it
+  jq -nc '{type: "assistant", parent_tool_use_id: "t9", message: {
+    content: [{type: "tool_use", id: "t8", name: "Grep", input: {}}],
+    usage: {input_tokens: 0, cache_read_input_tokens: 888888, cache_creation_input_tokens: 0}}}'
 }
 
 jq -nc --arg s "$session" '{type: "system", subtype: "init", session_id: $s, model: "fake-model"}'
@@ -126,6 +157,7 @@ talk="$state/$session.talk"
 printf '\nUSER: %s' "$message" >>"$talk"
 request "TOOLS $system$(cat "$talk")"
 
+subagent_line
 rm -f "$state/$session.tool"
 case $message in
   Read*)
@@ -162,7 +194,11 @@ $screen</spoken>"
       no-screen) reply=$spoken ;;
       text-before) reply="Here it is. $spoken $screen" ;;
       blocks-twice) reply="$spoken $screen $spoken $screen" ;;
-      empty-blocks) reply="<spoken> </spoken><screen></screen>" ;;
+      empty-spoken) reply="<spoken> </spoken> $screen" ;;
+      empty-screen) reply="$spoken <screen>
+</screen>" ;;
+      open-screen) reply="$spoken <screen>[info] A notes tool" ;;
+      no-token) reply="$spoken <screen>A notes tool</screen>" ;;
       two-spoken) reply="$spoken Then: $spoken $screen" ;;
       screen-first) reply="$screen $spoken" ;;
       text-between) reply="$spoken See below: $screen" ;;
@@ -174,6 +210,8 @@ $screen" ;;
 esac
 printf '\nCLAUDE: %s' "$reply" >>"$talk"
 say "$(jq -nc --arg t "$reply" '{type: "text", text: $t}')"
+subagent_line
 # The usage here adds up all requests of the turn: the probe must not use it.
 jq -nc --arg r "$reply" --arg s "$session" \
   '{type: "result", subtype: "success", is_error: false, result: $r, session_id: $s, usage: {cache_read_input_tokens: 999999}}'
+[ "$mode" != bad-exit ]
