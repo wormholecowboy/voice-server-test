@@ -1,7 +1,7 @@
 # Two-Channels Implementation Plan: Voice and Screen, Add a Repo, Debug Tab, Replay, Follow-up
 
 **PRD Reference:** `../prd-two-channels.md` (R1-R47, G1-G8)
-**Status:** Written 2026-12-26 and reviewed the same day (`../reviews/two-channels-plan-review.md`, T1-T24, U1-U8, W1-W2, X1-X3 and Y1-Y3). No code is written. Brian decided Q1-Q7 (below). No question is open.
+**Status:** Written 2026-12-26 and reviewed the same day (`../reviews/two-channels-plan-review.md`, T1-T24, U1-U8, W1-W2, X1-X3 and Y1-Y3). Tasks 1 and 2 are built (2026-12-26, no code review yet). Gate 0 waits for Brian's run on the mini (`../benchmarks/two-channels-device.md`). Brian decided Q1-Q7 (below). No question is open.
 **Base:** `main` at `b0757c8`. All Go, web and integration tests pass there (checked 2026-12-26, Linux, fake tools).
 
 ## Overview
@@ -120,7 +120,7 @@ Each turn also passes `--system-prompt-snapshot off`, so a new prompt reaches op
 The PRD leaves these open. Each has a default here, and Brian can change any of them.
 
 - **D1 (events):** Screen text streams as `CUSTOM voice.screen` with `{messageId, delta}`. R20a allows this. The app then does not track two open text messages, and an old open page ignores the event.
-- **D2 (broken tag):** If `<screen>` starts a new line inside an open `<spoken>` block, it closes the spoken block. Without this, a missing `</spoken>` makes the voice read the whole screen aloud. A `<screen>` in the middle of a line stays spoken text, because Brian can talk about the tag itself.
+- **D2 (broken tag):** If `<screen>` starts a new line inside an open `<spoken>` block, it closes the spoken block. Without this, a missing `</spoken>` makes the voice read the whole screen aloud. A `<screen>` in the middle of a line stays spoken text, because Brian can talk about the tag itself. The same is true for a `<screen>` on the line of `<spoken>` itself.
 - **D3 (sections):** The sections are `## Facts`, `## Question` and `## Next`. The Status line has no heading.
 - **D4 (built screen, R17a):** The first line is `[info]` alone. The spoken text follows, then the other text. `result.screenFallback: true` marks it, so G4 can count the replies that broke the shape.
 - **D5 (fallback voice, R17b):** The ✓, ~ and ✗ tags are removed too, so Kokoro does not read them.
@@ -204,7 +204,7 @@ The PRD leaves these open. Each has a default here, and Brian can change any of 
 **ID:** `tc-task3` · **Complexity:** S · **PRD:** R1, R2, R4-R12, R22, R43, R43a · **Blocked By:** Task 1 gate
 
 **Implementation Details:**
-- UPDATE (`internal/agent/claude.go`): the new `SystemPrompt`. It stays one line, because the fake Claude logs one argument per line. Text to probe in Task 1:
+- UPDATE (`internal/agent/claude.go`): the new `SystemPrompt`. It stays one line, because the fake Claude logs one argument per line. The text is in `internal/agent/system-prompt.txt`, which the probe of Task 1 reads. Embed that file (`go:embed`) and join its lines with one space, as the probe does. Text to probe in Task 1:
 ```
 You are being spoken to by voice from a phone. The prompt is a speech transcript and may contain
 misheard words; if a file name or command is unclear, ask. Your final reply has two blocks and nothing

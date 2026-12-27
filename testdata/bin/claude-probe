@@ -1,0 +1,138 @@
+#!/bin/bash
+# Fake Claude Code for the tests of scripts/prompt-probe.sh. It keeps
+# conversations and a prompt cache in FAKE_PROBE_STATE, and follows the
+# documented rules: without a flag, a conversation keeps the first system
+# prompt it saw; with --system-prompt-snapshot off, each turn uses the new one.
+# A request reads the longest prefix that an earlier request put in the cache.
+#   FAKE_PROBE_MODE   what goes wrong (default: nothing)
+#     off-ignored     the flag does nothing
+#     live-status     the system prompt holds the git status, unless
+#                     --exclude-dynamic-system-prompt-sections is given
+#     no-cache        no turn ever reads the cache
+#     all-cached      every turn reads everything from the cache
+#     no-usage        the answers have no token numbers
+#     no-tool         never uses a tool
+#     no-code-word    never says the code word
+#     no-screen       normal replies have no <screen>
+#     screen-first    normal replies have <screen> first
+#     text-between    normal replies have text between the blocks
+#     screen-follow   a follow-up has a <screen> too
+#     screen-inside   a follow-up has a <screen> in its spoken block
+#     text-outside    normal replies have text after </screen>
+#     error           a failed turn, as with a lapsed login
+#     no-flag         an old version, without the snapshot flag
+set -euo pipefail
+mode=${FAKE_PROBE_MODE:-}
+state=$FAKE_PROBE_STATE
+
+case ${1:-} in
+  --version) echo "2.1.300 (Claude Code)"; exit 0 ;;
+  --help) [ "$mode" = no-flag ] || echo "  --system-prompt-snapshot <on|off>"; exit 0 ;;
+esac
+
+{ pwd; printf '%s\n' "$@" --END--; } >>"$state/calls"
+session="" system="" snapshot=on exclude=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    -p | --verbose) ;;
+    --exclude-dynamic-system-prompt-sections) exclude=1 ;;
+    --resume) session=$2; shift ;;
+    --append-system-prompt) system=$2; shift ;;
+    --system-prompt-snapshot) snapshot=$2; shift ;;
+    --output-format | --permission-prompts | --permission-mode) shift ;;
+    *) echo "unknown option $1" >&2; exit 1 ;;
+  esac
+  shift
+done
+message=$(cat)
+echo "a warning on stdout that is not JSON"
+
+if [ "$mode" = error ]; then
+  jq -nc '{type: "result", subtype: "success", is_error: true, result: "Not logged in", session_id: "x"}'
+  exit 1
+fi
+
+if [ -z "$session" ]; then
+  session="s$(find "$state" -name '*.talk' | wc -l | tr -d ' ')"
+  : >"$state/$session.talk"
+fi
+[ "$mode" = off-ignored ] && snapshot=on
+if [ "$snapshot" = on ]; then
+  [ -f "$state/$session.system" ] || printf '%s' "$system" >"$state/$session.system"
+  system=$(cat "$state/$session.system")
+fi
+if [ "$mode" = live-status ] && [ -z "$exclude" ]; then
+  system="$system $(git status --porcelain) $(git log --format=%H)"
+fi
+
+read_tokens=0
+request() { # request TEXT: sets the usage numbers and caches TEXT
+  local text=$1 cached
+  read_tokens=0
+  for cached in "$state"/*.cache; do
+    [ -f "$cached" ] || continue
+    case $text in
+      "$(cat "$cached")"*) [ "$(wc -c <"$cached")" -le $((read_tokens * 4)) ] || read_tokens=$(($(wc -c <"$cached") / 4)) ;;
+    esac
+  done
+  total=$(($(printf '%s' "$text" | wc -c) / 4))
+  [ "$mode" = no-cache ] && read_tokens=0
+  [ "$mode" = all-cached ] && read_tokens=$total
+  printf '%s' "$text" >"$state/$(find "$state" -name '*.cache' | wc -l | tr -d ' ').cache"
+}
+say() { # say CONTENT-JSON: one assistant message, printed twice as real Claude Code can do
+  local usage
+  usage=$(jq -nc --argjson r "$read_tokens" --argjson t "$total" \
+    '{input_tokens: 3, cache_read_input_tokens: $r, cache_creation_input_tokens: ($t - $r)}')
+  [ "$mode" = no-usage ] && usage=null
+  jq -nc --argjson c "$1" --argjson u "$usage" \
+    '{type: "assistant", parent_tool_use_id: null, message: {content: [$c], usage: $u}}'
+}
+
+jq -nc --arg s "$session" '{type: "system", subtype: "init", session_id: $s, model: "fake-model"}'
+talk="$state/$session.talk"
+printf '\nUSER: %s' "$message" >>"$talk"
+request "TOOLS $system$(cat "$talk")"
+
+case $message in
+  Read*)
+    if [ "$mode" != no-tool ]; then
+      say '{"type":"tool_use","id":"t1","name":"Read","input":{}}'
+      printf '\nTOOL: the file' >>"$talk"
+      request "TOOLS $system$(cat "$talk")"
+    fi
+    ;;
+esac
+
+spoken="<spoken>It keeps notes.</spoken>"
+screen="<screen>
+[info] A notes tool
+</screen>"
+case $message in
+  *"code word"*)
+    word=$(printf '%s' "$system" | grep -Eo 'MAPLE|CEDAR' | tail -1)
+    [ "$mode" = no-code-word ] && word="I cannot say."
+    reply=$word
+    ;;
+  "[follow-up]"*)
+    reply=$spoken
+    [ "$mode" = screen-follow ] && reply="$spoken $screen"
+    [ "$mode" = screen-inside ] && reply="<spoken>It keeps notes.
+$screen</spoken>"
+    ;;
+  *)
+    case $mode in
+      no-screen) reply=$spoken ;;
+      screen-first) reply="$screen $spoken" ;;
+      text-between) reply="$spoken See below: $screen" ;;
+      text-outside) reply="$spoken $screen And more." ;;
+      *) reply="$spoken
+$screen" ;;
+    esac
+    ;;
+esac
+printf '\nCLAUDE: %s' "$reply" >>"$talk"
+say "$(jq -nc --arg t "$reply" '{type: "text", text: $t}')"
+# The usage here adds up all requests of the turn: the probe must not use it.
+jq -nc --arg r "$reply" --arg s "$session" \
+  '{type: "result", subtype: "success", is_error: false, result: $r, session_id: $s, usage: {cache_read_input_tokens: 999999}}'
