@@ -31,7 +31,7 @@ cd ~/things/myc/voice-server-test/stage-a
 ./scripts/prompt-probe.sh 2>&1 | tee ~/prompt-probe.txt
 ```
 
-- The probe makes 17 short Claude calls. It makes more (about 26 at most) if a turn loses the cache, because it then tries again. The calls use your Claude plan.
+- The probe makes 17 short Claude calls. It makes more (38 at most) if a turn loses the cache, because it then tries again. The calls use your Claude plan.
 - It works in a temp repo. It changes no real repo and no Claude settings. The voice server can keep running.
 - Claude Code keeps the test conversations in `~/.claude/projects`, as it does for each conversation.
 - The last lines give the verdict: `GATE 0: PASS`, or `GATE 0: NOT PASSED` and the reason.

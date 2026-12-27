@@ -14,6 +14,8 @@
 #     tool-loss       the first request of a turn with a tool loses the cache
 #     after-tool      the turn after a turn with a tool loses the cache
 #     plain-input     the conversation is sent without the cache
+#     first-resume    the second turn of each conversation loses the cache
+#     exclude-breaks-new  with the exclude flag, a conversation keeps its first prompt
 #     no-usage        the answers have no token numbers
 #     no-tool         never uses a tool
 #     no-code-word    never says the code word
@@ -22,6 +24,7 @@
 #     bad-start       does not start: --help fails
 #     no-screen       normal replies have no <screen>
 #     text-before     normal replies have text before <spoken>
+#     empty-blocks    normal replies have both blocks with nothing in them
 #     two-spoken      normal replies have two spoken blocks
 #     screen-first    normal replies have <screen> first
 #     text-between    normal replies have text between the blocks
@@ -67,11 +70,17 @@ if [ -z "$session" ]; then
   : >"$state/$session.talk"
 fi
 [ "$mode" = off-ignored ] && snapshot=on
+answer_system=$system
+if [ "$mode" = exclude-breaks-new ] && [ -n "$exclude" ]; then
+  [ -f "$state/$session.first" ] || printf '%s' "$system" >"$state/$session.first"
+  answer_system=$(cat "$state/$session.first")
+fi
 if [ "$snapshot" = on ]; then
   [ -f "$state/$session.system" ] || printf '%s' "$system" >"$state/$session.system"
   system=$(cat "$state/$session.system")
+  answer_system=$system
 fi
-if [ "$mode" = live-status ] && [ -z "$exclude" ]; then
+if { [ "$mode" = live-status ] || [ "$mode" = exclude-breaks-new ]; } && [ -z "$exclude" ]; then
   system="$system $(git status --porcelain) $(git log --format=%H)"
 fi
 
@@ -91,6 +100,7 @@ request() { # request TEXT: sets the usage numbers and caches TEXT
   plain_tokens=3
   [ "$mode" = no-cache ] && read_tokens=0
   [ "$mode" = one-miss ] && [ "$(grep -c -e '^--END--$' "$state/calls")" -eq 10 ] && read_tokens=0
+  [ "$mode" = first-resume ] && [ "$(grep -c "^USER: " "$state/$session.talk")" -eq 2 ] && read_tokens=0
   [ "$mode" = tool-loss ] && [ "$turn_kind" = tool ] && read_tokens=0
   [ "$mode" = after-tool ] && [ -f "$state/$session.tool" ] && [ "$turn_kind" = plain ] && read_tokens=0
   [ "$mode" = plain-input ] && plain_tokens=9000
@@ -130,7 +140,7 @@ screen="<screen>
 </screen>"
 case $message in
   *"code word"*)
-    word=$(printf '%s' "$system" | grep -Eo 'MAPLE|CEDAR' | tail -1)
+    word=$(printf '%s' "$answer_system" | grep -Eo 'MAPLE|CEDAR' | tail -1)
     [ "$mode" = no-code-word ] && word="I cannot say."
     [ "$mode" = lower-word ] && word=$(printf '%s' "$word" | tr MAPLECDR maplecdr)
     [ "$mode" = both-words ] && word="CEDAR (it was MAPLE before)"
@@ -146,6 +156,7 @@ $screen</spoken>"
     case $mode in
       no-screen) reply=$spoken ;;
       text-before) reply="Here it is. $spoken $screen" ;;
+      empty-blocks) reply="<spoken> </spoken><screen></screen>" ;;
       two-spoken) reply="$spoken Then: $spoken $screen" ;;
       screen-first) reply="$screen $spoken" ;;
       text-between) reply="$spoken See below: $screen" ;;

@@ -11,12 +11,17 @@
 # Exit status: 0 = Gate 0 passes, 1 = it does not, 2 = the probe could not run.
 set -uo pipefail
 START_DIR=$PWD
+OWN_CONFIG=${CONFIG:-}
 cd "$(dirname "$0")/.." || exit 2
 
 # The prompt under test. Task 3 puts this same file in the server. The lines
 # are only for reading: they are joined with a space, as the server will do.
 PROMPT_FILE=internal/agent/system-prompt.txt
 CONFIG=${CONFIG:-$HOME/.voice-server/config.json}
+case $CONFIG in
+  /*) ;;
+  *) CONFIG="$START_DIR/$CONFIG" ;;
+esac
 
 # Probe 2 starts with a message of PAD_LINES lines (about 9000 tokens). When
 # the cache is lost, at least that much is read again, so REREAD_LIMIT tokens
@@ -47,6 +52,9 @@ unset $(git rev-parse --local-env-vars)
 
 # The claude that the server runs, so the probe tests the same version. A
 # relative path counts from the config file's folder, as in config.go.
+if [ -n "$OWN_CONFIG" ] && [ ! -f "$CONFIG" ]; then
+  stop "there is no $CONFIG"
+fi
 CLAUDE_FROM="CLAUDE"
 CLAUDE_BASE=$START_DIR
 if [ -z "${CLAUDE:-}" ] && [ -f "$CONFIG" ]; then
@@ -140,6 +148,8 @@ run_turn() {
   args+=(--append-system-prompt "$prompt" ${1+"$@"})
   CALLS=$((CALLS + 1))
   echo "  … call $CALLS: $name" >&2
+  # The cat waits until every process that got this stdout has ended, so a
+  # claude that is only a wrapper (record-claude.sh) has written everything.
   local raw="$WORK/$CALLS-$name.jsonl" summary="$WORK/$CALLS-$name.json"
   printf '%s' "$message" | (cd "$REPO" && exec "$CLAUDE" "${args[@]}") 2>"$raw.err" | cat >"$raw"
   local exit_status=$?
@@ -240,6 +250,7 @@ probe_new_prompt() {
 
 NO_TOOLS="Do not use tools. Reply with one short line."
 USE_TOOL="Read notes.py with the Read tool. Which file does it write to?"
+CACHE_PROMPT="$NEW_PROMPT $(code_word_prompt "$OLD_WORD")"
 PREFIX_BEFORE=0
 
 # measure_cache looks at the last turn. CACHE_STATE is kept, lost or unknown,
@@ -256,66 +267,44 @@ measure_cache() {
   PREFIX_BEFORE=$LAST_PREFIX
 }
 
-# What happens before a step. A step that lost the cache runs one more time,
-# with ATTEMPT 2, so one miss by chance does not decide the gate.
-ATTEMPT=1
-change_nothing() { :; }
-edit_file() { # another file each time, because the git status must change
-  local file=notes.txt
-  [ "$ATTEMPT" -eq 1 ] || file=README.md
-  echo "feed the cat" >>"$REPO/$file"
-}
-commit_file() {
-  edit_file
-  probe_git commit -q -a -m "Add a note" || stop "git commit failed"
-}
-repeat_tool_turn() { # the first attempt comes after the tool step
-  [ "$ATTEMPT" -eq 1 ] && return
-  run_turn cache-tool "$SESSION_ID" "$NEW_PROMPT" "$USE_TOOL" "$@"
-  PREFIX_BEFORE=$LAST_PREFIX
+cache_step() { # cache_step "case" MESSAGE flag…     fails when the cache is lost
+  local case_name=$1 message=$2
+  shift 2
+  run_turn cache-step "$SESSION_ID" "$CACHE_PROMPT" "$message" "$@"
+  measure_cache
+  case $CACHE_STATE in
+    kept) check PASS "$case_name: $CACHE_NUMBERS" ;;
+    unknown) check UNCLEAR "$case_name: no usable cache numbers from Claude Code" ;;
+    lost)
+      check FAIL "$case_name: cache lost, $CACHE_NUMBERS"
+      return 1
+      ;;
+  esac
 }
 
-cache_step() { # cache_step "case" CHANGE MESSAGE flag…     fails when the cache is lost two times
-  local case_name=$1 change=$2 message=$3
-  shift 3
-  for ATTEMPT in 1 2; do
-    "$change" "$@"
-    run_turn "cache-${change//_/-}" "$SESSION_ID" "$NEW_PROMPT" "$message" "$@"
-    measure_cache
-    case $CACHE_STATE in
-      kept)
-        check PASS "$case_name: $CACHE_NUMBERS"
-        return 0
-        ;;
-      unknown)
-        check UNCLEAR "$case_name: no usable cache numbers from Claude Code"
-        return 0
-        ;;
-    esac
-    note "$case_name: cache lost, $CACHE_NUMBERS"
-  done
-  check FAIL "$case_name: cache lost two times"
-  return 1
-}
-
-probe_cache() { # probe_cache flag…     stops at the first case that fails
+cache_round() { # cache_round flag…     stops at the first case that loses the cache
   local line=1 padding=""
   while [ "$line" -le "$PAD_LINES" ]; do
     padding="$padding
 Log line $line: the probe wrote this line to make the conversation longer."
     line=$((line + 1))
   done
-  # The first words differ for each run and each set of flags. Otherwise a
-  # turn could read what an earlier run left in the cache.
-  run_turn cache-start "" "$NEW_PROMPT" "Run $WORK $*. $NO_TOOLS Ignore this log:$padding" "$@"
+  # An earlier round can leave an edit. Without it, the next edit changes the
+  # git status again.
+  probe_git commit -q -a --allow-empty -m "Start a round" || stop "git commit failed"
+  # The first words differ for each round. Otherwise a turn could read what an
+  # earlier round or run left in the cache.
+  run_turn cache-start "" "$CACHE_PROMPT" "Log $WORK/$CALLS. $NO_TOOLS Ignore this log:$padding" "$@"
   PREFIX_BEFORE=$LAST_PREFIX
 
-  cache_step "Same prompt" change_nothing "$NO_TOOLS" "$@" || return
-  cache_step "Same prompt after a file edit" edit_file "$NO_TOOLS" "$@" || return
-  cache_step "Same prompt after a commit" commit_file "$NO_TOOLS" "$@" || return
-  cache_step "Same prompt, turn with a tool" change_nothing "$USE_TOOL" "$@" || return
+  cache_step "Same prompt" "$NO_TOOLS" "$@" || return
+  echo "feed the cat" >>"$REPO/notes.txt"
+  cache_step "Same prompt after a file edit" "$NO_TOOLS" "$@" || return
+  probe_git commit -q -a -m "Add a note" || stop "git commit failed"
+  cache_step "Same prompt after a commit" "$NO_TOOLS" "$@" || return
+  cache_step "Same prompt, turn with a tool" "$USE_TOOL" "$@" || return
   [ "$TOOL_CALLS" -gt 0 ] || check UNCLEAR "Claude used no tool, so the next check shows nothing new"
-  cache_step "Same prompt after a turn with a tool" repeat_tool_turn "$NO_TOOLS" "$@" || return
+  cache_step "Same prompt after a turn with a tool" "$NO_TOOLS" "$@" || return
 
   # The control: a changed prompt must lose the cache. If it does not, the
   # checks above cannot see a lost cache either.
@@ -326,7 +315,7 @@ Log line $line: the probe wrote this line to make the conversation longer."
     kept) check UNCLEAR "Changed prompt kept the cache ($CACHE_NUMBERS), so this probe cannot see a lost cache" ;;
     *) check UNCLEAR "Changed prompt: no usable cache numbers from Claude Code" ;;
   esac
-  # Probe 1 has decided about new prompts. Here only the old behavior counts,
+  # Probe 1 has decided about new prompts. Here only the old word counts,
   # because it would mean that these flags together do not work.
   case $(followed_prompt) in
     old) check FAIL "Changed prompt: Claude followed the OLD prompt" ;;
@@ -334,10 +323,23 @@ Log line $line: the probe wrote this line to make the conversation longer."
   esac
 }
 
+# One cache miss can be chance. So a round that fails runs one more time from
+# its start, and only two failed rounds fail the probe.
+probe_cache() { # probe_cache flag…
+  PROBE_RESULT=PASS
+  cache_round "$@"
+  [ "$PROBE_RESULT" = FAIL ] || return
+  echo
+  echo "   One lost cache can be chance. The same round again:"
+  PROBE_RESULT=PASS
+  cache_round "$@"
+}
+
 # ---- Probe 3: does Claude write the two blocks?
 
-# One spoken block, up to its first closing tag, as the server reads it.
-SPOKEN_BLOCK='<spoken>((?!</?spoken>)[\s\S])*</spoken>'
+# One spoken block with text in it, up to its first closing tag, as the server
+# reads it.
+SPOKEN_BLOCK='<spoken>(?!\s*</spoken>)((?!</?spoken>)[\s\S])*</spoken>'
 
 reply_matches() { # reply_matches 'regular expression'
   printf '%s' "$REPLY" | jq -e -R -s --arg pattern "$1" 'test($pattern)' >/dev/null
@@ -349,7 +351,7 @@ print_reply() {
 }
 
 check_two_blocks() { # check_two_blocks "case"
-  if ! reply_matches "^\\s*$SPOKEN_BLOCK\\s*<screen>[\\s\\S]*</screen>"; then
+  if ! reply_matches "^\\s*$SPOKEN_BLOCK\\s*<screen>(?!\\s*</screen>)[\\s\\S]*</screen>"; then
     check FAIL "$1: not <spoken> first and <screen> right after it"
     print_reply
     return
@@ -402,7 +404,6 @@ if [ "$PROMPT_RESULT" = PASS ]; then
   echo
   echo "== Probe 2: does the same prompt still read the cache?"
   echo "   flags: ${TURN_FLAGS[*]}"
-  PROBE_RESULT=PASS
   probe_cache "${TURN_FLAGS[@]}"
   CACHE_RESULT=$PROBE_RESULT
 fi
@@ -411,7 +412,6 @@ if [ "$CACHE_RESULT" = FAIL ]; then
   echo
   echo "== Probe 2 again, with one more flag"
   echo "   flags: ${TURN_FLAGS[*]}"
-  PROBE_RESULT=PASS
   probe_cache "${TURN_FLAGS[@]}"
   CACHE_RESULT=$PROBE_RESULT
 fi
