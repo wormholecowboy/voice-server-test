@@ -1,7 +1,7 @@
 # Two-Channels Implementation Plan: Voice and Screen, Add a Repo, Debug Tab, Replay, Follow-up
 
 **PRD Reference:** `../prd-two-channels.md` (R1-R47, G1-G8)
-**Status:** Written 2026-12-26 and reviewed the same day (`../reviews/two-channels-plan-review.md`, T1-T24, U1-U8, W1-W2, X1-X3 and Y1-Y3). No code is written. Brian decided Q1-Q3 (below). Q4-Q6 wait for him.
+**Status:** Written 2026-12-26 and reviewed the same day (`../reviews/two-channels-plan-review.md`, T1-T24, U1-U8, W1-W2, X1-X3 and Y1-Y3). No code is written. Brian decided Q1-Q7 (below). No question is open.
 **Base:** `main` at `b0757c8`. All Go, web and integration tests pass there (checked 2026-12-26, Linux, fake tools).
 
 ## Overview
@@ -65,26 +65,41 @@ Each turn also passes `--system-prompt-snapshot off`, so a new prompt reaches op
 2. **Refuse it.**
 3. **Treat it as any other repo.**
 
-### Q4 🟡 (Minor, review T19): Must another worktree of the server also give the own-code warning?
+### Q4 (decided: choice 1, review T19): Must another worktree of the server also give the own-code warning?
 
-**The problem:** R28b compares only the server's working folder. If the server runs from `voice-server-test/fm3snv`, an add of `voice-server-test/main` gives no warning. It is the same project, but a change there does not touch the server that runs now.
+**Decision:** Brian 2026-12-26: "Take 1 for all four". R28b in the PRD says this.
 
-1. **Warn there too, when both folders share one git store (suggested).**
-2. **Keep R28b as it is.**
+**The problem:** the first R28b compared only the server's working folder. If the server runs from `voice-server-test/fm3snv`, an add of `voice-server-test/main` gave no warning.
 
-### Q5 🟡 (Minor, review T24): What shows when a follow-up has no sound?
+1. **Warn there too, when both folders share one git store (chosen).**
+2. **Keep the first R28b.**
+
+### Q5 (decided: choice 1, review T24): What shows when a follow-up has no sound?
+
+**Decision:** Brian 2026-12-26: "Take 1 for all four". The new R41a in the PRD says this.
 
 **The problem:** the answer to a follow-up is voice only. If Kokoro fails, the main tab shows no answer.
 
-1. **Show the spoken text in the note line (suggested, and the default).**
+1. **Show the spoken text in the note line (chosen).**
 2. **Show "No audio. The answer is in the Debug tab."**
 
-### Q6 🟡 (Minor, review T18): What happens to added repos when `browse_roots` is empty?
+### Q6 (decided: choice 1, review T18): What happens to added repos when `browse_roots` is empty?
+
+**Decision:** Brian 2026-12-26: "Take 1 for all four". The new R25a in the PRD says this.
 
 **The problem:** an empty list hides the plus button (D12). R27e also checks at each turn that an added repo is in a root, so each added repo then stops with an error.
 
-1. **Keep it, and say so in the README and in the error text (suggested, and the default).**
+1. **Keep it, and say so in the README and in the error text (chosen).**
 2. **Add a second key that hides only the button.**
+
+### Q7 (decided: choice 1): Must the add warning also name settings that let tools run without asking?
+
+**Decision:** Brian 2026-12-26: "Take 1 for all four". R28a in the PRD says this. Task 17 has the list of settings.
+
+**The problem:** the first R28a named only hooks and `.mcp.json`. A repo's `.claude/settings.json` can also let tools run without asking.
+
+1. **Name them in the warning (chosen).**
+2. **Leave them out.**
 
 ## Where the code does not match the PRD
 
@@ -115,7 +130,7 @@ The PRD leaves these open. Each has a default here, and Brian can change any of 
 - **D9 (same audio file):** When a turn has no clip before the final message, `screenAudio` is the same file as `audio`.
 - **D10 (bad `repos.json`):** Before the first add, the server copies a bad file to `repos.json.bad`, so a typing mistake never deletes the list.
 - **D11 (hand edits):** An add reads `repos.json` again before it writes, so it keeps a change that Brian made by hand.
-- **D12 (browse off):** `"browse_roots": []` turns the plus button off. A root that does not exist is not listed, and `doctor` warns about it.
+- **D12 (browse off):** `"browse_roots": []` turns the plus button off and stops the repos of `repos.json` (R25a, Q6). A root that does not exist is not listed, and `doctor` warns about it.
 - **D13 (confirm):** The confirm sends back the warnings that the app showed. If the folder has a new warning by then, the server asks again.
 - **D14 (timing limit):** G5 passes when the mean `firstAudio` of turns 1-4 over 2 runs is at most 10 % over the "before" run. The first run on 2026-12-19 was 2 times slower in every stage for an unknown reason. Repeat a run like that, and do not count it.
 
@@ -397,7 +412,7 @@ Part 2, the main tab:
 
 ### Task 13: Follow-up Turns on the Server
 
-**ID:** `tc-task13` · **Complexity:** M · **PRD:** R15c, R40a, R41-R44b, R46a · **Blocked By:** Tasks 3, 5, 7
+**ID:** `tc-task13` · **Complexity:** M · **PRD:** R15c, R40a, R41, R42-R44b, R46a · **Blocked By:** Tasks 3, 5, 7
 
 **Implementation Details:**
 - UPDATE (`readTurnForm`): fields `followUp` (`1` or absent) and `screenRunId` (the turn id pattern, at most 64 characters). One without the other gives 400.
@@ -416,25 +431,26 @@ Part 2, the main tab:
 
 ### Task 14: Follow-up Button
 
-**ID:** `tc-task14` · **Complexity:** M · **PRD:** R15c, R18b, R40, R40a, R40b, R41, R45, R47 · **Blocked By:** Tasks 11-13
+**ID:** `tc-task14` · **Complexity:** M · **PRD:** R15c, R18b, R40, R40a, R40b, R41, R41a, R45, R47 · **Blocked By:** Tasks 11-13
 
 **Implementation Details:**
 - UPDATE (`web/app.js`): `startPress` gets `{followUp, screenRunId}`. The id is the one of the screen at the press, so a later back or forward does not change it. Both hold buttons use one set-up function (`touchstart`, `contextmenu` and the pointer events) and one shared CSS class with the touch rules of `#talk` (`touch-action`, `user-select`, `-webkit-touch-callout`). Without these rules, a small finger move on the iPhone starts a scroll and ends the recording early.
 - UPDATE: `startPress` gets the pressed button for the pointer capture, the label and the color. Today it always uses the talk button.
 - IMPLEMENT: the button is off while a turn of this repo runs (`running`, Task 11, follow-ups too), while another button or Space records, on the live view, and when no screen shows. It must not turn itself off during its own press. A disabled button gets no release event, and the recording then runs to the 2-minute limit.
 - IMPLEMENT: a follow-up has no live view and never moves the position. Its steps, its errors and "no speech" go to the note of its own repo, also when it is not `pending`.
+- IMPLEMENT (R41a, Q5): when a follow-up ends with no `result.audio`, or its audio does not load or play, the note of its own repo shows "No audio:" and `result.spoken`. It goes in as text, never as HTML. The full text shows, and a long one wraps. The next send in this repo clears it. A follow-up whose voice Brian stopped himself, or that D8 keeps silent, does not count as "no audio".
 - UPDATE (`web/api.js`): `sendTurn` sends the two fields.
 - UPDATE (`web/style.css`): the button that records is red. The other one is off.
 
 **Validation (G3, G8, Gate C):**
-- Web tests: hold and release of the button sends one turn; back, then follow-up sends the earlier `screenRunId`; the screen and the position stay, also after an error; steps in the note line; a follow-up in A shows no steps and no error under B's screen, and at its end only the D8 note shows there; a follow-up in A that fails after a send in B shows its error when Brian picks A again; off during a turn and a recording, also for a turn in A after a turn in B ended; Replay still plays the screen's own voice; hold Space sends a normal turn; plain mode.
+- Web tests: hold and release of the button sends one turn; back, then follow-up sends the earlier `screenRunId`; the screen and the position stay, also after an error; steps in the note line; a follow-up in A shows no steps and no error under B's screen, and at its end only the D8 note shows there; a follow-up in A that fails after a send in B shows its error when Brian picks A again; off during a turn and a recording, also for a turn in A after a turn in B ended; Replay still plays the screen's own voice; a follow-up with no audio, and one whose audio file fails to load, show the spoken text in the note of their own repo and keep the screen, and one that Brian stops does not; hold Space sends a normal turn; plain mode.
 - Gate C: Level 1-3 pass. BRIAN: 5 follow-ups in Chrome, one of them on an earlier screen.
 
 ### Stage D: Add a Repo
 
 ### Task 15: Repo Store
 
-**ID:** `tc-task15` · **Complexity:** M · **PRD:** R25, R27e, R29, R29b, R31, R31a · **Blocked By:** none
+**ID:** `tc-task15` · **Complexity:** M · **PRD:** R25, R25a, R27e, R29, R29b, R31, R31a · **Blocked By:** none
 
 **Implementation Details:**
 - UPDATE (`internal/config/config.go`): `browse_roots` (`Config.BrowseRoots`), default `~/things/myc` and `~/.dotfiles`. An empty list means off (D12). `config.example.json` gets the key.
@@ -443,11 +459,11 @@ Part 2, the main tab:
 - IMPLEMENT: one helper `samePath(a, b)` compares two folders: `EvalSymlinks` on both, then `os.SameFile`, because the macOS file system ignores case. `Load`, the duplicate check and the own-code check use it.
 - IMPLEMENT: a repo keeps its `*sync.Mutex` for the life of the server, also when a hand edit removes the entry. A new mutex would let a second turn start in a repo where a turn runs.
 - UPDATE (`internal/server`): every use of `s.cfg.Repo`, `s.cfg.Repos` and `s.locks` goes through the store: `New`, `handleNewSession`, `handleRepos`, `handleHistory`, `handleTurn`. `cmd/voiceserver/main.go` logs the store's count.
-- IMPLEMENT (`runTurn`): for a repo from `repos.json`, call `Check` before the first stage. It checks that the path is still in a root and still has `.git`. A failure ends the turn with `RUN_ERROR` and the new code `repo` (`internal/stage/stage.go`). The message has no path.
+- IMPLEMENT (`runTurn`): for a repo from `repos.json`, call `Check` before the first stage. It checks that the path is still in a root and still has `.git`. A failure ends the turn with `RUN_ERROR` and the new code `repo` (`internal/stage/stage.go`). The message has no path. With an empty `browse_roots` it says that `browse_roots` in `config.json` is empty, so added repos are off (R25a). `cmd/voiceserver/main.go` logs the same line once at start when `repos.json` has entries.
 - UPDATE (`internal/integration/harness_test.go`, `testdata/config.fake.json`): set `browse_roots`, so no test reads a real home folder. The server gets a working folder of its own, outside the test repos. Today they are inside it, so each add would get the own-code warning (R28b).
 
 **Validation (G2, G7):**
-- Integration tests: a repo from `repos.json` works after a restart; a bad file does not stop the server; an entry with an id or path from `config.json` is skipped, also through a symlink; a double entry is skipped; a deleted `.git`, and a folder changed to a symlink out of the roots, give `RUN_ERROR` with the code `repo`; a config repo outside the roots still works.
+- Integration tests: a repo from `repos.json` works after a restart; a bad file does not stop the server; an entry with an id or path from `config.json` is skipped, also through a symlink; a double entry is skipped; a deleted `.git`, and a folder changed to a symlink out of the roots, give `RUN_ERROR` with the code `repo`; an empty `browse_roots` gives the same code and a text that names `browse_roots`, and a config repo still works; a config repo outside the roots still works.
 
 ### Task 16: Browse API
 
@@ -476,16 +492,26 @@ Part 2, the main tab:
 - CREATE (`internal/repos/add.go`) and `POST /api/repos` with the body `{"root":0,"names":["x"],"confirm":[]}`, at most 8 KB. It goes through the same host, cross-site and login checks as the other routes. No CORS header.
 - IMPLEMENT: refuse a folder with no `.git` (400) and a folder that is a repo already (409). Use `samePath` for the comparison.
 - IMPLEMENT (R28a): look for `hooks` in `.claude/settings.json` and `.claude/settings.local.json`, and for `.mcp.json`. Read only a regular file, at most 1 MB, because the folder is not trusted yet: a repo can hold a symlink to `/dev/zero`. A settings file that cannot be read or parsed counts as a warning. Do these reads before the add mutex.
+- IMPLEMENT (R28a, Q7): in the same two files, look for settings that let tools run without asking. The warning names the file and the setting, not the values:
+  - `permissions.allow`, `permissions.additionalDirectories` and `enabledMcpjsonServers`, when the list is not empty.
+  - `permissions.defaultMode`, with a value other than `default`, `plan` or `dontAsk`. An unknown value counts.
+  - `enableAllProjectMcpServers: true`.
+  - `sandbox.autoAllowBashIfSandboxed: true`, or `sandbox.enabled: true` without that key ✗ (its default was not read).
+  - A value of the wrong type counts as a warning too.
+- NOTE: the Claude Code docs say that `claude -p` uses the `allow` rules of a repo's `settings.json` only after Brian trusted that folder in a terminal ✓ (docs, 2026-12-26). Hooks and `.mcp.json` servers run without that trust ✓ (docs). The warning shows in both cases, because he can trust the folder later. The server sends its own `--permission-mode`, which should win over `defaultMode` ~.
 - IMPLEMENT (R28b): warn "this is the server's own code" when the folder is, holds, or is in the server's working folder. Take that folder from `os.Getwd` at start, after `EvalSymlinks`, because `Getwd` can return a path with a symlink in it. Then compare with `samePath` on each parent folder.
+- IMPLEMENT (R28b, Q4): give the same warning when both folders share one git store. A `.git` folder is the store. A `.git` file names a folder (`gitdir: …`), and the `commondir` file in it names the store. Both can be relative paths. Read only regular files, at most 4 KB, and run no `git` command, because the folder is not trusted yet. Compare the stores with `samePath`. Find the server's store once at start, from the nearest parent of its working folder that has `.git`. With no such parent, only the folder rule applies.
 - IMPLEMENT: with warnings that `confirm` does not list, answer 200 `{"added":false,"warnings":[…]}` and change nothing (D13). Else answer 201 `{"added":true,"id":"x"}`.
 - IMPLEMENT (R30, R30a): `newID(folder, parent, taken)`. For `main` or `master` it tries the parent's id first, then goes to step 4 with the folder's own name. If the parent is outside the roots or is the home folder, the normal steps apply. An id is taken when the store, `repos.json` or `logs/<id>.jsonl` has it.
 - IMPLEMENT (R29a, D10, D11): one add mutex covers the read of the file, the checks, the write and the change of the list. It is not the RWMutex of the store, which is held only for the swap. A slow disk then does not block turns. Write a temp file with mode 0600 in `data_dir`, sync it, rename it, then swap in the new list and lock map together. The new map holds the same mutexes for the known ids.
 
 **Validation (G2, G7, Gate D part 1):**
 - Unit table for the ids: `.dotfiles`, each step of R30, a home root, a log file that exists, `main` and `master`, two `main` folders with the same parent name, and a root that is itself named `main`.
-- Integration tests: add, then a turn with no restart; add, then a restart; a duplicate through a symlink; hooks, `.mcp.json` and the server's own folder need a confirm; a new warning after the confirm asks again; a cross-site POST gets 403; the file mode is 0600; a hand edit survives; a bad file is copied to `repos.json.bad`.
+- Integration tests: add, then a turn with no restart; add, then a restart; a duplicate through a symlink; hooks, `.mcp.json`, a setting that lets tools run without asking, and the server's own folder need a confirm; a new warning after the confirm asks again; a cross-site POST gets 403; the file mode is 0600; a hand edit survives; a bad file is copied to `repos.json.bad`.
 - The bad paths of Task 16 are one shared table. Run it against the POST too: `..`, `/`, NUL, a symlink out of a root, `myc2`, and a folder without `.git`.
 - Warning cases: `settings.local.json`, a file that is not valid JSON, a file over 1 MB, a symlink to `/dev/zero`, a folder with the name `settings.json`, and a folder that is, holds, or is in the server's folder, also when the server was started through a symlink.
+- Settings cases (Q7): each setting of the list in `settings.json`, and `permissions.allow` in `settings.local.json`, gives its warning. An empty `allow`, only `deny` rules, `defaultMode: "plan"` and a file with only `model` give none. No response holds a value of the settings.
+- Worktree cases (Q4): the server runs from one worktree. An add of another worktree and of the main checkout gives the own-code warning. A separate clone and a `.git` file that names a missing folder do not. The test makes the worktrees with `git worktree add`.
 - Lock test: a turn runs in repo A, an add of repo B, then a second turn in A still gets 409.
 - Race test: 20 adds during turns and history reads, with `go test -race`. A second server binary is built with `-race` too, as now.
 
@@ -495,14 +521,14 @@ Part 2, the main tab:
 
 **Implementation Details:**
 - CREATE (`web/addrepo.js`): a `<dialog>` with the folder list, a back row, and an Add button on each folder with `.git`. A folder that is a repo already shows "added". `more: true` shows "More folders are not shown".
-- IMPLEMENT: the warning step names each warning and has "Add anyway" and "Cancel".
+- IMPLEMENT: the warning step names each warning (hooks, `.mcp.json`, each setting with its file, own code) and has "Add anyway" and "Cancel".
 - IMPLEMENT: after an add, load the repo list again, pick the new repo and close the sheet.
 - UPDATE (`web/api.js`): `browse(root, names)` and `addRepo(root, names, confirm)`. Folder names go in as query values and JSON, never into a path string.
 - IMPLEMENT: the sheet shows the server's own error text. `errorText` turns each 409 into "Still working on the last one", which is wrong here.
 - IMPLEMENT: while the sheet is open, the Space handler returns before `preventDefault`, so Space still presses the buttons of the sheet and does not record. The plus button is off while Brian records, and hidden when there are no roots.
 
 **Validation (G3, Gate D):**
-- Web tests: open, go down, go back, add, warn, confirm, cancel, a folder that is a repo already (409), an empty root list, Space on a button of the sheet, a folder name with `<img onerror>`.
+- Web tests: open, go down, go back, add, warn (each kind of warning shows its name), confirm, cancel, a folder that is a repo already (409), an empty root list, Space on a button of the sheet, a folder name with `<img onerror>`.
 - Gate D: Level 1-3 pass. BRIAN: add one real repo and `~/.dotfiles`, and talk to each.
 
 ### Stage E: Finish
@@ -512,8 +538,8 @@ Part 2, the main tab:
 **ID:** `tc-task19` · **Complexity:** S · **Blocked By:** Tasks 1-18
 
 **Implementation Details:**
-- UPDATE (`internal/doctor/doctor.go`): WARN for a browse root that does not exist and for a bad `repos.json`. Check each repo of `repos.json` like a config repo.
-- UPDATE: `README.md` (tabs, screen, Replay, follow-up, plus button, `browse_roots`, `repos.json` and how to remove a repo, the macOS folder permission), `docs/plan/main.md`, `.mem/`.
+- UPDATE (`internal/doctor/doctor.go`): WARN for a browse root that does not exist, for a bad `repos.json`, and for an empty `browse_roots` when `repos.json` has entries. Check each repo of `repos.json` like a config repo.
+- UPDATE: `README.md` (tabs, screen, Replay, follow-up, plus button, `browse_roots` and what an empty list does to added repos (R25a), the add warnings, `repos.json` and how to remove a repo, the macOS folder permission), `docs/plan/main.md`, `.mem/`.
 
 **Validation:**
 - `go test ./internal/doctor/`. A person who did not build this follows the README part on `repos.json`.
@@ -569,7 +595,7 @@ Part 2, the main tab:
 | R22 | 1, 3 | Gate 0, G4 |
 | R23 | 18 | G3 |
 | R24 | 16, 18 | G3 |
-| R25 | 15 | G7 |
+| R25, R25a | 15 | G7 |
 | R26 | 16, 18 | G2 |
 | R26a | 16 | G7 |
 | R27 | 16 | G2 |
@@ -597,6 +623,7 @@ Part 2, the main tab:
 | R40a | 13, 14 | G8 |
 | R40b | 14 | G8 |
 | R41 | 5, 13, 14 | G3 |
+| R41a | 14 | G8 |
 | R42 | 13 | G7 |
 | R43 | 1, 3, 13 | Gate 0, G7 |
 | R43a | 1, 3, 4, 13 | Gate 0, G7 |

@@ -27,13 +27,13 @@ Count: 0C/0H/11M 13L/0N (pass 1: 6M 4L, pass 2: 4M 6L, pass 3: 1M 3L).
 | T15 | 2 | low | 13 | The note `new session` can have more text after it. | Fixed: Tasks 4, 13 |
 | T16 | 2 | low | 16 | `os.ReadDir` gives no partial list; the time limit covers too little. | Fixed: Task 16 |
 | T17 | 2 | low | 15, 17 | Paths are compared in different forms; double entries in `repos.json`. | Fixed: Tasks 15, 17 |
-| T18 | 2 | low | 15 | An empty `browse_roots` also stops the added repos. | Waits for Brian (Q6) |
-| T19 | 2 | low | 17 | Another worktree of the server gives no own-code warning. | Waits for Brian (Q4) |
+| T18 | 2 | low | 15 | An empty `browse_roots` also stops the added repos. | Fixed: R25a, Tasks 15, 19 (Q6, Brian: choice 1) |
+| T19 | 2 | low | 17 | Another worktree of the server gives no own-code warning. | Fixed: R28b, Task 17 (Q4, Brian: choice 1) |
 | T20 | 2 | low | 2 | `<screen>` in a spoken sentence cuts the voice. | Fixed: D2, Task 2 |
 | T21 | 3 | medium | 2, 4 | A line before the first tag makes the voice read the tags. | Fixed: Tasks 2, 4 |
 | T22 | 3 | low | 17 | The bad paths are not tested on the add API. | Fixed: Task 17 |
 | T23 | 3 | low | 8, map | R4-R6, R9 and R10 had no real check. | Fixed: Task 8, map |
-| T24 | 3 | low | 14 | A follow-up with no sound shows no answer. | Waits for Brian (Q5) |
+| T24 | 3 | low | 14 | A follow-up with no sound shows no answer. | Fixed: R41a, Task 14 (Q5, Brian: choice 1) |
 
 ## Round 2 (fix review, 1 pass, new subagent)
 
@@ -91,6 +91,6 @@ Count: 0C/0H/0M 3L/0N. Only low, so the review stops. All fixed in the plan.
 
 Pattern: rounds 2 to 4 each found one medium in Task 11, always about two turns at the same time in `web/app.js`. The app follows only the newest send. Task 11 now has two parts, and the turn tracking comes first.
 
-Open, for Brian: T19 (Q4), T24 (Q5), T18 (Q6). The plan has the options and a suggestion for each.
+Closed 2026-12-26: Brian took choice 1 for T19 (Q4), T24 (Q5) and T18 (Q6): "Take 1 for all four". Nothing is open. These edits came after round 5 and had no review round of their own.
 
-Not counted, because P17 is locked: the add warning covers hooks and `.mcp.json`. A repo's `.claude/settings.json` can also hold rules that allow tools, and the add gives no warning for them.
+Not counted, because P17 was locked: the add warning covered hooks and `.mcp.json`, but not settings that let tools run without asking. Brian's fourth pick closes this too: R28a and Task 17 now cover them (Q7).

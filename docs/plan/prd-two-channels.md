@@ -2,7 +2,7 @@
 
 2026-12-26 · Brian Gildea
 
-Status: reviewed (4 rounds: P1-P24, V1-V20, W1-W15, X1-X8, `docs/plan/reviews/prd-two-channels-review.md`). P16 decided (R44b). P17 decided (R28a). Nothing is open.
+Status: reviewed (4 rounds: P1-P24, V1-V20, W1-W15, X1-X8, `docs/plan/reviews/prd-two-channels-review.md`). P16 decided (R44b). P17 decided (R28a). The plan review added R25a and R41a and widened R28a and R28b (2026-12-26). Nothing is open.
 
 ## Goal
 
@@ -88,6 +88,7 @@ Why markdown and not HTML (Q16): HTML from Claude could carry an injected script
 - R23. The repo bar gets a plus button.
 - R24. The plus button opens a folder browser. The server lists the folders, because the iPhone file picker shows only files on the phone.
 - R25. Config gets `browse_roots`. Default: `~/things/myc` and `~/.dotfiles`.
+- R25a. An empty `browse_roots` turns the plus button off. The repos in `repos.json` then stop working too, because R27e finds no root for them. The README and the error text say why (Brian 2026-12-26: "Take 1 for all four").
 - R26. The browser shows folder names only, no files and no `.git`. It marks each folder that has `.git` (a folder or a worktree file). A browse root itself can be added if it has `.git` (P2).
 - R26a. Browse is a GET with no side effects. It lists one level per request: at most 500 folders, sorted, with a "more not shown" flag, and a time limit of 2 s (P22, P23). When the time limit ends, it returns the names listed so far with the flag set (V17).
 
@@ -101,8 +102,8 @@ Why markdown and not HTML (Q16): HTML from Claude could carry an injected script
 
 **Add**
 - R28. The server refuses a folder without `.git`, and a folder that is already a repo. It compares the `filepath.EvalSymlinks` results of both paths (V16).
-- R28a. Before the add, the server checks the folder for hooks in `.claude/settings.json` or `.claude/settings.local.json`, and for a `.mcp.json` file. If it finds any, the add API reports them, and the app shows a warning that names them. Brian must confirm before the server adds the repo (P17, Brian 2026-12-26).
-- R28b. The app may add the server's own code. The server compares the folder with its own working folder: the same folder, a folder above it or a folder in it counts. The add API then reports "this is the server's own code" with the R28a warnings, and Brian must confirm (Brian 2026-12-26: "Yes, with a warning").
+- R28a. Before the add, the server checks the folder for hooks in `.claude/settings.json` or `.claude/settings.local.json`, and for a `.mcp.json` file. It also looks in both settings files for settings that let tools run without asking, for example `permissions.allow` (Brian 2026-12-26: "Take 1 for all four"). If it finds any, the add API reports them, and the app shows a warning that names them. Brian must confirm before the server adds the repo (P17, Brian 2026-12-26).
+- R28b. The app may add the server's own code. The server compares the folder with its own working folder: the same folder, a folder above it or a folder in it counts. Each worktree that shares the server's git store counts too (Brian 2026-12-26: "Take 1 for all four"). The add API then reports "this is the server's own code" with the R28a warnings, and Brian must confirm (Brian 2026-12-26: "Yes, with a warning").
 - R29. The server saves an added repo in `repos.json` in `data_dir` (`~/.voice-server/repos.json`). It does not rewrite `config.json`.
 - R29a. One mutex covers the id check, the path check, the file write and the change to the repo list. The server writes a temp file, syncs it, renames it, and sets mode 0600 (P20).
 - R29b. On load, the server logs and skips a bad `repos.json`, and each entry whose id or path is also in `config.json`. `config.json` wins. A bad `repos.json` never stops the server from starting.
@@ -145,6 +146,7 @@ Why markdown and not HTML (Q16): HTML from Claude could carry an injected script
 - R40a. A follow-up is `POST /api/turn` with `followUp=1` and `screenRunId=<runId>` of the screen that shows (P8).
 - R40b. The Follow-up button is off while a turn for this repo runs, and while a recording is in progress. The server already refuses a second turn on a repo with 409.
 - R41. The answer is voice only. The screen stays the same, and no new screen goes into back and forward.
+- R41a. If a follow-up has no audio, the note line shows the spoken text (Brian 2026-12-26: "Take 1 for all four").
 - R42. The follow-up uses the same Claude session as the other turns of this repo, so Claude knows the conversation.
 - R43. For a follow-up, the system prompt asks for `<spoken>` only, no `<screen>`. Claude can still use tools.
 - R43a. One system prompt covers normal turns and follow-ups. The server puts the mark `[follow-up]` in front of the message through a field in `agent.Opts`, and the prompt says that a message with this mark gets `<spoken>` only. A second system prompt does not work, because a resumed Claude conversation keeps its first one (Brian 2026-12-26: "Mark the message"). A screen block in a follow-up reply goes only to the debug tab (P14).
@@ -171,7 +173,7 @@ Why markdown and not HTML (Q16): HTML from Claude could carry an injected script
 - G4. Real Claude check: Brian runs 10 typical prompts. Each reply has both blocks, the Status line comes first, the screen has at most 8 bullets, tables have at most 4 columns, and the spoken text shares no full sentence with the screen.
 - G5. Timing: the first audio is not slower than in the perf baseline (`docs/plan/benchmarks/perf-device.md`).
 - G6. Brian's check on the laptop in Chrome, then on the iPhone, Replay included.
-- G7. Go integration tests: the add API reports hooks, `.mcp.json` and the server's own code, and adds only after a confirm (R28a, R28b); the plain mode `screen` field, screens after a reload, old log lines, an added repo after a restart (from `repos.json`), and `screenAudio` with only the final message's audio (R38a-R38d). Also (V7):
+- G7. Go integration tests: the add API reports hooks, `.mcp.json`, settings that let tools run without asking, and the server's own code (also another worktree of it), and adds only after a confirm (R28a, R28b); the plain mode `screen` field, screens after a reload, old log lines, an added repo after a restart (from `repos.json`), and `screenAudio` with only the final message's audio (R38a-R38d). Also (V7):
   - A bad `repos.json`, and an entry whose id or path is also in `config.json` (R29b).
   - Ids: `.dotfiles` gives `dotfiles`, a `main` folder gives its parent's id, each collision step, and an old log file (R30, R30a).
   - The path check at each turn (R27e), and the browse cap, flag and time limit (R26a).
@@ -181,17 +183,17 @@ Why markdown and not HTML (Q16): HTML from Claude could carry an injected script
   - Browse and add refuse names with `/` or NUL (R27a). No response holds an absolute path (R27d).
   - `repos.json` is written by temp file and rename, with mode 0600 (R29a).
   - The 50-screen cap with many other lines in the log (R15a).
-  - A failed path check at a turn gives `RUN_ERROR` (R27e).
+  - A failed path check at a turn gives `RUN_ERROR` (R27e). With an empty `browse_roots`, the error text names that setting (R25a).
   - The screen join fails, then a restart: Replay still works (R38d).
   - A failed follow-up after a reload is not a screen (R46a, R15c).
   - A follow-up with a bad or unknown `screenRunId` gets 400 (R44a).
   - The added screen text comes from the log, stops at 8 KB on a whole character, and cannot close the quote when it holds `>>>` (R44b).
   - A home-folder root gets the id `home` (R30).
-- G8. Web tests: Replay of expired audio, back then follow-up (the request carries the earlier `screenRunId`), and a follow-up marked in the debug tab. Also: Replay is off while recording and stops other audio (R39a), Follow-up is off during a turn (R40b), a tentative screen in a pre-tool message gives way to the steps list (R20a), a no-screen turn restores the screen (R15d), plain mode shows "Working…" (R18a), and Replay is off with no `screenAudio` (R38e).
+- G8. Web tests: Replay of expired audio, back then follow-up (the request carries the earlier `screenRunId`), and a follow-up marked in the debug tab. Also: Replay is off while recording and stops other audio (R39a), Follow-up is off during a turn (R40b), a tentative screen in a pre-tool message gives way to the steps list (R20a), a no-screen turn restores the screen (R15d), plain mode shows "Working…" (R18a), Replay is off with no `screenAudio` (R38e), and a follow-up with no audio shows its spoken text in the note line (R41a).
 
 ## Risks
 
 - ~ A longer system prompt and a screen block make each turn a bit slower. G5 checks this.
 - ~ Claude may not follow the section order every time. R11, R17a and R17b keep the app usable when it does not.
 - The folder browser shows folder names in the roots to each allowed login. R27 limits it to the roots, and R27d keeps absolute paths out.
-- Each added repo gives Claude edit rights there (`acceptEdits`). Hooks and MCP servers in a repo, and shell files in `~/.dotfiles`, can run code. R28a warns about hooks and MCP servers before the add (P17).
+- Each added repo gives Claude edit rights there (`acceptEdits`). Hooks and MCP servers in a repo, and shell files in `~/.dotfiles`, can run code. R28a warns about hooks, MCP servers and settings that let tools run without asking, before the add (P17). The check runs only at the add. A setting that comes into the repo later gives no warning.
