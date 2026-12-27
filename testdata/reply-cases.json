@@ -1,0 +1,338 @@
+[
+  {
+    "name": "both blocks",
+    "raw": "<spoken>Two tests fail. The names are on screen.</spoken>\n<screen>\n[failed] 2 of 40 tests fail\n\n## Facts\n- ✓ `TestA` fails\n</screen>",
+    "spoken": "Two tests fail. The names are on screen.",
+    "screen": "\n[failed] 2 of 40 tests fail\n\n## Facts\n- ✓ `TestA` fails\n",
+    "other": ""
+  },
+  {
+    "name": "both blocks with no space between them",
+    "raw": "<spoken>Done.</spoken><screen>[done] Built</screen>",
+    "spoken": "Done.",
+    "screen": "[done] Built",
+    "other": ""
+  },
+  {
+    "name": "whitespace before the first tag and a line break at the end",
+    "raw": "  \n<spoken>Done.</spoken>\n\n<screen>[done] Built</screen>\n",
+    "spoken": "Done.",
+    "screen": "[done] Built",
+    "other": ""
+  },
+  {
+    "name": "no blocks",
+    "raw": "Just an answer.",
+    "spoken": "",
+    "screen": "",
+    "other": "Just an answer."
+  },
+  {
+    "name": "empty message",
+    "raw": "",
+    "spoken": "",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "only whitespace",
+    "raw": "   ",
+    "spoken": "",
+    "screen": "",
+    "other": "   "
+  },
+  {
+    "name": "only spoken",
+    "raw": "<spoken>Let me check the config files.</spoken>",
+    "spoken": "Let me check the config files.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "spoken, then other text",
+    "raw": "<spoken>Short answer.</spoken>\n\nThe full answer.",
+    "spoken": "Short answer.",
+    "screen": "",
+    "other": "The full answer."
+  },
+  {
+    "name": "only screen",
+    "raw": "<screen>[info] Nothing changed</screen>",
+    "spoken": "",
+    "screen": "[info] Nothing changed",
+    "other": ""
+  },
+  {
+    "name": "reversed order",
+    "raw": "<screen>[done] Built</screen>\n<spoken>It is built.</spoken>",
+    "spoken": "",
+    "screen": "[done] Built",
+    "other": "<spoken>It is built.</spoken>"
+  },
+  {
+    "name": "empty blocks",
+    "raw": "<spoken></spoken><screen></screen>",
+    "spoken": "",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "unclosed spoken",
+    "raw": "<spoken>Cut off mid </spok",
+    "spoken": "Cut off mid </spok",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "unclosed screen",
+    "raw": "<spoken>Done.</spoken>\n<screen>[done] Built\n- ✓ one </scr",
+    "spoken": "Done.",
+    "screen": "[done] Built\n- ✓ one </scr",
+    "other": ""
+  },
+  {
+    "name": "message ends inside the screen tag",
+    "raw": "<spoken>Done.</spoken>\n<scr",
+    "spoken": "Done.",
+    "screen": "",
+    "other": "<scr"
+  },
+  {
+    "name": "screen on a new line closes an open spoken block",
+    "raw": "<spoken>Two tests fail.\n<screen>\n[failed] 2 tests\n</screen>",
+    "spoken": "Two tests fail.\n",
+    "screen": "\n[failed] 2 tests\n",
+    "other": ""
+  },
+  {
+    "name": "indented screen after a blank line closes an open spoken block",
+    "raw": "<spoken>Two tests fail.\r\n\r\n \t<screen>[failed] 2 tests</screen>",
+    "spoken": "Two tests fail.\r\n\r\n",
+    "screen": "[failed] 2 tests",
+    "other": ""
+  },
+  {
+    "name": "screen in the middle of a spoken line is spoken",
+    "raw": "<spoken>The app reads <screen> as a tag.\nThat is all.</spoken>\n<screen>[info] Tag</screen>",
+    "spoken": "The app reads <screen> as a tag.\nThat is all.",
+    "screen": "[info] Tag",
+    "other": ""
+  },
+  {
+    "name": "screen on the line of the spoken tag is spoken",
+    "raw": "<spoken><screen> is the tag for the main tab.</spoken>",
+    "spoken": "<screen> is the tag for the main tab.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a new spoken line that only looks like the screen tag",
+    "raw": "<spoken>One.\n  <scream> two.</spoken>",
+    "spoken": "One.\n  <scream> two.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "text before the first tag",
+    "raw": "Here it is: <spoken>Done.</spoken><screen>[done]</screen>",
+    "spoken": "",
+    "screen": "",
+    "other": "Here it is: <spoken>Done.</spoken><screen>[done]</screen>"
+  },
+  {
+    "name": "a tag that ends at character 40",
+    "raw": "                                <spoken>In.</spoken>",
+    "spoken": "In.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a tag that ends at character 41",
+    "raw": "                                 <spoken>Out.</spoken>",
+    "spoken": "",
+    "screen": "",
+    "other": "                                 <spoken>Out.</spoken>"
+  },
+  {
+    "name": "a screen tag that ends at character 40",
+    "raw": "                                <screen>[info] In</screen>",
+    "spoken": "",
+    "screen": "[info] In",
+    "other": ""
+  },
+  {
+    "name": "a screen tag that ends at character 41",
+    "raw": "                                 <screen>[info] Out</screen>",
+    "spoken": "",
+    "screen": "",
+    "other": "                                 <screen>[info] Out</screen>"
+  },
+  {
+    "name": "a start that only looks like a tag",
+    "raw": "<spoil>x",
+    "spoken": "",
+    "screen": "",
+    "other": "<spoil>x"
+  },
+  {
+    "name": "text between the blocks",
+    "raw": "<spoken>Done.</spoken> See below. <screen>[done]</screen>",
+    "spoken": "Done.",
+    "screen": "",
+    "other": "See below. <screen>[done]</screen>"
+  },
+  {
+    "name": "a second spoken block",
+    "raw": "<spoken>One.</spoken> Then <spoken>two</spoken>.",
+    "spoken": "One.",
+    "screen": "",
+    "other": "Then <spoken>two</spoken>."
+  },
+  {
+    "name": "a second screen",
+    "raw": "<screen>[info] One</screen><screen>[info] Two</screen>",
+    "spoken": "",
+    "screen": "[info] One",
+    "other": "<screen>[info] Two</screen>"
+  },
+  {
+    "name": "text after the screen",
+    "raw": "<spoken>Done.</spoken><screen>[done]</screen>\n\nMore text.\n",
+    "spoken": "Done.",
+    "screen": "[done]",
+    "other": "More text.\n"
+  },
+  {
+    "name": "spoken inside the screen",
+    "raw": "<screen>[info] Tags\n<spoken>x</spoken>\n</screen>",
+    "spoken": "",
+    "screen": "[info] Tags\n<spoken>x</spoken>\n",
+    "other": ""
+  },
+  {
+    "name": "screen tag inside the screen",
+    "raw": "<screen>[info] <screen> is a tag</screen>",
+    "spoken": "",
+    "screen": "[info] <screen> is a tag",
+    "other": ""
+  },
+  {
+    "name": "screen end in inline code",
+    "raw": "<screen>[info] `</screen>` ends it\n- two</screen>",
+    "spoken": "",
+    "screen": "[info] `</screen>` ends it\n- two",
+    "other": ""
+  },
+  {
+    "name": "screen end between two code spans",
+    "raw": "<screen>`a` </screen> `b`</screen>",
+    "spoken": "",
+    "screen": "`a` ",
+    "other": "`b`</screen>"
+  },
+  {
+    "name": "inline code at the start of a line",
+    "raw": "<screen>`a` and ``</screen>\n- x",
+    "spoken": "",
+    "screen": "`a` and ``",
+    "other": "- x"
+  },
+  {
+    "name": "screen end in a fence",
+    "raw": "<screen>[info] Shape\n```html\n<screen>x</screen>\n```\n- two\n</screen>",
+    "spoken": "",
+    "screen": "[info] Shape\n```html\n<screen>x</screen>\n```\n- two\n",
+    "other": ""
+  },
+  {
+    "name": "screen end right after a closing fence",
+    "raw": "<screen>```\ncode\n```</screen>Rest",
+    "spoken": "",
+    "screen": "```\ncode\n```",
+    "other": "Rest"
+  },
+  {
+    "name": "the marks of a closing fence do not pair with a later backtick",
+    "raw": "<screen>```\ncode\n```</screen>Rest `x`",
+    "spoken": "",
+    "screen": "```\ncode\n```",
+    "other": "Rest `x`"
+  },
+  {
+    "name": "backticks in a fence do not count",
+    "raw": "<screen>```\necho `date\n```\n[info]</screen>",
+    "spoken": "",
+    "screen": "```\necho `date\n```\n[info]",
+    "other": ""
+  },
+  {
+    "name": "a fence mark in the middle of a line is no fence",
+    "raw": "<screen>- use ```` here\n</screen>Rest",
+    "spoken": "",
+    "screen": "- use ```` here\n",
+    "other": "Rest"
+  },
+  {
+    "name": "two backticks at a line start are no fence",
+    "raw": "<screen>``\n</screen>Rest",
+    "spoken": "",
+    "screen": "``\n",
+    "other": "Rest"
+  },
+  {
+    "name": "screen end after a stray backtick, then a line break",
+    "raw": "<screen>[info] a ` b</screen>\nRest ` here",
+    "spoken": "",
+    "screen": "[info] a ` b",
+    "other": "Rest ` here"
+  },
+  {
+    "name": "screen end after a stray backtick, then the message end",
+    "raw": "<screen>[info] a ` b</screen> Rest",
+    "spoken": "",
+    "screen": "[info] a ` b",
+    "other": "Rest"
+  },
+  {
+    "name": "a stray backtick does not reach the next line",
+    "raw": "<screen>[info] a ` b\n- c</screen>Rest",
+    "spoken": "",
+    "screen": "[info] a ` b\n- c",
+    "other": "Rest"
+  },
+  {
+    "name": "a stray backtick does not pair on the next line",
+    "raw": "<screen>[info] a ` b\n- c</screen>Rest `x",
+    "spoken": "",
+    "screen": "[info] a ` b\n- c",
+    "other": "Rest `x"
+  },
+  {
+    "name": "two screen ends after a stray backtick",
+    "raw": "<screen>` a</screen> b</screen>\nc",
+    "spoken": "",
+    "screen": "` a",
+    "other": "b</screen>\nc"
+  },
+  {
+    "name": "screen end in an unclosed fence",
+    "raw": "<screen>[info] Shape\n```\ncode\n</screen>\n",
+    "spoken": "",
+    "screen": "[info] Shape\n```\ncode\n</screen>\n",
+    "other": ""
+  },
+  {
+    "name": "characters of more than one byte",
+    "raw": "<spoken>Café “ok” — 日本 🎉</spoken><screen>[done] ✓ é 🎉</screen>\n✗ é",
+    "spoken": "Café “ok” — 日本 🎉",
+    "screen": "[done] ✓ é 🎉",
+    "other": "✗ é"
+  },
+  {
+    "name": "closing tags that only look right",
+    "raw": "<spoken>a </spokes> b</spoken><screen>c </screens> </ d</screen>",
+    "spoken": "a </spokes> b",
+    "screen": "c </screens> </ d",
+    "other": ""
+  }
+]

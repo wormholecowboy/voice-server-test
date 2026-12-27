@@ -1,5 +1,3 @@
-// Package speech picks the spoken part out of Claude's replies and cuts
-// it into sentences for TTS, both while the reply streams in.
 package speech
 
 import "strings"
@@ -7,8 +5,6 @@ import "strings"
 const (
 	openTag  = "<spoken>"
 	closeTag = "</spoken>"
-	// maxLead is how far into a message the opening tag may end.
-	maxLead = 40
 )
 
 type spokenState int
@@ -103,15 +99,4 @@ func Split(text string) (spoken, display string) {
 	a, b := s.Write(text)
 	c, d := s.Close()
 	return a + c, b + d
-}
-
-// partialSuffix returns the length of the longest proper suffix of s that
-// is a prefix of tag.
-func partialSuffix(s, tag string) int {
-	for n := min(len(tag)-1, len(s)); n > 0; n-- {
-		if strings.HasSuffix(s, tag[:n]) {
-			return n
-		}
-	}
-	return 0
 }
