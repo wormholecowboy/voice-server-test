@@ -23,7 +23,7 @@ Count: 0C/2H/12M 8L/2N.
 | P13 | 1 | low | R35/R36 | "New conversation" is in the header now; its new place was not clear. | Fixed: R35, R36 |
 | P14 | 1 | low | R22/R43 | One const prompt; the follow-up needs a second one picked per turn. | Fixed: R43a |
 | P15 | 1 | low | R37/R39 | How the app knows audio expired, and Replay during recording, not said. | Fixed: R39, R39a |
-| P16 | 2 | medium | R44 | Screen text sent back as the user's words turns tool output into user instructions. | Waits for Brian |
+| P16 | 2 | medium | R44 | Screen text sent back as the user's words turns tool output into user instructions. | Fixed: R44b (Brian: choice 1, quoted data from the log, 8 KB cap) |
 | P17 | 2 | medium | R31 | One tap gives `acceptEdits` to forks and dotfiles; hooks and MCP servers may run commands. | Fixed: R28a (Brian: choice 1, warn and confirm) |
 | P18 | 2 | medium | R27 | Input form not set; absolute paths leak; a string prefix lets `~/things/myc2` pass. | Fixed: R27a-R27d |
 | P19 | 2 | low | R27/R29 | A folder swapped for a symlink after the add. | Fixed: R27e |
@@ -106,4 +106,4 @@ Count: 0C/0H/0M 6L/2N. Only low and nit, so the review stops. All fixed in the P
 | R3 | 0C/0H/2M 11L/2N |
 | R4 | 0C/0H/0M 6L/2N |
 
-Open: P16 waits for Brian.
+Open: nothing. Brian decided P16 on 2026-12-26 (R44b).
