@@ -11,6 +11,7 @@
 - [claude] Real claude 2.1.323 still prints a `result` line after SIGINT, with `is_error` and subtype `error_during_execution`. The parser counts it as a failed turn.
 
 ## gotchas
+- [pwa] web/app.js follows only the newest send (`pending`). An earlier turn in another repo gets no catch-up, timeout or resume. Two-channels Task 11 part 1 fixes this (plan review W1, X1).
 - [claude] Claude Code records the system prompt on a conversation's first request. `--resume` reuses it and ignores a new `--append-system-prompt` until a compact or a new conversation. `--system-prompt-snapshot off` (2.1.257+) makes the new text count, but a changed prompt reads the whole conversation again without the cache. Source: CLI reference and `claude --help` 2.1.358, 2026-12-26; not tested on the mini.
 - [pwa] Chrome keeps its own mic choice; it can differ from the macOS default. A virtual input (BlackHole) sends pure zeros: the server logs maxVolumeDb -91 and "no speech". Check with a getUserMedia snippet in the tab console (track label).
 - [pwa] A Continuity iPhone mic made getUserMedia take 4-5 s on the laptop and pinged the phone. Words before "Recording" shows are lost.
@@ -65,7 +66,7 @@
 - [perf] Device results → docs/plan/benchmarks/phase1.md (2 runs), perf-device.md (server baseline), phase3-device.md (§2 recordings, §3 Kokoro).
 - [plan] Voice-to-repos plan → docs/plan/main.md
 - [plan] Implementation plans → docs/plan/impl/phase1-impl.md, phase2-impl.md, phase3-impl.md
-- [plan] Two-channels PRD (F1 voice + screen, F2 add repo, F3 debug tab, F4 replay, F5 follow-up; R1-R47 + sub-ids, G1-G8) → docs/plan/prd-two-channels.md; review (4 rounds, P/V/W/X) → docs/plan/reviews/prd-two-channels-review.md; implementation plan (20 tasks, stages 0 and A-E, map of every R and G to a task) → docs/plan/impl/two-channels-impl.md
+- [plan] Two-channels PRD (F1 voice + screen, F2 add repo, F3 debug tab, F4 replay, F5 follow-up; R1-R47 + sub-ids, G1-G8) → docs/plan/prd-two-channels.md; review (4 rounds, P/V/W/X) → docs/plan/reviews/prd-two-channels-review.md; implementation plan (20 tasks, stages 0 and A-E, map of every R and G to a task) → docs/plan/impl/two-channels-impl.md; plan review (5 rounds, T/U/W/X/Y) → docs/plan/reviews/two-channels-plan-review.md
 - [plan] Phase 2 plan review (P10-P14 resolved, all suggested options) → docs/plan/reviews/phase2-review.md
 - [pwa] iPhone app (PWA) lives in web/, embedded in the binary; Mac mini + iPhone steps and results → docs/plan/benchmarks/phase2-device.md
 - [perf] Performance plan (F1-F12 from the 2026-12-19 review, Tasks 1-17, stages A-F) → docs/plan/impl/perf-impl.md; device steps and tables → docs/plan/benchmarks/perf-device.md; plan review (R1-R32, J1-J6) → docs/plan/reviews/perf-plan-review.md
