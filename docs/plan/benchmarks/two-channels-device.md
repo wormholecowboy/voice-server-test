@@ -1,8 +1,8 @@
 # Two channels: steps and results with real Claude
 
-**Status:** Gate 0 and the "before" timing are not run yet. Plan: `../impl/two-channels-impl.md`.
+**Status:** Gate 0 passed on 2026-12-27, on the M2 laptop. The "before" timing is not run yet. Plan: `../impl/two-channels-impl.md`.
 
-Run all of this on the mini, in a normal terminal window. Do the steps in this order. Steps 1 and 2 are Gate 0. Step 3 gives the numbers that Gate E compares with (G5). Task 3 must wait for Gate 0.
+Run the steps in a normal terminal window. Steps 1 and 2 are Gate 0. They can run on the mini or on the laptop. Step 3 runs on the mini only. It gives the numbers that Gate E compares with (G5).
 
 ## 1. Get the branch
 
@@ -38,23 +38,137 @@ cd ~/things/myc/voice-server-test/stage-a
 - `UNCLEAR` means that the numbers or the answers do not prove anything. Run the probe one more time.
 - Read the 4 replies of probe 3 too. Does the voice text sound right, and is the screen easy to scan? A line with "Look:" names a small problem that does not fail the gate.
 
-Paste the full output here:
+Output of Brian's run on the M2 laptop (home folder written as `~`):
 
 ```text
-(not run yet)
+Prompt probe, 2026-12-27 20:50
+claude: 2.1.352 (Claude Code) (/opt/homebrew/bin/claude, from ~/.voice-server/config.json)
+
+== Probe 1: does a new prompt count in an open conversation?
+  … call 1: start-default
+  … call 2: resume-default
+        Without the flag, Claude must give the old word, MAPLE. It said: MAPLE
+  … call 3: start-default
+  … call 4: resume-off
+PASS    Flag only on the resume: Claude followed the NEW prompt
+  … call 5: start-off
+  … call 6: resume-off
+PASS    Flag on both turns: Claude followed the NEW prompt
+model: claude-opus-5-5
+
+== Probe 2: does the same prompt still read the cache?
+   flags: --system-prompt-snapshot off
+  … call 7: cache-start
+  … call 8: cache-step
+PASS    Same prompt: 48794 tokens from the cache, 0 read again
+  … call 9: cache-step
+PASS    Same prompt after a file edit: 49503 tokens from the cache, 0 read again
+  … call 10: cache-step
+PASS    Same prompt after a commit: 49570 tokens from the cache, 0 read again
+  … call 11: cache-step
+PASS    Same prompt, turn with a tool: 49634 tokens from the cache, 0 read again
+  … call 12: cache-step
+PASS    Same prompt after a turn with a tool: 50017 tokens from the cache, 0 read again
+  … call 13: cache-changed
+PASS    Changed prompt loses the cache, as expected: 11460 tokens from the cache, 38927 read again
+        Changed prompt: Claude must give the new word, CEDAR. It said: CEDAR
+
+== Probe 3: does Claude write the two blocks?
+  … call 14: ask-purpose
+PASS    Question 1: <spoken>, then <screen>
+    | <spoken>This is a small command-line notes tool in Python that saves short notes to a text file. Be careful with one thing: adding a note deletes all the notes that are already there. The details are on screen.</spoken>
+    | 
+    | <screen>
+    | [info] notes-app is a small Python command-line tool that saves notes to a text file.
+    | 
+    | ## Facts
+    | - ✓ `python3 notes.py add "text"` writes a note to `notes.txt`.
+    | - ✓ Any other command, for example `python3 notes.py list`, prints each note with a number.
+    | - ✓ The repo has 3 files: `README.md`, `notes.py` (20 lines) and `notes.txt` (4 notes).
+    | - ✓ **Bug:** `add` opens the file in `"w"` mode (`notes.py:7`). This deletes all old notes, so only the new note stays.
+    | - ✓ The numbers start at 0, not 1 (`notes.py:13`).
+    | - ~ If you run it with no argument, it crashes with `IndexError` (`notes.py:17`).
+    | - ✓ The repo has no tests.
+    | 
+    | ## Next
+    | If you want, I can fix the overwrite bug with append mode (`"a"`).
+    | </screen>
+
+  … call 15: ask-bug
+PASS    Question 2: <spoken>, then <screen>
+    | <spoken>Yes. The add function opens the notes file in write mode, so each new note erases all the old notes. I didn't change any files. I tried to test this on a temporary copy, but the session blocked the command, so this answer comes only from reading the code.</spoken>
+    | 
+    | <screen>
+    | [info] Yes: `add` deletes all old notes each time it runs.
+    | 
+    | ## Facts
+    | - ✓ `notes.py:7` opens the file with `open(NOTES_FILE, "w")`. I read this in the code.
+    | - ~ Mode `"w"` empties the file before it writes. After `add "x"`, `notes.txt` holds only `x`.
+    | - ~ Example: 4 notes + `add "test note"` → 1 note (`test note`).
+    | - ~ The fix is mode `"a"` (append), which keeps the old lines.
+    | - ✓ I changed no files.
+    | - ✗ The runtime test did not run. The session blocked the temporary-copy test because it needed approval.
+    | 
+    | ## Next
+    | Tell me if you want the change to `"a"`. I will wait for your go before I edit the code.
+    | </screen>
+
+  … call 16: ask-database
+PASS    Question 3: <spoken>, then <screen>
+    | <spoken>I have three questions. I'll ask them one at a time. The first one matters most: does only you use the notes on one computer, or do other people or devices need them too? Pick a number on screen.</spoken>
+    | 
+    | <screen>
+    | [needs-you] I need 3 answers before I pick a database. This is the first.
+    | 
+    | ## Facts
+    | - ~ This answer decides between a local file database and a database server.
+    | - ~ Later questions: Q2 asks about extra fields (dates, tags, search). Q3 asks about moving the 4 existing notes.
+    | - ✓ I changed no files.
+    | 
+    | ## Question
+    | **Q1/3 🟠 (Important):** Who uses the notes, and where?
+    | 1. Only me, on this computer.
+    | 2. Only me, on more than one device.
+    | 3. Other people too, at the same time.
+    | 
+    | ## Next
+    | After your answer, I ask Q2.
+    | </screen>
+
+  … call 17: follow-up
+PASS    Follow-up: only <spoken>
+    | <spoken>The answer decides what kind of database fits. If only you use it on this computer, a single database file is enough, it comes with Python, and it needs no setup. If you use more devices or other people share the notes, you need a database server that all of them can reach, and that means more setup.</spoken>
+
+== Gate 0 (17 Claude calls)
+PASS    1. The new prompt counts in an open conversation
+PASS    2. The same prompt still reads the cache
+PASS    3. Claude writes the right blocks
+
+GATE 0: PASS
+Task 3 uses: --system-prompt-snapshot off
 ```
 
 | Check | Result | Notes |
 |---|---|---|
-| 1. The new prompt counts in an open conversation | | |
-| 2. The same prompt still reads the cache | | |
-| 3. Claude writes the right blocks | | |
-| Flags for Task 3 | | |
-| Claude Code version | | |
+| 1. The new prompt counts in an open conversation | PASS | Also when the conversation started without the flag, as the open ones on the mini did |
+| 2. The same prompt still reads the cache | PASS | 0 tokens read again in all 5 cases. The changed prompt read 38,927 tokens again, so the check can see a lost cache |
+| 3. Claude writes the right blocks | PASS | No "Look:" line. `reply.go` cuts the 4 replies into the right parts, with no other text |
+| Flags for Task 3 | `--system-prompt-snapshot off` | No second flag and no fallback |
+| Claude Code version | 2.1.352 | Laptop. The mini had 2.1.323 on 2026-12-19 |
+
+**Does a laptop run count?** Yes. The plan allows "mini or laptop with real Claude" for stage 0. The probe tests Claude Code and the prompt, not the speed of the Mac.
+
+**Open point:** the behavior of the flag is not tested with the Claude Code version of the mini. Before a stage A build runs on the mini, run `claude --version` there. If it is not 2.1.352 or newer, run the probe there too.
+
+**Small differences from the voice rules** (no rule of Gate 0, so watch them at Gate A):
+- Replies 2 and 3 have 4 spoken sentences. R6 asks for 1-3. All 4 replies are under 60 words (38, 49, 39 and 58).
+- The voice of reply 2 does not point to the screen (R5).
 
 ## 3. "Before" timing (G5)
 
-These two runs measure the server as it is now, on a build of `b0757c8`. Each run makes about 10 Claude turns in the `image-wormhole` conversation.
+**When:** Task 3 does not wait for these runs, because they use their own build of an old commit. Do them before a stage A build runs a turn in `image-wormhole` on the mini. After that, the new reply shape is in the conversation, and the old build is no longer a clean "before". Use the same Claude Code version for "before" and "after", and write it down.
+
+These two runs measure the server without the two-channels change, on a build of `b0757c8`. Each run makes about 10 Claude turns in the `image-wormhole` conversation.
 
 ```bash
 cd ~/things/myc/voice-server-test/stage-a
@@ -74,7 +188,7 @@ The last command must print nothing. If it prints a line, a voice server is runn
 
 Paste the last table of each run (the stream table). If one run is about 2 times slower than the other in every stage, do not count it, and run the script again (D14).
 
-Before, run 1 (date, time):
+Before, run 1 (date, time, `claude --version`):
 
 | # | convert | loudness | stt | claudeFirstLine | claudeFirstText | claudeFirstSpoken | firstAudioTTS | firstAudio | total |
 |---|---|---|---|---|---|---|---|---|---|
@@ -84,7 +198,7 @@ Before, run 1 (date, time):
 | 4 | | | | | | | | | |
 | 5 | | | | | | | | | |
 
-Before, run 2 (date, time):
+Before, run 2 (date, time, `claude --version`):
 
 | # | convert | loudness | stt | claudeFirstLine | claudeFirstText | claudeFirstSpoken | firstAudioTTS | firstAudio | total |
 |---|---|---|---|---|---|---|---|---|---|

@@ -9,10 +9,11 @@
 - [stt] Warm whisper small.en: 0.8-1.2 s for a short memo.
 - [perf] Peak RSS in a timing run: whisper-cli 836 MB, Kokoro 595 MB, voiceserver 17 MB.
 - [claude] Real claude 2.1.323 still prints a `result` line after SIGINT, with `is_error` and subtype `error_during_execution`. The parser counts it as a failed turn.
+- [claude] The usage in a `result` line adds up all requests of a turn. For the cache numbers of one request, read the usage of each `assistant` line in stream-json (real Claude 2.1.352 gives them).
 
 ## gotchas
 - [pwa] web/app.js follows only the newest send (`pending`). An earlier turn in another repo gets no catch-up, timeout or resume. Two-channels Task 11 part 1 fixes this (plan review W1, X1).
-- [claude] Claude Code records the system prompt on a conversation's first request. `--resume` reuses it and ignores a new `--append-system-prompt` until a compact or a new conversation. `--system-prompt-snapshot off` (2.1.257+) makes the new text count, but a changed prompt reads the whole conversation again without the cache. Source: CLI reference and `claude --help` 2.1.358, 2026-12-26; not tested on the mini.
+- [claude] Claude Code records the system prompt on a conversation's first request. `--resume` reuses it and ignores a new `--append-system-prompt` until a compact or a new conversation. `--system-prompt-snapshot off` (2.1.257+) makes the new text count, but a changed prompt reads the whole conversation again without the cache. Source: CLI reference and `claude --help` 2.1.358. Tested with real Claude 2.1.352 on the laptop, 2026-12-27 (Gate 0): with `off`, the new text counts on a resume, and the same text keeps the whole cache after a file edit, a commit and a tool turn. Not tested with the version on the mini.
 - [pwa] Chrome keeps its own mic choice; it can differ from the macOS default. A virtual input (BlackHole) sends pure zeros: the server logs maxVolumeDb -91 and "no speech". Check with a getUserMedia snippet in the tab console (track label).
 - [pwa] A Continuity iPhone mic made getUserMedia take 4-5 s on the laptop and pinged the phone. Words before "Recording" shows are lost.
 - [test] Claude-in-Chrome tabs could not open the mic: getUserMedia never resolved there, even with permission granted. Test mic code in the user's own tab.

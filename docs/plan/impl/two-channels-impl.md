@@ -1,7 +1,7 @@
 # Two-Channels Implementation Plan: Voice and Screen, Add a Repo, Debug Tab, Replay, Follow-up
 
 **PRD Reference:** `../prd-two-channels.md` (R1-R47, G1-G8)
-**Status:** Written 2026-12-26 and reviewed the same day (`../reviews/two-channels-plan-review.md`, T1-T24, U1-U8, W1-W2, X1-X3 and Y1-Y3). Tasks 1 and 2 are built and code reviewed (2026-12-27, `../reviews/two-channels-tasks-1-2-code-review.md`). Gate 0 waits for Brian's run on the mini (`../benchmarks/two-channels-device.md`). Brian decided Q1-Q7 (below). No question is open.
+**Status:** Written 2026-12-26 and reviewed the same day (`../reviews/two-channels-plan-review.md`, T1-T24, U1-U8, W1-W2, X1-X3 and Y1-Y3). Tasks 1 and 2 are built and code reviewed (2026-12-27, `../reviews/two-channels-tasks-1-2-code-review.md`). Gate 0 passed on 2026-12-27 with real Claude 2.1.352 on the laptop (`../benchmarks/two-channels-device.md`): Task 3 uses only `--system-prompt-snapshot off`. The "before" timing runs on the mini are open and do not block Task 3. Brian decided Q1-Q7 (below). No question is open.
 **Base:** `main` at `b0757c8`. All Go, web and integration tests pass there (checked 2026-12-26, Linux, fake tools).
 
 ## Overview
@@ -36,7 +36,7 @@ A reply gets two parts: a voice part and a screen part. The app shows one screen
 - ✓ This server resumes one conversation per repo (`turnlog.LastSession`), so nearly every turn is a resume.
 - ✓ `--system-prompt-snapshot off` makes Claude Code use the new text. It exists from version 2.1.257, and `doctor` already asks for 2.1.290.
 - ✓ A changed system prompt makes Claude read the whole conversation again without the cache. That turn is slower and uses more of the plan ([prompt caching](https://code.claude.com/docs/en/prompt-caching)).
-- ✗ Nobody has tested this on the mini. Task 1 does.
+- ✓ Real Claude 2.1.352 does this (Gate 0, laptop, 2026-12-27). ✗ Not tested with the version on the mini.
 
 **What this avoids:** the follow-up writes a screen that the server then drops, so the answer comes later. The new two-block prompt also does not reach the conversations that are open now.
 
