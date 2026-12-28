@@ -4,6 +4,7 @@
 #   FAKE_CLAUDE_ARGS_FILE  if set, each run appends its args (one per line), then each stdin
 #                          line as "STDIN:<line>", then "--END--"
 #   FAKE_CLAUDE_MODE       "error" (is_error result), "resume_fail" (fails when --resume is given),
+#                          "resume_fail_late" (the same, but only after the whole stream),
 #                          "garbage" (prints non-JSON)
 #   FAKE_CLAUDE_SESSION    session id to return (default sess-fake-1)
 #   FAKE_CLAUDE_SLEEP      seconds to sleep before answering
@@ -24,9 +25,13 @@ for a in "$@"; do
 done
 stdin=$(cat)
 if [ -n "$FAKE_CLAUDE_ARGS_FILE" ]; then
-  for a in "$@"; do printf '%s\n' "$a" >> "$FAKE_CLAUDE_ARGS_FILE"; done
-  if [ -n "$stdin" ]; then printf '%s\n' "$stdin" | sed 's/^/STDIN:/' >> "$FAKE_CLAUDE_ARGS_FILE"; fi
-  echo "--END--" >> "$FAKE_CLAUDE_ARGS_FILE"
+  # One write per run: two runs at the same time must not mix their lines.
+  record=$(
+    for a in "$@"; do printf '%s\n' "$a"; done
+    if [ -n "$stdin" ]; then printf '%s\n' "$stdin" | sed 's/^/STDIN:/'; fi
+    echo "--END--"
+  )
+  printf '%s\n' "$record" >> "$FAKE_CLAUDE_ARGS_FILE"
 fi
 if [ -n "$FAKE_CLAUDE_SLEEP" ]; then sleep "$FAKE_CLAUDE_SLEEP" >/dev/null 2>&1 & wait $!; fi
 case "$FAKE_CLAUDE_MODE" in
@@ -55,6 +60,14 @@ if [ -n "$stream" ]; then
     printf '%s\n' "$line"
     sleep "$delay" >/dev/null 2>&1 & wait $!
   done < "$file"
+  if [ "$FAKE_CLAUDE_MODE" = resume_fail_late ]; then
+    for a in "$@"; do
+      if [ "$a" = "--resume" ]; then
+        echo "No conversation found with session ID: gone" >&2
+        exit 1
+      fi
+    done
+  fi
   exit 0
 fi
 echo '{"type":"result","subtype":"success","is_error":false,"result":"'"${FAKE_CLAUDE_RESULT:-Fake reply about **the repo**.}"'","session_id":"'"${FAKE_CLAUDE_SESSION:-sess-fake-1}"'","total_cost_usd":0.03,"usage":{"input_tokens":120,"output_tokens":30,"cache_read_input_tokens":1000,"cache_creation_input_tokens":50}}'

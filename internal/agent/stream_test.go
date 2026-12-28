@@ -416,6 +416,25 @@ func TestStreamResumeRetry(t *testing.T) {
 	}
 }
 
+// Once Claude has said something, the turn does not run again: Brian would
+// hear it twice, and an edit could be made twice.
+func TestStreamNoRetryAfterText(t *testing.T) {
+	o, argsFile := streamOpts(t, testdata("claude-stream-text.jsonl"))
+	t.Setenv("FAKE_CLAUDE_MODE", "resume_fail_late")
+	o.SessionID = "gone"
+	c := &capture{}
+	_, err := AskStream(context.Background(), o, "t_1", c.emit, c.speak)
+	if stage.Of(err) != stage.Claude || !strings.Contains(err.Error(), "No conversation found") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(calls(t, argsFile)); n != 1 {
+		t.Errorf("claude ran %d times, want 1", n)
+	}
+	if !reflect.DeepEqual(c.said, []string{"Hello from the fake stream.", "It has two spoken sentences."}) {
+		t.Errorf("said %q", c.said)
+	}
+}
+
 func TestStreamErrorResult(t *testing.T) {
 	o, _ := streamOpts(t, testdata("claude-stream-text.jsonl"))
 	t.Setenv("FAKE_CLAUDE_MODE", "error")

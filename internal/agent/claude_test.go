@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -226,7 +227,32 @@ var bothModes = map[string]func(Opts) error{
 	},
 }
 
-// An open conversation keeps its first system prompt unless each turn
+// checkArgs compares all arguments of a run made with setup's Opts. An exact
+// list also finds a missing or repeated flag, and a message passed as an argument.
+func checkArgs(t *testing.T, run []string, mode, session string) {
+	t.Helper()
+	want := []string{"-p", "--output-format", "json"}
+	if mode == "stream" {
+		want = []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
+	}
+	want = append(want, "--permission-prompts", "none")
+	if session != "" {
+		want = append(want, "--resume", session)
+	}
+	want = append(want, "--permission-mode", "acceptEdits",
+		"--system-prompt-snapshot", "off", "--append-system-prompt", SystemPrompt)
+	var got []string
+	for _, a := range run {
+		if !strings.HasPrefix(a, "STDIN:") {
+			got = append(got, a)
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("claude arguments\n got %q\nwant %q", got, want)
+	}
+}
+
+// An open conversation keeps its first system prompt unless the resumed turn
 // passes --system-prompt-snapshot off.
 func TestSystemPromptReachesEveryTurn(t *testing.T) {
 	for mode, askTurn := range bothModes {
@@ -238,21 +264,15 @@ func TestSystemPromptReachesEveryTurn(t *testing.T) {
 				if err := askTurn(o); err != nil {
 					t.Fatal(err)
 				}
-				args := calls(t, argsFile)[0]
-				if v, _ := flag(args, "--resume"); v != session {
-					t.Errorf("--resume = %q, want %q", v, session)
-				}
-				if v, _ := flag(args, "--system-prompt-snapshot"); v != "off" {
-					t.Errorf("--system-prompt-snapshot = %q", v)
-				}
-				if v, _ := flag(args, "--append-system-prompt"); v != SystemPrompt {
-					t.Errorf("--append-system-prompt = %q", v)
-				}
-				if contains(args, "--exclude-dynamic-system-prompt-sections") {
-					t.Error("Gate 0 did not ask for --exclude-dynamic-system-prompt-sections")
-				}
+				checkArgs(t, calls(t, argsFile)[0], mode, session)
 			})
 		}
+	}
+}
+
+func TestJoinLines(t *testing.T) {
+	if got := joinLines("one\ntwo\nthree\n"); got != "one two three" {
+		t.Errorf("got %q", got)
 	}
 }
 
@@ -265,6 +285,13 @@ func TestSystemPromptIsOneLine(t *testing.T) {
 	}
 	if strings.TrimSpace(SystemPrompt) != SystemPrompt || strings.Contains(SystemPrompt, "  ") {
 		t.Errorf("the lines are not joined with one space: %q", SystemPrompt)
+	}
+}
+
+// The code and the prompt must use the same mark.
+func TestSystemPromptNamesTheFollowUpMark(t *testing.T) {
+	if !strings.Contains(SystemPrompt, followUpMark) {
+		t.Errorf("the system prompt does not name %s", followUpMark)
 	}
 }
 
@@ -294,10 +321,10 @@ func TestFollowUpMark(t *testing.T) {
 					if in := stdinOf(args); in != want {
 						t.Errorf("call %d: stdin = %q, want %q", i+1, in, want)
 					}
-					if v, _ := flag(args, "--append-system-prompt"); v != SystemPrompt {
-						t.Errorf("call %d: --append-system-prompt = %q", i+1, v)
-					}
 				}
+				// Only the message differs between the two kinds of turn.
+				checkArgs(t, runs[0], mode, "gone")
+				checkArgs(t, runs[1], mode, "")
 			})
 		}
 	}

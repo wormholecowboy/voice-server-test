@@ -21,8 +21,9 @@ var systemPromptText string
 
 // SystemPrompt is appended to Claude Code's own system prompt for every
 // turn: streaming or not, follow-up or not. It asks for a voice block and a
-// screen block. It is system-prompt.txt as one line, so it stays a single
-// argument everywhere; scripts/prompt-probe.sh joins the file the same way.
+// screen block. Do not change it at run time. It is system-prompt.txt as one
+// line, because the fake Claude of the tests logs one argument per line;
+// scripts/prompt-probe.sh joins the file the same way.
 var SystemPrompt = joinLines(systemPromptText)
 
 func joinLines(text string) string {
@@ -123,7 +124,9 @@ func buildArgs(o Opts, format string, extra ...string) []string {
 		args = append(args, "--allowedTools", o.AllowedTools)
 	}
 	// Without "off", a resumed conversation keeps the system prompt of its
-	// first turn, so a new SystemPrompt never reaches the open ones.
+	// first turn until a compact, so a new SystemPrompt does not reach the open
+	// ones. The cost: the first turn after a change of SystemPrompt reads the
+	// whole conversation again without the cache.
 	return append(args, "--system-prompt-snapshot", "off", "--append-system-prompt", SystemPrompt)
 }
 

@@ -190,8 +190,9 @@ func TestPromptProbe(t *testing.T) {
 
 // checkProbeCalls checks that each claude run was in the temp repo and had
 // the probe's flags, that no message was an argument, and that all runs after
-// probe 1 (6 runs) had the exact prompt that the server sends. The flags are kept in step with
-// agent.StreamArgs by hand.
+// probe 1 (6 runs) had a prompt that starts with the one the server sends
+// (probe 2 adds a code word). The flags are kept in step with agent.StreamArgs
+// by hand; the probe leaves out --include-partial-messages.
 func checkProbeCalls(t *testing.T, run probeRun) {
 	t.Helper()
 	const probeFlags = "-p --output-format stream-json --verbose --permission-prompts none --permission-mode acceptEdits "

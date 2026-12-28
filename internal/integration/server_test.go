@@ -460,8 +460,12 @@ func TestServerScripted(t *testing.T) {
 
 	// Runs last: it checks every turn that the subtests above made.
 	s.run(t, "system prompt of every turn", func(t *testing.T) {
+		runs := s.claudeRuns()
+		if len(runs) == 0 {
+			t.Skip("no earlier subtest ran a turn")
+		}
 		var plain, stream, resumed int
-		for i, run := range s.claudeRuns() {
+		for i, run := range runs {
 			if has(run, "--output-format", "stream-json") {
 				stream++
 			} else {
