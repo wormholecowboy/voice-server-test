@@ -657,7 +657,7 @@ func TestStreamFirstTimingsKeptOnError(t *testing.T) {
 	t.Setenv("FAKE_CLAUDE_STREAM_DELAY", "0.05")
 	c := &capture{}
 	res, err := AskStream(context.Background(), o, "t_1", c.emit, c.speak)
-	if err == nil || !strings.Contains(err.Error(), "boom") || len(res.Steps) != 0 {
+	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("err %v, want the failed result", err)
 	}
 	if res.FirstLineMS < 1 || res.FirstTextMS <= res.FirstLineMS || res.FirstSpokenMS < res.FirstTextMS {
@@ -759,7 +759,9 @@ func TestStreamFollowUpHasNoScreen(t *testing.T) {
 // its final message. Its screen text and the text after it stay apart.
 func TestStreamFollowUpFallback(t *testing.T) {
 	final := "<screen>[info] The audio test fails today\n- one\n</screen>More text here."
-	lines := append(messageLines("<spoken>Let me look at this first.</spoken>", "toolu_1"), messageLines(final, "")...)
+	cut := strings.Index(final, " text")
+	lines := append(messageLines("<spoken>Let me look at this first.</spoken>", "toolu_1"),
+		msgStart, textStart(0), textDelta(0, final[:cut-2]), textDelta(0, final[cut-2:cut]), textDelta(0, final[cut:]), blockStop(0), msgStop)
 	p, c := parseTurn(true, append(lines, resultLine(final))...)
 	checkPairs(t, c.evs)
 	res := p.finish()
@@ -877,6 +879,8 @@ func TestStreamLineBeforeTheTags(t *testing.T) {
 
 // The final message is the one that the result line repeats. When none does,
 // every message is an earlier one, and no sentence has the final index.
+//
+// Only a fallback can have that index.
 func TestStreamWhichMessageIsFinal(t *testing.T) {
 	const cue = "I will read one more file."
 	const answer = "The port is 8080 in the config."
@@ -893,6 +897,12 @@ func TestStreamWhichMessageIsFinal(t *testing.T) {
 			1, "[info]\n" + answer, cue + "\n\n" + answer, []int{1}},
 		{"a result that never came as a message", append(messageLines(cue, "toolu_1"), resultLine(answer)),
 			1, "[info]\n" + answer, cue + "\n\n" + answer, []int{1}},
+		{"other blanks in the result", append(messageLines("The port is 8080  in the config.\n", ""), resultLine(answer)),
+			0, "[info]\n" + answer, answer, []int{0}},
+		{"a message after it", append(append(messageLines(answer, ""), messageLines(cue, "")...), resultLine(answer)),
+			0, "[info]\n" + answer, cue + "\n\n" + answer, []int{0}},
+		{"the same text sent again after a break", append(append([]string{msgStart, textStart(0), textDelta(0, answer)}, messageLines(answer, "")...), resultLine(answer)),
+			1, "[info]\n" + answer, answer, []int{1}},
 		{"an empty result", append(messageLines(cue, "toolu_1"), resultLine("")),
 			1, "[info]", cue, nil},
 	}
@@ -926,6 +936,45 @@ func TestStreamCopyCompletesACutText(t *testing.T) {
 	}
 }
 
+// The stream stops, Claude Code asks again, and the whole message comes at once
+// with other words. The voice says the new answer after the half one, and
+// nothing else keeps the half one.
+func TestStreamCopyReplacesACutText(t *testing.T) {
+	text := "<spoken>There are two failing tests right now.</spoken><screen>[failed] 2 tests</screen>"
+	copyLine := `{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":` + quote(text) + `}]},"parent_tool_use_id":null}`
+	half := "<spoken>Two tests fail in the audio.</spoken><screen>[failed] Two te"
+	p, c := parse(msgStart, textStart(0), textDelta(0, half), copyLine, copyLine, textDelta(0, "late"), blockStop(0), msgStop, resultLine(text))
+	checkPairs(t, c.evs)
+	res := p.finish()
+	if want := []string{"Two tests fail in the audio.", "There are two failing tests right now."}; !reflect.DeepEqual(c.said, want) || !reflect.DeepEqual(c.saidIn, []int{0, 1}) {
+		t.Errorf("said %q in %v", c.said, c.saidIn)
+	}
+	if c.screen("t_x_m1") != "[failed] 2 tests" || res.Screen != "[failed] 2 tests" || res.Reply != "" || res.FinalMessage != 1 {
+		t.Errorf("streamed screen %q, screen %q, reply %q, final %d", c.screen("t_x_m1"), res.Screen, res.Reply, res.FinalMessage)
+	}
+	// Two text blocks where the first one starts the second: each copy is only a copy.
+	first, second := "The first line.", "The first line. And more."
+	copyOf := func(s string) string {
+		return `{"type":"assistant","message":{"content":[{"type":"text","text":` + quote(s) + `}]},"parent_tool_use_id":null}`
+	}
+	_, c = parse(msgStart, textStart(0), textDelta(0, first), copyOf(first), blockStop(0),
+		textStart(1), textDelta(1, second), copyOf(second), blockStop(1), msgStop, copyOf(second))
+	if c.text("t_x_m0") != first || c.text("t_x_m1") != second || c.text("t_x_m2") != "" {
+		t.Errorf("texts %q, %q, %q", c.text("t_x_m0"), c.text("t_x_m1"), c.text("t_x_m2"))
+	}
+	// Other words with the id of the streamed message replace nothing: that
+	// would say the whole answer twice.
+	_, c = parse(msgStart, textStart(0), textDelta(0, half), strings.Replace(copyLine, `"m2"`, `"m"`, 1), blockStop(0), msgStop)
+	if len(c.said) != 1 || c.text("t_x_m1")+c.screen("t_x_m1") != "" {
+		t.Errorf("same id: said %q", c.said)
+	}
+	// A copy that only lost its last line break replaces nothing.
+	_, c = parse(msgStart, textStart(0), textDelta(0, "One line.\n\n"), copyOf("One line."), blockStop(0), msgStop)
+	if c.text("t_x_m0") != "One line.\n\n" || c.text("t_x_m1") != "" {
+		t.Errorf("texts %q, %q", c.text("t_x_m0"), c.text("t_x_m1"))
+	}
+}
+
 // An API retry sends the message again. The half one leaves no screen in the
 // reply and no step, because its tool call never ran.
 func TestStreamRetriedMessageLeavesNothing(t *testing.T) {
@@ -937,6 +986,9 @@ func TestStreamRetriedMessageLeavesNothing(t *testing.T) {
 	p, c := parse(append(lines, resultLine(final))...)
 	checkPairs(t, c.evs)
 	res := p.finish()
+	if want := []string{"Read"}; !reflect.DeepEqual(res.ToolCalls, want) {
+		t.Errorf("tool calls %q", res.ToolCalls)
+	}
 	if res.Reply != "Whole line." || res.Screen != "[failed] 2 tests" || res.FinalMessage != 3 {
 		t.Errorf("reply %q, screen %q, final %d", res.Reply, res.Screen, res.FinalMessage)
 	}

@@ -59,7 +59,7 @@ func StatusLine(screen string) (token, text string, ok bool) {
 	line, _, _ := strings.Cut(strings.TrimSpace(screen), "\n")
 	for _, token := range statusTokens {
 		if text, found := strings.CutPrefix(line, token); found {
-			return token, strings.TrimSpace(strings.TrimPrefix(text, ":")), true
+			return token, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), ":")), true
 		}
 	}
 	return "", "", false
@@ -78,7 +78,8 @@ func FallbackSpoken(screen, other string) []string {
 			return sentences
 		}
 	}
-	for _, text := range []string{screen, other} {
+	// Headings say nothing ("Facts"), unless there is nothing else.
+	for _, text := range []string{dropHeadings(screen), dropHeadings(other), screen, other} {
 		if sentences := speakable(text); len(sentences) > 0 {
 			return sentences[:min(len(sentences), maxFallbackSentences)]
 		}
@@ -99,31 +100,60 @@ func removerOf(texts []string) *strings.Replacer {
 }
 
 var (
-	headingLine = regexp.MustCompile(`^#{1,6}(?:\s|$)`)
+	headingLine = regexp.MustCompile(`^(?:#{2,6}|#(?:\s|$))\s*`)
 	listMarker  = regexp.MustCompile(`^(?:[-*+]|\d+[.)])\s+`)
 	tableRule   = regexp.MustCompile(`^[-:|\s]+$`)
 )
 
+// dropHeadings removes the heading lines, but not a Status line that was
+// written as a heading.
+func dropHeadings(markdown string) string {
+	var kept []string
+	for _, line := range strings.Split(markdown, "\n") {
+		mark := headingLine.FindString(strings.TrimSpace(line))
+		_, _, isStatus := StatusLine(strings.TrimSpace(line)[len(mark):])
+		if mark == "" || isStatus {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
 // speakable cuts Markdown into sentences for the voice, without its marks,
-// headings, status tokens, claim tags and block tags. Each table row is a
-// sentence.
+// status tokens, claim tags and block tags. Each table row is a sentence.
 func speakable(markdown string) []string {
-	var lines []string
-	for _, line := range strings.Split(dropBlockTags(markdown), "\n") {
+	lines := strings.Split(dropBlockTags(markdown), "\n")
+	isRow := tableRows(lines)
+	for i, line := range lines {
 		line = strings.TrimSpace(line)
 		marker := listMarker.FindString(line)
 		switch {
-		case headingLine.MatchString(line):
-			continue
-		case strings.HasPrefix(line, "|"):
+		case isRow[i]:
 			line = speakableRow(line)
 		case marker != "":
 			line = marker + dropInferredTag(line[len(marker):])
 		}
-		lines = append(lines, unspeakable.Replace(line))
+		lines[i] = unspeakable.Replace(line)
 	}
 	var splitter speech.Splitter
 	return append(splitter.Write(tts.SpeechText(strings.Join(lines, "\n"))), splitter.Flush()...)
+}
+
+// tableRows marks the lines that are table rows: those that start with a pipe,
+// and those with a pipe around a rule such as "--- | ---".
+func tableRows(lines []string) []bool {
+	isRow := make([]bool, len(lines))
+	for i, line := range lines {
+		isRule := tableRule.MatchString(line) && strings.Contains(line, "-") && strings.Contains(line, "|")
+		if isRule && i > 0 && strings.Contains(lines[i-1], "|") {
+			isRow[i-1] = true
+		}
+		inTable := isRule || i > 0 && isRow[i-1] && strings.Contains(line, "|")
+		if inTable || strings.HasPrefix(strings.TrimSpace(line), "|") {
+			isRow[i] = true
+		}
+	}
+	return isRow
 }
 
 // speakableRow turns a table row into its cells with commas between them. The
@@ -165,8 +195,8 @@ var blockTag = regexp.MustCompile(`</?(?:spoken|screen)>`)
 
 // opensWord and endsWord match the text before and after a word in a sentence.
 var (
-	opensWord = regexp.MustCompile(`[\s(\["'“‘]$`)
-	endsWord  = regexp.MustCompile(`^[\s)\]"'”’.,;:!?]`)
+	opensWord = regexp.MustCompile(`[\s(\["'“‘*_/]$`)
+	endsWord  = regexp.MustCompile(`^[\s)\]"'”’.,;:!?*_/]`)
 )
 
 // dropBlockTags removes the block tags from text. A tag that touches the text
@@ -180,7 +210,8 @@ func dropBlockTags(text string) string {
 		before, after := text[:at[0]], text[at[1]:]
 		kept.WriteString(text[from:at[0]])
 		from = at[1]
-		inCode := strings.HasSuffix(before, "`") || strings.HasPrefix(after, "`")
+		line := before[strings.LastIndexByte(before, '\n')+1:]
+		inCode := strings.Count(line, "`")%2 == 1
 		inSentence := opensWord.MatchString(before) && endsWord.MatchString(after)
 		if !inCode && !inSentence {
 			kept.WriteString("\n")

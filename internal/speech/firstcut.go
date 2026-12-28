@@ -31,7 +31,7 @@ var (
 	linkSpan       = regexp.MustCompile(`\[[^\]]+\]\([^)]*\)`)
 	// A rest that starts like a list item, quote or heading would lose
 	// that start to SpeechText's line-start rules (code review A3).
-	lineMarker = regexp.MustCompile(`^(?:\d+[.)]\s|[-*+]\s|>|#)`)
+	lineMarker = regexp.MustCompile(`^(?:\d+[.)]\s|[-*+]\s|>|#(?:[#\s]|$))`)
 )
 
 // CutFirst cuts a long first sentence at its first clause break that is

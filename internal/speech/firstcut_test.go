@@ -29,6 +29,12 @@ func TestCutFirst(t *testing.T) {
 		{"a break that leaves a stub stays whole",
 			"The turn handler reads the whole upload before it answers and then runs the whole pipeline, I think.",
 			"The turn handler reads the whole upload before it answers and then runs the whole pipeline, I think.", "", false},
+		{"a number sign after the break is no heading",
+			"I looked at the open issues in the repo for a while: #123 is still broken and it needs a fix first.",
+			"I looked at the open issues in the repo for a while:", "#123 is still broken and it needs a fix first.", true},
+		{"a heading after the break stays whole",
+			"I looked at the open issues in the repo for a while: ## Facts are still broken and need a fix.",
+			"I looked at the open issues in the repo for a while: ## Facts are still broken and need a fix.", "", false},
 		{"a decimal is not a break", "The first clip took 2,700 milliseconds on the mini because the first sentence was so long.",
 			"The first clip took 2,700 milliseconds on the mini because the first sentence was so long.", "", false},
 	}

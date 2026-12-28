@@ -37,8 +37,8 @@ type StreamResult struct {
 	Screen         string
 	ScreenFallback bool
 	// ScreenSpoken is the final message's voice text, or its fallback.
-	// FinalMessage is the index that speak got with it. No sentence has that
-	// index when the text of the result line never came as a message.
+	// FinalMessage is the index that speak got with it. When the text of the
+	// result line never came as a message, only a fallback has that index.
 	ScreenSpoken string
 	FinalMessage int
 	// ToolCalls are the main thread's tool names, in order.
@@ -85,6 +85,7 @@ type streamLine struct {
 
 type apiEvent struct {
 	Type         string        `json:"type"`
+	Message      *message      `json:"message"`
 	Index        int           `json:"index"`
 	ContentBlock *contentBlock `json:"content_block"`
 	Delta        *struct {
@@ -105,6 +106,7 @@ type contentBlock struct {
 }
 
 type message struct {
+	ID      string          `json:"id"`
 	Content json.RawMessage `json:"content"`
 }
 
@@ -143,6 +145,7 @@ type streamParser struct {
 	results   int      // counter for tool result ids
 	blocks    map[int]*block
 	inMessage bool
+	messageID string // the API's id of the streamed message
 	lastText  string // messageId of the last text block in this API message
 	tools     map[string]bool
 	toolCalls []string
@@ -209,14 +212,18 @@ func (p *streamParser) finish() StreamResult {
 // finalMessage is the index of the text message that the result line repeats.
 // When there is none, it is the index that the next message would get.
 func (p *streamParser) finalMessage() int {
-	result := strings.TrimSpace(p.result.Result)
+	result := noBlanks(p.result.Result)
 	for i := len(p.texts) - 1; i >= 0 && result != ""; i-- {
-		if strings.TrimSpace(p.texts[i].raw.String()) == result {
+		if noBlanks(p.texts[i].raw.String()) == result {
 			return i
 		}
 	}
 	return len(p.texts)
 }
+
+// noBlanks is text without its whitespace, for a comparison that a different
+// line break or space must not change.
+func noBlanks(text string) string { return strings.Join(strings.Fields(text), "") }
 
 // earlierText is the screen and the other text of each message but the one
 // with index final. Only the debug tab shows it.
@@ -286,7 +293,7 @@ func (p *streamParser) line(b []byte) {
 			return // a plain-string user message
 		}
 		if l.Type == "assistant" {
-			p.assistant(items)
+			p.assistant(m.ID, items)
 		} else {
 			p.toolResults(items)
 		}
@@ -306,6 +313,10 @@ func (p *streamParser) event(ev apiEvent) {
 		p.blocks = map[int]*block{}
 		p.lastText = ""
 		p.inMessage = true
+		p.messageID = ""
+		if ev.Message != nil {
+			p.messageID = ev.Message.ID
+		}
 	case "content_block_start":
 		cb := ev.ContentBlock
 		if cb == nil {
@@ -340,7 +351,8 @@ func (p *streamParser) event(ev apiEvent) {
 
 // assistant handles a complete assistant message. Its text normally
 // arrived as deltas already; it is used only for a block that got none.
-func (p *streamParser) assistant(items []contentBlock) {
+func (p *streamParser) assistant(id string, items []contentBlock) {
+	isAnother := id != "" && p.messageID != "" && id != p.messageID
 	for _, it := range items {
 		switch it.Type {
 		case "text":
@@ -357,6 +369,16 @@ func (p *streamParser) assistant(items []contentBlock) {
 			}); b != nil {
 				p.textDelta(b, it.Text[b.raw.Len():])
 				p.closeBlock(b)
+				continue
+			}
+			// It stopped, and Claude Code asked again: this is another message.
+			if i, b := p.replacedText(it.Text); isAnother && b != nil {
+				b.cut = true
+				p.closeBlock(b)
+				again := p.startText()
+				p.blocks[i] = again
+				p.textDelta(again, it.Text)
+				p.closeBlock(again)
 				continue
 			}
 			if p.findBlock(func(b *block) bool {
@@ -384,6 +406,20 @@ func (p *streamParser) assistant(items []contentBlock) {
 			p.closeBlock(b)
 		}
 	}
+}
+
+// replacedText finds the open text block that has started with other words
+// than its whole copy, and its key in p.blocks. The block is nil when there is none.
+func (p *streamParser) replacedText(whole string) (int, *block) {
+	for i, b := range p.blocks {
+		if !b.text || !b.open || !b.gotDelta {
+			continue
+		}
+		if !strings.HasPrefix(noBlanks(whole), noBlanks(b.raw.String())) {
+			return i, b
+		}
+	}
+	return 0, nil
 }
 
 func (p *streamParser) toolResults(items []contentBlock) {
@@ -447,7 +483,6 @@ func (p *streamParser) startTool(id, name string) *block {
 		return b
 	}
 	p.tools[id] = true
-	p.toolCalls = append(p.toolCalls, name)
 	p.send(agui.Event{Type: agui.ToolCallStart, ToolCallID: id, ToolCallName: name, ParentMessageID: p.lastText})
 	return b
 }
@@ -507,6 +542,7 @@ func (p *streamParser) closeBlock(b *block) {
 		if !b.silent {
 			p.send(agui.Event{Type: agui.ToolCallEnd, ToolCallID: b.id})
 			if !b.cut { // a cut call never ran
+				p.toolCalls = append(p.toolCalls, b.tool)
 				p.step(b)
 			}
 		}

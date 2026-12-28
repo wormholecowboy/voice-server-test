@@ -105,7 +105,7 @@ func TestArgs(t *testing.T) {
 func TestSpeechText(t *testing.T) {
 	cases := map[string]string{
 		"## Summary\nThe **main** file is `cmd/main.go`.":   "Summary. The main file is cmd/main.go.",
-		"#1 is the first issue.\n# Two\n#\n## Three":        "#1 is the first issue. Two. Three.",
+		"#1 is the first issue.\n# Two\n#\n##Three":         "#1 is the first issue. Two. Three.",
 		"Run this:\n```sh\ngo test ./...\n```\nThen check.": "Run this: Code block omitted. Then check.",
 		"See [the docs](https://example.com/x) now.":        "See the docs now.",
 		"- one\n- two\n1. three":                            "one. two. three.",

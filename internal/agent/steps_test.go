@@ -30,7 +30,7 @@ func TestStepText(t *testing.T) {
 		{"cut in a nested field", "Tool", `{"ops":[{"pattern":"nested"},{"pattern":"ne`, "Using Tool"},
 		{"cut before the value", "Read", `{"file_path"`, "Using Read"},
 		{"cut in a value of another type", "Read", `{"file_path":["/repo/x`, "Using Read"},
-		{"arguments that are no object", "Read", `["file_path"]`, "Using Read"},
+		{"arguments that are no object", "Read", `["file_path","/repo/x.go"]`, "Using Read"},
 		{"cut after the field", "Write", `{"file_path":"/repo/x.go","content":"abc`, "Writing x.go"},
 		{"cut in the content, which names the field", "Write", `{"content":"{\"file_path\": \"/no.go\"} and`, "Using Write"},
 		{"cut in the value", "Bash", `{"command":"echo \"one\" tw`, `Running echo "one" tw`},
