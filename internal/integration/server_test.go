@@ -425,6 +425,9 @@ func TestServerScripted(t *testing.T) {
 			"stream": func() agui.Event {
 				runID := s.startStream(map[string]string{"repo": "ernie", "text": "Edit the file."}, nil)
 				frames := s.openEvents(runID, "", nil).rest(30 * time.Second)
+				if len(frames) == 0 {
+					t.Fatal("stream: no events")
+				}
 				return frames[len(frames)-1].ev
 			},
 		}

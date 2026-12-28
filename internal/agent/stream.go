@@ -178,7 +178,7 @@ func (p *streamParser) run(ctx context.Context, o Opts) (StreamResult, bool, err
 		return p.timings(), false, errors.New("claude printed no result line")
 	}
 	if err := judge(runErr, p.result, p.gotResult); err != nil {
-		return p.timings(), sessionGone(runErr, o.SessionID), err
+		return p.timings(), sessionGone(runErr, p.result, o.SessionID), err
 	}
 	return p.finish(), false, nil
 }

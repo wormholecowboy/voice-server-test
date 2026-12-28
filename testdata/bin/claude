@@ -6,9 +6,12 @@
 #   FAKE_CLAUDE_MODE       "error" (is_error result), "resume_fail" (fails when --resume is given,
 #                          with the output of real Claude Code 2.1.358 for a lost conversation),
 #                          "resume_fail_late" (the same, but only after the whole stream),
+#                          "resume_fail_hang" (the same message, then it hangs),
 #                          "garbage" (prints non-JSON)
 #   FAKE_CLAUDE_ERROR      result text of mode "error" (default a lapsed login; no quotes)
-#   FAKE_CLAUDE_STDERR     if set, mode "error" prints it on stderr
+#   FAKE_CLAUDE_TURNS      num_turns of mode "error" (default 1)
+#   FAKE_CLAUDE_STDERR     if set, mode "error" prints it on stderr, and mode "resume_fail"
+#                          prints it before and after its own message
 #   FAKE_CLAUDE_SESSION    session id to return (default sess-fake-1)
 #   FAKE_CLAUDE_SLEEP      seconds to sleep before answering
 #   FAKE_CLAUDE_HOOK_LINE  if set, printed on stdout before the JSON (like a chatty repo hook)
@@ -45,7 +48,7 @@ if [ -n "$FAKE_CLAUDE_SLEEP" ]; then sleep "$FAKE_CLAUDE_SLEEP" >/dev/null 2>&1 
 case "$FAKE_CLAUDE_MODE" in
   error)
     if [ -n "$FAKE_CLAUDE_STDERR" ]; then echo "$FAKE_CLAUDE_STDERR" >&2; fi
-    echo '{"type":"result","subtype":"success","is_error":true,"result":"'"${FAKE_CLAUDE_ERROR:-Not logged in. Please run /login}"'","session_id":"sess-err","total_cost_usd":0}'
+    echo '{"type":"result","subtype":"success","is_error":true,"num_turns":'"${FAKE_CLAUDE_TURNS:-1}"',"result":"'"${FAKE_CLAUDE_ERROR:-Not logged in. Please run /login}"'","session_id":"sess-err","total_cost_usd":0}'
     exit 1
     ;;
   resume_fail)
@@ -53,9 +56,16 @@ case "$FAKE_CLAUDE_MODE" in
       if [ -n "$stream" ]; then
         echo '{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"session_id":"'"$resume"'","total_cost_usd":0,"errors":["No conversation found with session ID: '"$resume"'"]}'
       fi
+      if [ -n "$FAKE_CLAUDE_STDERR" ]; then echo "$FAKE_CLAUDE_STDERR" >&2; fi
       echo "No conversation found with session ID: $resume" >&2
+      if [ -n "$FAKE_CLAUDE_STDERR" ]; then echo "$FAKE_CLAUDE_STDERR" >&2; fi
       exit 1
     fi
+    ;;
+  resume_fail_hang)
+    echo "No conversation found with session ID: $resume" >&2
+    sleep 5 >/dev/null 2>&1 & wait $!
+    exit 1
     ;;
   garbage)
     echo "this is not json"

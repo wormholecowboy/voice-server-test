@@ -69,6 +69,7 @@ type output struct {
 	Subtype      string     `json:"subtype"`
 	IsError      bool       `json:"is_error"`
 	Result       string     `json:"result"`
+	NumTurns     int        `json:"num_turns"`
 	SessionID    string     `json:"session_id"`
 	TotalCostUSD float64    `json:"total_cost_usd"`
 	Usage        *usageJSON `json:"usage"`
@@ -98,13 +99,16 @@ func (u *usageJSON) usage() *agui.TokenUsage {
 const lostSession = "No conversation found with session ID: "
 
 // sessionGone reports that a run failed because Claude Code lost the
-// conversation sessionID. Nothing ran then, so the turn can run again in a new
-// one. Any other error may come after an edit, so the match is exact: no
-// other text about a session counts, and none in the result line.
-func sessionGone(runErr error, sessionID string) bool {
+// conversation sessionID before the turn did anything, so the turn can run
+// again in a new one. Any other error may come after an edit, so the match is
+// exact: no other text about a session counts, and none in the result line.
+func sessionGone(runErr error, out output, sessionID string) bool {
 	var re *run.Error
 	if sessionID == "" || !errors.As(runErr, &re) || re.TimedOut {
 		return false
+	}
+	if out.NumTurns > 0 {
+		return false // Claude has worked
 	}
 	return strings.Contains(re.Stderr, lostSession+sessionID)
 }
@@ -180,7 +184,7 @@ func ask(ctx context.Context, o Opts) (res Result, sessionGoneErr bool, err erro
 		return Result{}, false, fmt.Errorf("claude printed no JSON result: %v (output starts %q)", parseErr, head(stdout, 200))
 	}
 	if err := judge(runErr, out, parseErr == nil); err != nil {
-		return Result{}, sessionGone(runErr, o.SessionID), err
+		return Result{}, sessionGone(runErr, out, o.SessionID), err
 	}
 	return Result{Reply: out.Result, SessionID: out.SessionID, SessionCostUSD: out.TotalCostUSD, Usage: out.Usage.usage()}, false, nil
 }

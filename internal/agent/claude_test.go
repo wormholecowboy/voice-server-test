@@ -333,18 +333,20 @@ func TestFollowUpMark(t *testing.T) {
 // Only Claude Code's own message about this conversation starts a new one.
 // Any other error must not run the turn again: an edit could be made twice.
 func TestOtherErrorsDoNotRunTheTurnAgain(t *testing.T) {
-	cases := []struct{ name, stderr, result string }{
-		{"a tool's session on stderr", "tmux session work not found", "API Error: 529 overloaded"},
-		{"an unknown session flag on stderr", "hook: unknown option --session", "API Error: 529 overloaded"},
-		{"another conversation on stderr", "No conversation found with session ID: another", "API Error: 529 overloaded"},
-		{"a session in the result", "", "Login failed: session token not found"},
-		{"the message as Claude's own text", "", "No conversation found with session ID: sess-fake-1"},
+	cases := []struct{ name, turns, stderr, result string }{
+		{"a tool's session on stderr", "0", "tmux session work not found", "API Error: 529 overloaded"},
+		{"an unknown session flag on stderr", "0", "hook: unknown option --session", "API Error: 529 overloaded"},
+		{"another conversation on stderr", "0", "No conversation found with session ID: another", "API Error: 529 overloaded"},
+		{"the message, but Claude has worked", "1", "No conversation found with session ID: sess-fake-1", "API Error: 529 overloaded"},
+		{"a session in the result", "0", "", "Login failed: session token not found"},
+		{"the message as Claude's own text", "0", "", "No conversation found with session ID: sess-fake-1"},
 	}
 	for mode, askTurn := range bothModes {
 		for _, c := range cases {
 			t.Run(mode+" "+c.name, func(t *testing.T) {
 				o, argsFile := setup(t)
 				t.Setenv("FAKE_CLAUDE_MODE", "error")
+				t.Setenv("FAKE_CLAUDE_TURNS", c.turns)
 				t.Setenv("FAKE_CLAUDE_STDERR", c.stderr)
 				t.Setenv("FAKE_CLAUDE_ERROR", c.result)
 				o.SessionID = "sess-fake-1"
@@ -357,5 +359,43 @@ func TestOtherErrorsDoNotRunTheTurnAgain(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestLostConversationWithOtherStderrLines(t *testing.T) {
+	for mode, askTurn := range bothModes {
+		t.Run(mode, func(t *testing.T) {
+			o, argsFile := setup(t)
+			t.Setenv("FAKE_CLAUDE_MODE", "resume_fail")
+			t.Setenv("FAKE_CLAUDE_STDERR", "warning: a hook was slow")
+			t.Setenv("FAKE_CLAUDE_STREAM_DELAY", "0")
+			o.SessionID = "gone"
+			if err := askTurn(o); err != nil {
+				t.Fatal(err)
+			}
+			runs := calls(t, argsFile)
+			if len(runs) != 2 {
+				t.Fatalf("claude ran %d times, want the turn and its retry", len(runs))
+			}
+			checkArgs(t, runs[1], mode, "")
+		})
+	}
+}
+
+// A turn that hit the time limit never runs again.
+func TestNoRetryAfterTimeout(t *testing.T) {
+	for mode, askTurn := range bothModes {
+		t.Run(mode, func(t *testing.T) {
+			o, argsFile := setup(t)
+			t.Setenv("FAKE_CLAUDE_MODE", "resume_fail_hang")
+			o.SessionID = "gone"
+			o.Timeout = 400 * time.Millisecond
+			if err := askTurn(o); err == nil || !strings.Contains(err.Error(), "timed out") {
+				t.Errorf("err = %v, want a timeout", err)
+			}
+			if n := len(calls(t, argsFile)); n != 1 {
+				t.Errorf("claude ran %d times, want 1", n)
+			}
+		})
 	}
 }
