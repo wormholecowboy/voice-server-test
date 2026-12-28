@@ -79,6 +79,7 @@ func FallbackSpoken(screen, other string) []string {
 		}
 	}
 	// Headings say nothing ("Facts"), unless there is nothing else.
+	screen, other = dropBlockTags(screen), dropBlockTags(other)
 	for _, text := range []string{dropHeadings(screen), dropHeadings(other), screen, other} {
 		if sentences := speakable(text); len(sentences) > 0 {
 			return sentences[:min(len(sentences), maxFallbackSentences)]
@@ -195,8 +196,8 @@ var blockTag = regexp.MustCompile(`</?(?:spoken|screen)>`)
 
 // opensWord and endsWord match the text before and after a word in a sentence.
 var (
-	opensWord = regexp.MustCompile(`[\s(\["'“‘*_/]$`)
-	endsWord  = regexp.MustCompile(`^[\s)\]"'”’.,;:!?*_/]`)
+	opensWord = regexp.MustCompile(`[\s(\["'“‘/]$`)
+	endsWord  = regexp.MustCompile(`^[\s)\]"'”’.,;:!?/]`)
 )
 
 // dropBlockTags removes the block tags from text. A tag that touches the text
@@ -211,14 +212,20 @@ func dropBlockTags(text string) string {
 		kept.WriteString(text[from:at[0]])
 		from = at[1]
 		line := before[strings.LastIndexByte(before, '\n')+1:]
-		inCode := strings.Count(line, "`")%2 == 1
+		inCode := strings.Count(line, "`")%2 == 1 && !strings.HasPrefix(line, "```")
 		inSentence := opensWord.MatchString(before) && endsWord.MatchString(after)
-		if !inCode && !inSentence {
+		if !inCode && !inSentence && !between(before, after, "`*_") {
 			kept.WriteString("\n")
 		}
 	}
 	kept.WriteString(text[from:])
 	return kept.String()
+}
+
+// between reports whether the same one of marks ends before and starts after,
+// as in "**<screen>**".
+func between(before, after, marks string) bool {
+	return before != "" && after != "" && before[len(before)-1] == after[0] && strings.IndexByte(marks, after[0]) >= 0
 }
 
 // joinTexts puts a blank line between the texts that are not blank.

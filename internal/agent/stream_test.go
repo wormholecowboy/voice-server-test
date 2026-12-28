@@ -878,9 +878,7 @@ func TestStreamLineBeforeTheTags(t *testing.T) {
 }
 
 // The final message is the one that the result line repeats. When none does,
-// every message is an earlier one, and no sentence has the final index.
-//
-// Only a fallback can have that index.
+// every message is an earlier one, and only a fallback sentence has the final index.
 func TestStreamWhichMessageIsFinal(t *testing.T) {
 	const cue = "I will read one more file."
 	const answer = "The port is 8080 in the config."
@@ -897,7 +895,7 @@ func TestStreamWhichMessageIsFinal(t *testing.T) {
 			1, "[info]\n" + answer, cue + "\n\n" + answer, []int{1}},
 		{"a result that never came as a message", append(messageLines(cue, "toolu_1"), resultLine(answer)),
 			1, "[info]\n" + answer, cue + "\n\n" + answer, []int{1}},
-		{"other blanks in the result", append(messageLines("The port is 8080  in the config.\n", ""), resultLine(answer)),
+		{"other blanks in the result", append(messageLines("The port is 8080  in the config .\n", ""), resultLine(answer)),
 			0, "[info]\n" + answer, answer, []int{0}},
 		{"a message after it", append(append(messageLines(answer, ""), messageLines(cue, "")...), resultLine(answer)),
 			0, "[info]\n" + answer, cue + "\n\n" + answer, []int{0}},
@@ -943,7 +941,7 @@ func TestStreamCopyReplacesACutText(t *testing.T) {
 	text := "<spoken>There are two failing tests right now.</spoken><screen>[failed] 2 tests</screen>"
 	copyLine := `{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":` + quote(text) + `}]},"parent_tool_use_id":null}`
 	half := "<spoken>Two tests fail in the audio.</spoken><screen>[failed] Two te"
-	p, c := parse(msgStart, textStart(0), textDelta(0, half), copyLine, copyLine, textDelta(0, "late"), blockStop(0), msgStop, resultLine(text))
+	p, c := parse(msgStart, textStart(0), textDelta(0, half), copyLine, copyLine, textDelta(0, "late"), blockStop(0), msgStop, copyLine, resultLine(text))
 	checkPairs(t, c.evs)
 	res := p.finish()
 	if want := []string{"Two tests fail in the audio.", "There are two failing tests right now."}; !reflect.DeepEqual(c.said, want) || !reflect.DeepEqual(c.saidIn, []int{0, 1}) {
@@ -962,15 +960,23 @@ func TestStreamCopyReplacesACutText(t *testing.T) {
 	if c.text("t_x_m0") != first || c.text("t_x_m1") != second || c.text("t_x_m2") != "" {
 		t.Errorf("texts %q, %q, %q", c.text("t_x_m0"), c.text("t_x_m1"), c.text("t_x_m2"))
 	}
-	// Other words with the id of the streamed message replace nothing: that
-	// would say the whole answer twice.
-	_, c = parse(msgStart, textStart(0), textDelta(0, half), strings.Replace(copyLine, `"m2"`, `"m"`, 1), blockStop(0), msgStop)
-	if len(c.said) != 1 || c.text("t_x_m1")+c.screen("t_x_m1") != "" {
-		t.Errorf("same id: said %q", c.said)
+	// Without the proof of another id, other words replace nothing: that would
+	// say a whole answer twice.
+	noID := strings.Replace(msgStart, `"id":"m",`, "", 1)
+	for name, lines := range map[string][]string{
+		"the same id":       {msgStart, strings.Replace(copyLine, `"m2"`, `"m"`, 1)},
+		"no id on the copy": {msgStart, strings.Replace(copyLine, `"id":"m2",`, "", 1)},
+		"no id before":      {noID, copyLine},
+	} {
+		_, c = parse(lines[0], textStart(0), textDelta(0, half), lines[1], blockStop(0), msgStop)
+		if len(c.said) != 1 || c.text("t_x_m1")+c.screen("t_x_m1") != "" {
+			t.Errorf("%s: said %q", name, c.said)
+		}
 	}
-	// A copy that only lost its last line break replaces nothing.
-	_, c = parse(msgStart, textStart(0), textDelta(0, "One line.\n\n"), copyOf("One line."), blockStop(0), msgStop)
-	if c.text("t_x_m0") != "One line.\n\n" || c.text("t_x_m1") != "" {
+	// Nor do other blanks, also with another id.
+	otherBlanks := `{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"One line."}]},"parent_tool_use_id":null}`
+	_, c = parse(msgStart, textStart(0), textDelta(0, "One  line.\n\n"), otherBlanks, blockStop(0), msgStop)
+	if c.text("t_x_m0") != "One  line.\n\n" || c.text("t_x_m1") != "" {
 		t.Errorf("texts %q, %q", c.text("t_x_m0"), c.text("t_x_m1"))
 	}
 }

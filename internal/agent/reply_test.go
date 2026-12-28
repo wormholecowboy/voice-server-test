@@ -110,6 +110,8 @@ func TestFallbackSpoken(t *testing.T) {
 		{"only tokens in the screen: the other text", "[done] ✓", "The other text is here.", []string{"The other text is here."}},
 		{"no screen", "", "The **answer** is `42` for now. The second one is `43` here. The third sentence.",
 			[]string{"The answer is 42 for now.", "The second one is 43 here."}},
+		{"a heading right after a tag", "", "Here is my full answer to you.\n<screen>## Facts\n- One fact stands here", []string{"Here is my full answer to you.", "One fact stands here."}},
+		{"only a heading in the other text", "", "## All tests pass now", []string{"All tests pass now."}},
 		{"tags in the other text", "", "Here it is:<spoken>The tests are green now.</spoken><screen>[done] Tests are green</screen>",
 			[]string{"Here it is: The tests are green now.", "Tests are green."}},
 		{"nothing to say", " \n", "", nil},
@@ -120,6 +122,24 @@ func TestFallbackSpoken(t *testing.T) {
 				t.Errorf("\n got  %q\n want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// A table ends at the first line with no pipe, and a plain rule makes no table.
+func TestTableRows(t *testing.T) {
+	cases := []struct {
+		text string
+		want []bool
+	}{
+		{"a | b\n--- | ---\nc | d\n\ne | f", []bool{true, true, true, false, false}},
+		{"a | b\n---\nc | d", []bool{false, false, false}},
+		{"text\n| a |\ntext", []bool{false, true, false}},
+		{"--- | ---", []bool{true}},
+	}
+	for _, c := range cases {
+		if got := tableRows(strings.Split(c.text, "\n")); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%q: got %v, want %v", c.text, got, c.want)
+		}
 	}
 }
 
@@ -137,8 +157,12 @@ func TestBuildScreen(t *testing.T) {
 		{"nothing", "", "", "[info]"},
 		{"tags that touch the text", "", "Hi.\n<spoken>Done.</spoken><screen>[done] Built</screen>", "[info]\nHi.\n\nDone.\n\n[done] Built"},
 		{"tags between punctuation in a sentence", "", "It reads (<screen>), not <spoken>, aloud, and \"</screen>\" too.", "[info]\nIt reads (), not , aloud, and \"\" too."},
-		{"tags at each punctuation", "", "It is in <screen>. Is it <spoken>? See [<screen>]; '<spoken>'! “<screen>”: ‘<spoken>’ **<screen>** and <spoken>/<screen>.",
-			"[info]\nIt is in . Is it ? See []; ''! “”: ‘’ **** and /."},
+		{"tags at each punctuation", "", "It is in <screen>. Is it <spoken>? See [<screen>] '<spoken>' “<screen>” ‘<spoken>’ **<screen>** _<screen>_ and <spoken>/<screen>; <screen>: <screen>!",
+			"[info]\nIt is in . Is it ? See [] '' “” ‘’ **** __ and /; : !"},
+		{"bold text that ends at a tag", "", "Hi. <spoken>It is **done**</spoken> More text", "[info]\nHi. \nIt is **done**\n More text"},
+		{"a tag after a code fence", "", "Hi.\n```\nx\n```</spoken><screen>[done] Built", "[info]\nHi.\n```\nx\n```\n\n[done] Built"},
+		{"a tag in code with two backticks", "", "Use ``<screen>`` in it.", "[info]\nUse ```` in it."},
+		{"a stray backtick on an earlier line", "", "Use a ` here.\nDone.</spoken><screen>[done] Built", "[info]\nUse a ` here.\nDone.\n\n[done] Built"},
 		{"a tag after inline code", "", "It is in `x`</spoken>More text", "[info]\nIt is in `x`\nMore text"},
 		{"tags at line ends", "", "Hi.\n<spoken>\nDone.\n</spoken>\r\n<screen>\n[done] Built\n</screen>", "[info]\nHi.\n\nDone.\n\r\n\n[done] Built"},
 		{"tags named in a sentence", "The <screen> tag is read.", "Both `<spoken>` and </screen> count.", "[info]\nThe  tag is read.\n\nBoth `` and  count."},
