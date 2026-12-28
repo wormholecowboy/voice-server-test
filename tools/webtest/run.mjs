@@ -1595,7 +1595,8 @@ await t('golden: the recorded stream turn shows its text and tool, plays every c
   assert.equal(frames.filter((f) => f.id === null).length, 1); // the recorded voice.caughtUp
   assert.equal(es.readyState, 2);
   assert.ok(statuses.has('Using Read…') && statuses.has('Reading config.json…'), [...statuses].join(' | '));
-  assert.equal(shown[0], 'Let me check the config files.');
+  // The line before the tool call is only a voice block: it is spoken, not shown.
+  assert.ok(shown.length > 0 && STREAM_REPLY.startsWith(shown[0].trim()), shown[0]);
   assert.equal(shown.at(-1), STREAM_REPLY);
   assert.deepEqual(played(), [0, 1, 2].map((n) => `/audio/${STREAM_RUN}_${n}.wav`));
   assert.ok([0, 1, 2].every((n) => revoked.includes(`blob:/audio/${STREAM_RUN}_${n}.wav`)));

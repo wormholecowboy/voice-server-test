@@ -184,7 +184,7 @@ func TestQuietMemoSkipsClaude(t *testing.T) {
 	os.Remove(e.argsFn)
 	t.Setenv("FAKE_FFMPEG_MAX_VOLUME", "-60.0")
 	code, m := post(t, e, map[string]string{"repo": "ernie"}, []byte("quiet"))
-	if code != 200 || m["reply"] != NoSpeechReply || m["note"] != NoteNoSpeech || m["audioUrl"] == "" {
+	if code != 200 || m["reply"] != NoSpeechReply || m["note"] != agui.NoteNoSpeech || m["audioUrl"] == "" {
 		t.Fatalf("code %d %v", code, m)
 	}
 	// The app reads maxVolumeDb to tell a silent mic from a quiet room.

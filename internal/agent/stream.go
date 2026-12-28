@@ -15,7 +15,6 @@ import (
 	"github.com/wormholecowboy/voice-server-test/internal/run"
 	"github.com/wormholecowboy/voice-server-test/internal/speech"
 	"github.com/wormholecowboy/voice-server-test/internal/stage"
-	"github.com/wormholecowboy/voice-server-test/internal/tts"
 )
 
 // MaxToolText caps TOOL_CALL_ARGS per call and each TOOL_CALL_RESULT's
@@ -23,63 +22,50 @@ import (
 // only the start.
 const MaxToolText = 2048
 
-// StreamResult is Result plus what the stream said.
+// StreamResult is Result plus what the stream said. Reply is the text outside
+// the blocks of every message, and the screens that were dropped because they
+// came before the final message.
 type StreamResult struct {
 	Result
 	// Spoken is every sentence sent to speak, in order.
 	Spoken string
-	// SpokenFallback is set when the final answer had no <spoken> block
-	// and its first sentences were spoken instead.
+	// SpokenFallback is set when the final message had no <spoken> block
+	// and FallbackSpoken was spoken instead.
 	SpokenFallback bool
+	// Screen is the final message's screen, or the one BuildScreen made
+	// (ScreenFallback). It is "" only for a follow-up.
+	Screen         string
+	ScreenFallback bool
+	// ScreenSpoken is the final message's voice text, or its fallback.
+	// FinalMessage is the index that speak got with it.
+	ScreenSpoken string
+	FinalMessage int
 	// ToolCalls are the main thread's tool names, in order.
 	ToolCalls []string
+	// Steps says what the first maxSteps tool calls did. AskStream returns
+	// them with an error too.
+	Steps []string
 	// FirstLineMS, FirstTextMS and FirstSpokenMS are ms from the spawn of
 	// the claude run that gave this result to its first stream-json
 	// "system" line, first text delta and first sentence sent to speak;
 	// 0 when that never happened. Each is at least 1 when set. AskStream
-	// returns them with an error too (the last run's), and nothing else.
+	// returns them with an error too (the last run's). Of the other fields,
+	// only Steps is set then.
 	FirstLineMS, FirstTextMS, FirstSpokenMS int64
-}
-
-// SplitReply splits a whole reply into the text to show (no tags) and the
-// text to speak: the <spoken> block, or when there is none the first two
-// sentences of the reply (fallback true). A reply that is only a spoken
-// block shows the spoken text.
-func SplitReply(raw string) (reply, spoken string, fallback bool) {
-	sp, disp := speech.Split(raw)
-	reply, sp = strings.TrimSpace(disp), strings.TrimSpace(sp)
-	if reply == "" {
-		reply = sp
-	}
-	if sp != "" {
-		return reply, sp, false
-	}
-	fb := FallbackSentences(reply)
-	return reply, strings.Join(fb, " "), len(fb) > 0
-}
-
-// FallbackSentences returns the first two sentences of a reply's speech
-// text, for an answer with no <spoken> block.
-func FallbackSentences(reply string) []string {
-	var s speech.Splitter
-	out := append(s.Write(tts.SpeechText(reply)), s.Flush()...)
-	if len(out) > 2 {
-		out = out[:2]
-	}
-	return out
 }
 
 // AskStream runs one turn with stream-json output. It turns Claude's
 // stream into AG-UI events for emit and hands each finished <spoken>
-// sentence to speak at once. Neither may block. Errors follow Ask's rules,
+// sentence to speak at once, with the index n of its text message (the
+// <runID>_m<n> of the events). Neither may block. Errors follow Ask's rules,
 // and so does the session retry, which happens only if nothing was emitted
 // yet (a lost session fails before any text).
-func AskStream(ctx context.Context, o Opts, runID string, emit func(agui.Event), speak func(string)) (StreamResult, error) {
-	p := newStreamParser(runID, emit, speak)
+func AskStream(ctx context.Context, o Opts, runID string, emit func(agui.Event), speak func(message int, sentence string)) (StreamResult, error) {
+	p := newStreamParser(runID, o.FollowUp, emit, speak)
 	res, gone, err := p.run(ctx, o)
 	if err != nil && gone && ctx.Err() == nil && !p.emitted {
 		o.SessionID = ""
-		p = newStreamParser(runID, emit, speak)
+		p = newStreamParser(runID, o.FollowUp, emit, speak)
 		res, _, err = p.run(ctx, o)
 		if err == nil {
 			res.Note = NoteNewSession
@@ -124,31 +110,39 @@ type message struct {
 // block is one open or finished content block of the current API message.
 type block struct {
 	text     bool
+	message  int    // text: the n of its messageId
 	id       string // messageId, or toolCallId
 	open     bool
 	silent   bool // a tool call already sent from its assistant copy
 	gotDelta bool
-	raw      strings.Builder
-	spoken   speech.Spoken
+	raw      strings.Builder // text: all of it; tool call: the arguments sent so far
+	reply    speech.Reply
 	split    speech.Splitter
-	said     strings.Builder // this message's spoken text
-	shown    bool            // display text was sent
-	argsSent int
+	screen   strings.Builder
+	other    strings.Builder
+
+	tool  string          // tool call: its name
+	input json.RawMessage // tool call: its whole arguments, when the assistant copy came
+	// argsFull: MaxToolText is reached, so no more arguments are sent.
+	argsFull bool
 }
 
 type streamParser struct {
-	runID   string
-	emit    func(agui.Event)
-	speak   func(string)
-	emitted bool
+	runID    string
+	followUp bool
+	emit     func(agui.Event)
+	speak    func(message int, sentence string)
+	emitted  bool
 
-	texts, results int // counters for message ids
-	blocks         map[int]*block
-	inMessage      bool
-	lastText       string // messageId of the last text block in this API message
-	tools          map[string]bool
-	toolCalls      []string
-	spoken         []string
+	texts     []*block // every text message, in order
+	results   int      // counter for tool result ids
+	blocks    map[int]*block
+	inMessage bool
+	lastText  string // messageId of the last text block in this API message
+	tools     map[string]bool
+	toolCalls []string
+	steps     []string
+	spoken    []string
 
 	result    output
 	gotResult bool
@@ -159,8 +153,8 @@ type streamParser struct {
 	firstLine, firstText, firstSpoken int64
 }
 
-func newStreamParser(runID string, emit func(agui.Event), speak func(string)) *streamParser {
-	return &streamParser{runID: runID, emit: emit, speak: speak, blocks: map[int]*block{}, tools: map[string]bool{}}
+func newStreamParser(runID string, followUp bool, emit func(agui.Event), speak func(int, string)) *streamParser {
+	return &streamParser{runID: runID, followUp: followUp, emit: emit, speak: speak, blocks: map[int]*block{}, tools: map[string]bool{}}
 }
 
 func (p *streamParser) run(ctx context.Context, o Opts) (StreamResult, bool, error) {
@@ -175,36 +169,61 @@ func (p *streamParser) run(ctx context.Context, o Opts) (StreamResult, bool, err
 	}, p.line)
 	p.closeAll() // a cut stream may lack message_stop
 	if runErr == nil && !p.gotResult {
-		return p.timings(), false, errors.New("claude printed no result line")
+		return p.progress(), false, errors.New("claude printed no result line")
 	}
 	if err := judge(runErr, p.result, p.gotResult); err != nil {
-		return p.timings(), sessionGone(runErr, p.result, o.SessionID), err
+		return p.progress(), sessionGone(runErr, p.result, o.SessionID), err
 	}
 	return p.finish(), false, nil
 }
 
-// finish builds the result once claude has exited.
+// finish builds the result once claude has exited. The final message is the
+// text of the result line, and its index is the one of the last text message
+// that is not blank.
 func (p *streamParser) finish() StreamResult {
 	r := p.result
-	res := StreamResult{Result: Result{SessionID: r.SessionID, SessionCostUSD: r.TotalCostUSD, Usage: r.Usage.usage()}}
-	reply, _, fallback := SplitReply(r.Result)
-	res.Reply = reply
-	if fallback {
-		for _, s := range FallbackSentences(reply) {
-			p.say(s)
-		}
-		res.SpokenFallback = true
+	ans := SplitReply(r.Result, p.followUp)
+	final := max(len(p.texts)-1, 0)
+	for final > 0 && strings.TrimSpace(p.texts[final].raw.String()) == "" {
+		final--
+	}
+	for _, sentence := range ans.fallback {
+		p.say(final, sentence)
+	}
+	res := p.progress()
+	res.Result = Result{
+		Reply:          joinTexts(p.earlierText(final), ans.Other),
+		SessionID:      r.SessionID,
+		SessionCostUSD: r.TotalCostUSD,
+		Usage:          r.Usage.usage(),
 	}
 	res.Spoken = strings.Join(p.spoken, " ")
+	res.SpokenFallback = ans.SpokenFallback
+	res.Screen, res.ScreenFallback = ans.Screen, ans.ScreenFallback
+	res.ScreenSpoken, res.FinalMessage = ans.Spoken, final
 	res.ToolCalls = p.toolCalls
-	res.FirstLineMS, res.FirstTextMS, res.FirstSpokenMS = p.firstLine, p.firstText, p.firstSpoken
 	return res
 }
 
-// timings is a StreamResult holding only the first* times, for a run that
-// failed: a failed or timed-out turn still logs how far Claude got.
-func (p *streamParser) timings() StreamResult {
-	return StreamResult{FirstLineMS: p.firstLine, FirstTextMS: p.firstText, FirstSpokenMS: p.firstSpoken}
+// earlierText is the screen and the other text of each message before the
+// one with index final. Only the debug tab shows it.
+func (p *streamParser) earlierText(final int) string {
+	earlier := p.texts
+	// With an empty result line, no text message is the final one.
+	if len(earlier) > 0 && strings.TrimSpace(p.result.Result) != "" {
+		earlier = earlier[:final]
+	}
+	var texts []string
+	for _, b := range earlier {
+		texts = append(texts, b.screen.String(), b.other.String())
+	}
+	return joinTexts(texts...)
+}
+
+// progress is a StreamResult holding only the first* times and the steps, for
+// a run that failed: a failed or timed-out turn still logs how far Claude got.
+func (p *streamParser) progress() StreamResult {
+	return StreamResult{FirstLineMS: p.firstLine, FirstTextMS: p.firstText, FirstSpokenMS: p.firstSpoken, Steps: p.steps}
 }
 
 // mark sets *f to the ms since the spawn, once.
@@ -326,10 +345,15 @@ func (p *streamParser) assistant(items []contentBlock) {
 			p.closeBlock(b)
 		case "tool_use":
 			if p.tools[it.ID] {
+				// The copy of a streamed call. Its arguments are not cut.
+				if b := p.findBlock(func(b *block) bool { return !b.text && b.open && b.id == it.ID }); b != nil {
+					b.input = it.Input
+				}
 				continue
 			}
 			b := p.startTool(it.ID, it.Name)
 			if !isNull(it.Input) {
+				b.input = it.Input
 				p.argsDelta(b, string(it.Input))
 			}
 			p.closeBlock(b)
@@ -383,15 +407,16 @@ func (p *streamParser) findBlock(match func(*block) bool) *block {
 }
 
 func (p *streamParser) startText() *block {
-	b := &block{text: true, open: true, id: fmt.Sprintf("%s_m%d", p.runID, p.texts)}
-	p.texts++
+	message := len(p.texts)
+	b := &block{text: true, message: message, open: true, id: fmt.Sprintf("%s_m%d", p.runID, message)}
+	p.texts = append(p.texts, b)
 	p.lastText = b.id
 	p.send(agui.Event{Type: agui.TextMessageStart, MessageID: b.id, Role: "assistant"})
 	return b
 }
 
 func (p *streamParser) startTool(id, name string) *block {
-	b := &block{id: id, open: true}
+	b := &block{id: id, tool: name, open: true}
 	if p.tools[id] {
 		b.silent = true // already sent from its assistant copy
 		return b
@@ -409,24 +434,36 @@ func (p *streamParser) textDelta(b *block, s string) {
 	b.gotDelta = true
 	p.mark(&p.firstText)
 	b.raw.WriteString(s)
-	sp, disp := b.spoken.Write(s)
-	p.hear(b, sp)
-	if !b.spoken.InBlock() {
-		p.sayAll(b.split.Flush())
+	p.route(b, b.reply.Write(s))
+}
+
+// route sends the next parts of a text message where they belong: sentences
+// to the voice, screen text as voice.screen, the rest as message content. A
+// follow-up has no screen, so its screen text is content too.
+func (p *streamParser) route(b *block, parts speech.Parts) {
+	p.sayAll(b, b.split.Write(parts.Spoken))
+	if !b.reply.InSpoken() {
+		p.sayAll(b, b.split.Flush())
 	}
-	p.show(b, disp)
+	if p.followUp {
+		p.show(b, parts.Screen)
+	} else {
+		p.draw(b, parts.Screen)
+	}
+	p.show(b, parts.Other)
 }
 
 func (p *streamParser) argsDelta(b *block, s string) {
-	if b.silent || b.argsSent >= MaxToolText || s == "" {
+	if b.silent || b.argsFull || s == "" {
 		return
 	}
-	s = cut(s, MaxToolText-b.argsSent)
+	whole := s
+	s = cut(s, MaxToolText-b.raw.Len())
+	b.argsFull = len(s) < len(whole)
 	if s == "" {
-		b.argsSent = MaxToolText
 		return
 	}
-	b.argsSent += len(s)
+	b.raw.WriteString(s)
 	p.send(agui.Event{Type: agui.ToolCallArgs, ToolCallID: b.id, Delta: s})
 }
 
@@ -438,18 +475,11 @@ func (p *streamParser) closeBlock(b *block) {
 	if !b.text {
 		if !b.silent {
 			p.send(agui.Event{Type: agui.ToolCallEnd, ToolCallID: b.id})
+			p.step(b)
 		}
 		return
 	}
-	sp, disp := b.spoken.Close()
-	p.hear(b, sp)
-	p.sayAll(b.split.Flush())
-	p.show(b, disp)
-	// A message that is only a spoken block ("Let me check the files.")
-	// shows its spoken text, so the screen is not left blank.
-	if said := strings.TrimSpace(b.said.String()); !b.shown && said != "" {
-		p.send(agui.Event{Type: agui.TextMessageContent, MessageID: b.id, Delta: said})
-	}
+	p.route(b, b.reply.Close())
 	p.send(agui.Event{Type: agui.TextMessageEnd, MessageID: b.id})
 }
 
@@ -463,36 +493,48 @@ func (p *streamParser) closeAll() {
 	}
 }
 
-// hear takes spoken text from the parser into the sentence splitter.
-func (p *streamParser) hear(b *block, sp string) {
-	if sp == "" {
+// step tells what a finished tool call did, and keeps the text for the log.
+func (p *streamParser) step(b *block) {
+	input := b.input
+	if isNull(input) {
+		input = json.RawMessage(b.raw.String())
+	}
+	text := StepText(b.tool, input)
+	if len(p.steps) < maxSteps {
+		p.steps = append(p.steps, text)
+	}
+	p.send(agui.NewCustom(agui.Step, agui.StepValue{ToolCallID: b.id, Text: text}))
+}
+
+// draw sends screen text.
+func (p *streamParser) draw(b *block, screen string) {
+	if screen == "" {
 		return
 	}
-	b.said.WriteString(sp)
-	p.sayAll(b.split.Write(sp))
+	b.screen.WriteString(screen)
+	p.send(agui.NewCustom(agui.Screen, agui.ScreenValue{MessageID: b.id, Delta: screen}))
 }
 
-func (p *streamParser) show(b *block, disp string) {
-	if disp == "" {
+// show sends text for the debug tab.
+func (p *streamParser) show(b *block, other string) {
+	if other == "" {
 		return
 	}
-	if strings.TrimSpace(disp) != "" {
-		b.shown = true
-	}
-	p.send(agui.Event{Type: agui.TextMessageContent, MessageID: b.id, Delta: disp})
+	b.other.WriteString(other)
+	p.send(agui.Event{Type: agui.TextMessageContent, MessageID: b.id, Delta: other})
 }
 
-func (p *streamParser) sayAll(sentences []string) {
-	for _, s := range sentences {
-		p.say(s)
+func (p *streamParser) sayAll(b *block, sentences []string) {
+	for _, sentence := range sentences {
+		p.say(b.message, sentence)
 	}
 }
 
-func (p *streamParser) say(s string) {
+func (p *streamParser) say(message int, sentence string) {
 	p.mark(&p.firstSpoken)
 	p.emitted = true
-	p.spoken = append(p.spoken, s)
-	p.speak(s)
+	p.spoken = append(p.spoken, sentence)
+	p.speak(message, sentence)
 }
 
 func (p *streamParser) send(ev agui.Event) {

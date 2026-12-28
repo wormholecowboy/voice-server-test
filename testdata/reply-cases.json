@@ -203,6 +203,20 @@
     "other": "Then <spoken>two</spoken>."
   },
   {
+    "name": "a closing tag in the other text",
+    "raw": "<spoken>It is on port 8080.</spoken>\n\nSee `main.go` and </spoken> here.",
+    "spoken": "It is on port 8080.",
+    "screen": "",
+    "other": "See `main.go` and </spoken> here."
+  },
+  {
+    "name": "message ends inside the spoken tag",
+    "raw": "<spo",
+    "spoken": "",
+    "screen": "",
+    "other": "<spo"
+  },
+  {
     "name": "a second screen",
     "raw": "<screen>[info] One</screen><screen>[info] Two</screen>",
     "spoken": "",

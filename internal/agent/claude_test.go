@@ -222,7 +222,7 @@ var bothModes = map[string]func(Opts) error{
 		return err
 	},
 	"stream": func(o Opts) error {
-		_, err := AskStream(context.Background(), o, "t_1", func(agui.Event) {}, func(string) {})
+		_, err := AskStream(context.Background(), o, "t_1", func(agui.Event) {}, func(int, string) {})
 		return err
 	},
 }

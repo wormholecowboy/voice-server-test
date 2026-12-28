@@ -574,6 +574,7 @@ func checkStreamFrames(t *testing.T, all []frame, runID string) {
 	var args, transcriptAt, firstText, toolStart, toolResult int
 	transcriptAt, firstText, toolStart, toolResult = -1, -1, -1, -1
 	var argText string
+	stepTexts := 0
 	for i, f := range ids {
 		ev := f.ev
 		switch ev.Type {
@@ -589,6 +590,14 @@ func checkStreamFrames(t *testing.T, all []frame, runID string) {
 			}
 			delete(open, ev.StepName)
 		case agui.Custom:
+			if ev.Name == agui.Step {
+				var v agui.StepValue
+				json.Unmarshal(ev.Value, &v)
+				if v.ToolCallID != "toolu_01" || v.Text != "Reading config.json" || i == 0 || ids[i-1].ev.Type != agui.ToolCallEnd {
+					t.Errorf("voice.step %s", f.data)
+				}
+				stepTexts++
+			}
 			if ev.Name == agui.Transcript {
 				var v map[string]string
 				json.Unmarshal(ev.Value, &v)
@@ -639,8 +648,11 @@ func checkStreamFrames(t *testing.T, all []frame, runID string) {
 	if got := strings.TrimSpace(texts[runID+"_m1"]); got != "The config sets `listen` to `127.0.0.1:8080`. Tailscale Serve forwards HTTPS to it." {
 		t.Errorf("second message shows %q", got)
 	}
-	if texts[runID+"_m0"] != "Let me check the config files." {
-		t.Errorf("first message (only a spoken block) shows %q", texts[runID+"_m0"])
+	if texts[runID+"_m0"] != "" {
+		t.Errorf("first message is only a spoken block, but sends the text %q", texts[runID+"_m0"])
+	}
+	if stepTexts != 1 {
+		t.Errorf("%d voice.step events, want 1", stepTexts)
 	}
 }
 
@@ -841,7 +853,7 @@ func TestRealFFmpeg(t *testing.T) {
 	runs := len(s.claudeRuns())
 	r = s.postTurn("", map[string]string{"repo": "ernie"}, silence, nil)
 	m := r.json(t)
-	if u, _ := m["audioUrl"].(string); r.status != 200 || m["reply"] != server.NoSpeechReply || m["note"] != server.NoteNoSpeech || u == "" {
+	if u, _ := m["audioUrl"].(string); r.status != 200 || m["reply"] != server.NoSpeechReply || m["note"] != agui.NoteNoSpeech || u == "" {
 		t.Errorf("silence: %d %s", r.status, r.body)
 	}
 	msKeys(t, m["ms"], "convert", "loudness", "tts", "total")

@@ -209,6 +209,62 @@ func TestNewTurnID(t *testing.T) {
 	}
 }
 
+// Lines from before screens existed have none of the new fields. They must
+// still load, and "no screen" is how the app knows them (PRD W4).
+func TestLinesFromBeforeScreensStillLoad(t *testing.T) {
+	d := t.TempDir()
+	lines := []string{
+		`{"type":"RUN_FINISHED","timestamp":1766700000000,"threadId":"ernie","runId":"t_20251225T000000_0001",` +
+			`"result":{"sessionId":"s1","transcript":"hi","reply":"The **answer**.","audio":"a.wav","ms":{"total":5},"sessionCostUsd":0.01,"note":"",` +
+			`"spoken":"The answer.","segments":1,"spokenFallback":true,"toolCalls":["Read"]},"usage":[{"inputTokens":1,"outputTokens":2}]}`,
+		`{"type":"RUN_FINISHED","timestamp":1766700000001,"threadId":"ernie","runId":"t_20251225T000000_0002",` +
+			`"result":{"sessionId":"","transcript":"","reply":"I didn't catch that. Try again?","audio":"b.wav","ms":{"total":5},"sessionCostUsd":0,"note":"no speech; no audio: x",` +
+			`"spoken":"I didn't catch that. Try again?","segments":0,"spokenFallback":false}}`,
+		`{"type":"RUN_ERROR","timestamp":1766700000002,"message":"claude: timed out","code":"claude",` +
+			`"metadata":{"threadId":"ernie","runId":"t_20251225T000000_0003","transcript":"hi","ms":{"total":5}}}`,
+	}
+	os.MkdirAll(filepath.Dir(Path(d, "ernie")), 0o700)
+	os.WriteFile(Path(d, "ernie"), []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+	got, err := Recent(d, "ernie", 10)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("recent = %+v, %v", got, err)
+	}
+	failedTurn, silent, answered := got[0], got[1], got[2]
+	if answered.Result.Reply != "The **answer**." || answered.Result.Screen != "" || answered.Result.ScreenFallback || answered.Result.Steps != nil || answered.NoSpeech() {
+		t.Errorf("answered turn %+v", answered.Result)
+	}
+	if !silent.NoSpeech() || silent.Result.Screen != "" {
+		t.Errorf("silent turn %+v", silent.Result)
+	}
+	if failedTurn.Metadata.Transcript != "hi" || failedTurn.Metadata.Steps != nil || failedTurn.Metadata.FollowUp || failedTurn.NoSpeech() {
+		t.Errorf("failed turn %+v", failedTurn.Metadata)
+	}
+	// Written again, an old line gets no new field.
+	for i, ev := range []agui.Event{answered, silent, failedTurn} {
+		b, _ := json.Marshal(ev)
+		if string(b) != lines[i] {
+			t.Errorf("line %d\n was %s\n now %s", i, lines[i], b)
+		}
+	}
+}
+
+// Another note can follow "no speech", but not every note that holds the words is one.
+func TestNoSpeech(t *testing.T) {
+	for note, want := range map[string]bool{
+		"no speech":                      true,
+		"no speech; no audio: sidecar":   true,
+		"no speechless":                  false,
+		"no audio: no speech; no speech": false,
+		"":                               false,
+	} {
+		ev := finished("ernie", "t1", "s1")
+		ev.Result.Note = note
+		if ev.NoSpeech() != want {
+			t.Errorf("note %q: NoSpeech = %v", note, !want)
+		}
+	}
+}
+
 // A line written before Phase 3 has usage as one object. It must still
 // load, or history and --resume would lose it (review P15).
 func TestPhase1UsageObjectStillLoads(t *testing.T) {

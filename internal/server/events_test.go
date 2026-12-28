@@ -561,7 +561,7 @@ func TestStreamQuietMemo(t *testing.T) {
 		}
 	}
 	last := frames[len(frames)-1].ev
-	if len(text) != 1 || text[0] != NoSpeechReply || audios != 1 || last.Result.Note != NoteNoSpeech || last.Result.Segments != 1 {
+	if len(text) != 1 || text[0] != NoSpeechReply || audios != 1 || last.Result.Note != agui.NoteNoSpeech || last.Result.Segments != 1 {
 		t.Errorf("text %q audios %d last %+v", text, audios, last.Result)
 	}
 	// The app reads maxVolumeDb to tell a silent mic from a quiet room.

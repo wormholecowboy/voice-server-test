@@ -31,9 +31,6 @@ import (
 // NoSpeechReply is spoken when a memo has no speech in it.
 const NoSpeechReply = "I didn't catch that. Try again?"
 
-// NoteNoSpeech is logged for a turn that skipped Claude because the memo was silent.
-const NoteNoSpeech = "no speech"
-
 // AudioMaxAge is how long reply audio is kept.
 const AudioMaxAge = 14 * 24 * time.Hour
 
@@ -622,7 +619,7 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 	var toolCalls []string
 	switch {
 	case noSpeech:
-		res = agent.Result{Reply: NoSpeechReply, Note: NoteNoSpeech}
+		res = agent.Result{Reply: NoSpeechReply, Note: agui.NoteNoSpeech}
 		spoken = NoSpeechReply
 		if q != nil {
 			id := runID + "_m0"
@@ -645,7 +642,9 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 		if q != nil {
 			var sr agent.StreamResult
 			err := timed("claude", &ms.Claude, func() (err error) {
-				sr, err = agent.AskStream(ctx, opts, runID, emit, q.add)
+				// The queue does not tell messages apart yet (two-channels Task 6).
+				speak := func(_ int, sentence string) { q.add(sentence) }
+				sr, err = agent.AskStream(ctx, opts, runID, emit, speak)
 				return err
 			})
 			// Kept for a failed or timed-out turn too: its RUN_ERROR
@@ -662,8 +661,8 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 			}); err != nil {
 				return fail(http.StatusBadGateway, err)
 			}
-			// Show the answer without its tags; speak only the spoken block.
-			res.Reply, spoken, fallback = agent.SplitReply(res.Reply)
+			ans := agent.SplitReply(res.Reply, opts.FollowUp)
+			res.Reply, spoken, fallback = ans.Other, ans.Spoken, ans.SpokenFallback
 		}
 	}
 	resp.Reply = res.Reply

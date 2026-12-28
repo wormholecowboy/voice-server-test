@@ -9,6 +9,7 @@ package agui
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -38,11 +39,22 @@ const (
 	Transcript = "voice.transcript"
 	// Audio announces a spoken segment. Its value is AudioValue.
 	Audio = "voice.audio"
+	// Screen carries the next piece of a message's screen block, as Markdown.
+	// Its value is ScreenValue. It is tentative: the screen of a finished turn
+	// is TurnResult.Screen.
+	Screen = "voice.screen"
+	// Step says what a finished tool call did, in words for Brian.
+	// Its value is StepValue.
+	Step = "voice.step"
 	// CaughtUp says that a connection to a turn's event stream has sent
 	// every event that was already buffered. It is sent with no SSE id and
 	// is never logged. Its value is CaughtUpValue.
 	CaughtUp = "voice.caughtUp"
 )
+
+// NoteNoSpeech is TurnResult.Note of a turn that skipped Claude because the
+// memo was silent. Another note can follow it, after "; " (see NoSpeech).
+const NoteNoSpeech = "no speech"
 
 // Event is one AG-UI event. Only the fields for its Type are set.
 // It is a single flat struct so a log line round-trips without knowing
@@ -85,8 +97,11 @@ type Event struct {
 
 // TurnResult is the result of a finished turn, kept in RUN_FINISHED.
 type TurnResult struct {
-	SessionID      string   `json:"sessionId"`
-	Transcript     string   `json:"transcript"`
+	SessionID  string `json:"sessionId"`
+	Transcript string `json:"transcript"`
+	// Reply is Claude's text outside the voice and screen blocks, for the
+	// debug tab. In stream mode it holds that text of every message, and the
+	// screens of the messages before the final one.
 	Reply          string   `json:"reply"`
 	Audio          string   `json:"audio"`
 	MS             Timings  `json:"ms"`
@@ -102,6 +117,20 @@ type TurnResult struct {
 	Segments       int      `json:"segments"`
 	SpokenFallback bool     `json:"spokenFallback"`
 	ToolCalls      []string `json:"toolCalls,omitempty"`
+	// Screen is the final message's screen, as Markdown. ScreenFallback is set
+	// when Claude sent none and the server built it from the other parts. A
+	// normal turn that ran Claude always has a screen, so a line without one is
+	// a follow-up, a "no speech" turn or from before screens existed.
+	Screen         string `json:"screen,omitempty"`
+	ScreenFallback bool   `json:"screenFallback,omitempty"`
+	// ScreenSpoken is the final message's part of Spoken, and ScreenAudio the
+	// file with only that part, for Replay.
+	ScreenSpoken string `json:"screenSpoken,omitempty"`
+	ScreenAudio  string `json:"screenAudio,omitempty"`
+	// Steps says what each tool call did (stream turns only).
+	Steps []string `json:"steps,omitempty"`
+	// FollowUp marks a voice-only question about the newest screen.
+	FollowUp bool `json:"followUp,omitempty"`
 }
 
 // ErrorMetadata carries a failed turn's details. RUN_ERROR has no
@@ -113,6 +142,9 @@ type ErrorMetadata struct {
 	MS          Timings  `json:"ms"`
 	MaxVolumeDB *float64 `json:"maxVolumeDb,omitempty"`
 	ClientID    string   `json:"clientId,omitempty"`
+	// Steps and FollowUp are as in TurnResult.
+	Steps    []string `json:"steps,omitempty"`
+	FollowUp bool     `json:"followUp,omitempty"`
 }
 
 // Timings are milliseconds per stage. A stage that did not run is absent.
@@ -182,6 +214,19 @@ type AudioValue struct {
 	Text string `json:"text"`
 }
 
+// ScreenValue is the value of a voice.screen event. MessageID is the id of
+// the text message that the piece came in.
+type ScreenValue struct {
+	MessageID string `json:"messageId"`
+	Delta     string `json:"delta"`
+}
+
+// StepValue is the value of a voice.step event.
+type StepValue struct {
+	ToolCallID string `json:"toolCallId"`
+	Text       string `json:"text"`
+}
+
 // CaughtUpValue is the value of a voice.caughtUp event: the id of the
 // last event written before it, -1 when there was none.
 type CaughtUpValue struct {
@@ -215,4 +260,14 @@ func (e Event) ResetThread() string {
 		return ""
 	}
 	return v.ThreadID
+}
+
+// NoSpeech reports whether e ends a turn that skipped Claude because the
+// memo was silent.
+func (e Event) NoSpeech() bool {
+	if e.Type != RunFinished || e.Result == nil {
+		return false
+	}
+	first, _, _ := strings.Cut(e.Result.Note, "; ")
+	return first == NoteNoSpeech
 }

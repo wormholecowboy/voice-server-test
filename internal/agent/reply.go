@@ -1,0 +1,153 @@
+package agent
+
+import (
+	"regexp"
+	"strings"
+
+	"github.com/wormholecowboy/voice-server-test/internal/speech"
+	"github.com/wormholecowboy/voice-server-test/internal/tts"
+)
+
+// Answer is what the final message of a turn gives the voice, the main tab
+// and the debug tab.
+type Answer struct {
+	Spoken         string // the voice block, or the fallback when there is none
+	SpokenFallback bool
+	Screen         string // Markdown; "" only for a follow-up
+	ScreenFallback bool   // Claude sent no screen, so BuildScreen made it
+	Other          string // text outside both blocks
+
+	fallback []string // the sentences of a fallback Spoken
+}
+
+// SplitReply cuts the text of a turn's final message into its parts and fills
+// in what Claude left out. A follow-up has no screen: a screen block in its
+// answer counts as other text.
+func SplitReply(raw string, followUp bool) Answer {
+	parts := speech.SplitReply(raw)
+	ans := Answer{
+		Spoken: strings.TrimSpace(parts.Spoken),
+		Screen: strings.TrimSpace(parts.Screen),
+		Other:  strings.TrimSpace(parts.Other),
+	}
+	// The voice comes first: it must read Claude's own screen, never a built one.
+	if ans.Spoken == "" {
+		ans.fallback = FallbackSpoken(ans.Screen, ans.Other)
+		ans.SpokenFallback = len(ans.fallback) > 0
+	}
+	switch {
+	case followUp:
+		ans.Other = joinTexts(ans.Screen, ans.Other)
+		ans.Screen = ""
+	case ans.Screen == "":
+		ans.Screen = BuildScreen(ans.Spoken, ans.Other)
+		ans.ScreenFallback = true
+	}
+	if ans.SpokenFallback {
+		ans.Spoken = strings.Join(ans.fallback, " ")
+	}
+	return ans
+}
+
+// statusTokens are the only texts that can start a screen's Status line.
+var statusTokens = []string{"[done]", "[needs-you]", "[failed]", "[info]"}
+
+// StatusLine reads a screen's Status line, its first line that is not blank.
+// ok is false when that line does not start with a status token.
+func StatusLine(screen string) (token, text string, ok bool) {
+	line, _, _ := strings.Cut(strings.TrimSpace(screen), "\n")
+	for _, token := range statusTokens {
+		if text, found := strings.CutPrefix(line, token); found {
+			return token, strings.TrimSpace(text), true
+		}
+	}
+	return "", "", false
+}
+
+// maxFallbackSentences is how much of a screen or of other text the voice
+// reads when Claude sent no voice block.
+const maxFallbackSentences = 2
+
+// FallbackSpoken returns the sentences to speak for a final message with no
+// voice block: the text of the screen's Status line, else the first sentences
+// of the screen, else the first ones of the other text.
+func FallbackSpoken(screen, other string) []string {
+	if _, text, ok := StatusLine(screen); ok {
+		if sentences := speakable(text); len(sentences) > 0 {
+			return sentences
+		}
+	}
+	for _, text := range []string{screen, other} {
+		if sentences := speakable(text); len(sentences) > 0 {
+			return sentences[:min(len(sentences), maxFallbackSentences)]
+		}
+	}
+	return nil
+}
+
+var (
+	// unspeakable are the status tokens, and the ✓ and ✗ of a claim.
+	unspeakable = removerOf(append([]string{"✓", "✗"}, statusTokens...))
+	// inferredTag is the ~ of a claim: first on a line, in a list item or in a
+	// table cell, with a space or the end after it. So ~/.voice-server stays.
+	inferredTag = regexp.MustCompile(`(?m)(^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?|\|[ \t]*)~([ \t|]|$)`)
+)
+
+func removerOf(texts []string) *strings.Replacer {
+	var pairs []string
+	for _, text := range texts {
+		pairs = append(pairs, text, "")
+	}
+	return strings.NewReplacer(pairs...)
+}
+
+// speakable cuts Markdown into sentences for the voice, without its marks,
+// status tokens, claim tags and block tags.
+func speakable(markdown string) []string {
+	text := unspeakable.Replace(dropBlockTags(markdown))
+	text = inferredTag.ReplaceAllString(text, "$1$2")
+	var splitter speech.Splitter
+	return append(splitter.Write(tts.SpeechText(text)), splitter.Flush()...)
+}
+
+// BuildScreen makes the screen of a normal turn whose final message has none:
+// an [info] status and the text that Claude did send.
+func BuildScreen(spoken, other string) string {
+	text := joinTexts(dropBlockTags(spoken), dropBlockTags(other))
+	return strings.TrimSpace("[info]\n" + text)
+}
+
+// blockTag finds the tags of the voice and screen blocks. They stay in the
+// other text when Claude writes something before the first one.
+var blockTag = regexp.MustCompile(`</?(?:spoken|screen)>`)
+
+// dropBlockTags removes the block tags from text. A tag that touches the text
+// next to it leaves a line break, so that "Done.</spoken><screen>[done]" does
+// not run together. A tag that is named in a sentence or in code leaves none.
+func dropBlockTags(text string) string {
+	var kept strings.Builder
+	from := 0
+	for _, at := range blockTag.FindAllStringIndex(text, -1) {
+		before, after := text[:at[0]], text[at[1]:]
+		kept.WriteString(text[from:at[0]])
+		from = at[1]
+		inCode := strings.HasSuffix(before, "`") || strings.HasPrefix(after, "`")
+		apart := strings.TrimRight(before, " \t\r\n") != before && strings.TrimLeft(after, " \t\r\n") != after
+		if !inCode && !apart {
+			kept.WriteString("\n")
+		}
+	}
+	kept.WriteString(text[from:])
+	return kept.String()
+}
+
+// joinTexts puts a blank line between the texts that are not blank.
+func joinTexts(texts ...string) string {
+	var filled []string
+	for _, text := range texts {
+		if text = strings.TrimSpace(text); text != "" {
+			filled = append(filled, text)
+		}
+	}
+	return strings.Join(filled, "\n\n")
+}
