@@ -20,7 +20,7 @@ Count: 0C/0H/11M 13L/0N (pass 1: 6M 4L, pass 2: 4M 6L, pass 3: 1M 3L).
 | T8 | 1 | low | 6 | The fake Kokoro makes equal clips, so the tests prove nothing. | Fixed: Task 6 |
 | T9 | 1 | low | 15, 17 | The test repos are inside the server's folder, so each add warns. | Fixed: Task 15 |
 | T10 | 1 | low | 18 | A 409 shows the wrong text; Space does not press the sheet's buttons. | Fixed: Task 18 |
-| T11 | 2 | medium | 13 | The quote escape fails for 5 or 8 characters in a row. | Fixed: Task 13 |
+| T11 | 2 | medium | 13 | The quote escape fails for 5 or 8 characters in a row. | Fixed: Task 13. Not needed since 2026-12-27: no screen text goes to Claude (R44) |
 | T12 | 2 | medium | 15, 17 | New locks at an add let two turns run in one repo; a slow disk blocks turns. | Fixed: Tasks 15, 17 |
 | T13 | 2 | medium | 17 | A settings file that links to `/dev/zero` fills the memory. | Fixed: Task 17 |
 | T14 | 2 | medium | 1 | The probe does not test a repo that changes; the fallback had no task. | Fixed: Tasks 1, 3 |
@@ -92,5 +92,7 @@ Count: 0C/0H/0M 3L/0N. Only low, so the review stops. All fixed in the plan.
 Pattern: rounds 2 to 4 each found one medium in Task 11, always about two turns at the same time in `web/app.js`. The app follows only the newest send. Task 11 now has two parts, and the turn tracking comes first.
 
 Closed 2026-12-26: Brian took choice 1 for T19 (Q4), T24 (Q5) and T18 (Q6): "Take 1 for all four". Nothing is open. These edits came after round 5 and had no review round of their own.
+
+Changed 2026-12-27, Brian: "Disable follow-up on older screens." Task 13 lost the quoted screen text, `Opts.FreshPrompt` and the log field `screenRunId`. Task 14 turns the button off (D15). This change had no review round either.
 
 Not counted, because P17 was locked: the add warning covered hooks and `.mcp.json`, but not settings that let tools run without asking. Brian's fourth pick closes this too: R28a and Task 17 now cover them (Q7).

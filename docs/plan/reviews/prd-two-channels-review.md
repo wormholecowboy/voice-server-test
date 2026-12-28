@@ -23,7 +23,7 @@ Count: 0C/2H/12M 8L/2N.
 | P13 | 1 | low | R35/R36 | "New conversation" is in the header now; its new place was not clear. | Fixed: R35, R36 |
 | P14 | 1 | low | R22/R43 | One const prompt; the follow-up needs a second one picked per turn. | Fixed: R43a. Changed 2026-12-26 (Brian: "Mark the message"): one prompt and a mark in the message |
 | P15 | 1 | low | R37/R39 | How the app knows audio expired, and Replay during recording, not said. | Fixed: R39, R39a |
-| P16 | 2 | medium | R44 | Screen text sent back as the user's words turns tool output into user instructions. | Fixed: R44b (Brian: choice 1, quoted data from the log, 8 KB cap) |
+| P16 | 2 | medium | R44 | Screen text sent back as the user's words turns tool output into user instructions. | Fixed: R44b (Brian: choice 1, quoted data from the log, 8 KB cap). Changed 2026-12-27 to choice 2 (Brian: "Disable follow-up on older screens."): no screen text goes to Claude (R44), R44b dropped |
 | P17 | 2 | medium | R31 | One tap gives `acceptEdits` to forks and dotfiles; hooks and MCP servers may run commands. | Fixed: R28a (Brian: choice 1, warn and confirm) |
 | P18 | 2 | medium | R27 | Input form not set; absolute paths leak; a string prefix lets `~/things/myc2` pass. | Fixed: R27a-R27d |
 | P19 | 2 | low | R27/R29 | A folder swapped for a symlink after the add. | Fixed: R27e |
@@ -90,7 +90,7 @@ Count: 0C/0H/0M 6L/2N. Only low and nit, so the review stops. All fixed in the P
 |----|----------|-------|---------|-----|
 | X1 | low | R38b/R38e | Stream fallback voice belonged to no message, so Replay was off; modes differed. | R38b: fallback clips count as the final message's. |
 | X2 | low | R30 | A home-folder root got the username as its id. | R30 step 1: `home`. |
-| X3 | low | R44a | A follow-up on the latest failed screen got no context. | R44a: always add error text and transcript. |
+| X3 | low | R44a | A follow-up on the latest failed screen got no context. | R44a: always add error text and transcript. Changed 2026-12-27: no follow-up on a failed screen. |
 | X4 | low | R15d | Other HTTP refusals left the screen undefined. | R15d: any refusal before the turn runs. |
 | X5 | low | R17b | The token got spoken; no-Status-line case missing. | R17b. |
 | X6 | low | Gates | R38e, R44a, R30 home had no gate; R18a in the wrong gate. | G7, G8. |
@@ -106,4 +106,4 @@ Count: 0C/0H/0M 6L/2N. Only low and nit, so the review stops. All fixed in the P
 | R3 | 0C/0H/2M 11L/2N |
 | R4 | 0C/0H/0M 6L/2N |
 
-Open: nothing. Brian decided P16 on 2026-12-26 (R44b).
+Open: nothing. Brian decided P16 on 2026-12-26 (R44b, choice 1) and changed it on 2026-12-27 to choice 2: follow-ups work only on the newest screen (R44, R44a, R44c). The change had no review round.

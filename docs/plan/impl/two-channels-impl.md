@@ -1,7 +1,7 @@
 # Two-Channels Implementation Plan: Voice and Screen, Add a Repo, Debug Tab, Replay, Follow-up
 
 **PRD Reference:** `../prd-two-channels.md` (R1-R47, G1-G8)
-**Status:** Written 2026-12-26 and reviewed the same day (`../reviews/two-channels-plan-review.md`, T1-T24, U1-U8, W1-W2, X1-X3 and Y1-Y3). Tasks 1 and 2 are built and code reviewed (2026-12-27, `../reviews/two-channels-tasks-1-2-code-review.md`). Gate 0 passed on 2026-12-27 with real Claude 2.1.352 on the laptop (`../benchmarks/two-channels-device.md`): Task 3 uses only `--system-prompt-snapshot off`. Task 3 is built (2026-12-27) and not code reviewed yet. Do not use that build for real turns before Task 4: the app still has the old splitter, so it shows the `<screen>` tags as text. The "before" timing runs on the mini are open and do not block Task 3. Brian decided Q1-Q7 (below). No question is open.
+**Status:** Written 2026-12-26 and reviewed the same day (`../reviews/two-channels-plan-review.md`, T1-T24, U1-U8, W1-W2, X1-X3 and Y1-Y3). Tasks 1 and 2 are built and code reviewed (2026-12-27, `../reviews/two-channels-tasks-1-2-code-review.md`). Gate 0 passed on 2026-12-27 with real Claude 2.1.352 on the laptop (`../benchmarks/two-channels-device.md`): Task 3 uses only `--system-prompt-snapshot off`. Task 3 is built (2026-12-27) and not code reviewed yet. Do not use that build for real turns before Task 4: the app still has the old splitter, so it shows the `<screen>` tags as text. The "before" timing runs on the mini are open and do not block Task 3. Brian decided Q1-Q7 (below). No question is open. Changed after the review, on 2026-12-27 (Brian: "Disable follow-up on older screens."): Task 13 is smaller, see R44 in the PRD and D15.
 **Base:** `main` at `b0757c8`. All Go, web and integration tests pass there (checked 2026-12-26, Linux, fake tools).
 
 ## Overview
@@ -13,7 +13,7 @@ A reply gets two parts: a voice part and a screen part. The app shows one screen
 | 0. Proof | 1 | Proof that real Claude follows the new prompt, and a "before" timing run | R22, R43, G5 | mini or laptop with real Claude |
 | A. Two channels, server | 2-8 | Parser, prompt, log fields, events, screen audio, screens query | F1, F4 (server) | Gate 0 for Task 3, and real Claude for Gate A |
 | B. Two channels, app | 9-12 | Screen, tabs, live steps, back and forward, Replay | F1, F3, F4 | Chrome on the laptop |
-| C. Follow-up | 13-14 | Voice-only questions about the screen that shows | F5 | Chrome on the laptop |
+| C. Follow-up | 13-14 | Voice-only questions about the newest screen | F5 | Chrome on the laptop |
 | D. Add a repo | 15-18 | Folder browser, `repos.json`, plus button | F2 | one real repo to add at Gate D |
 | E. Finish | 19-20 | Docs, `doctor`, device checks | G4-G6 | mini, later the iPhone |
 
@@ -112,7 +112,7 @@ Each turn also passes `--system-prompt-snapshot off`, so a new prompt reaches op
 | M5 | R3, R19b | The log keeps only the final message's text. Text and screens of earlier messages are lost ✓ | In stream mode, `result.reply` holds the other text of all messages, and dropped screens too (Task 4) |
 | M6 | R20b | `SplitReply` copies the spoken text into `reply` when there is no other text ✓ | That copy goes away. The debug tab shows `result.spoken` (Tasks 4 and 10) |
 | M7 | G5 | The baseline of 2026-12-19 is from before the first-clip cut of 2026-12-20, so it can hide a slower prompt ✓ | A new "before" run on `b0757c8` (Task 1) |
-| M8 | R44 | If the conversation is lost, `Ask` tries again without `--resume`, with the same prompt ✓. A follow-up on the latest screen then has no context | `Opts.FreshPrompt` holds the prompt with the screen, for that retry (Task 13) |
+| M8 | R42, R44c | If the conversation is lost, `Ask` tries again without `--resume`, with the same prompt ✓. A follow-up then has no context | A follow-up is not run again. It ends with an error (R44c, Task 13) |
 | M9 | R13 | The fake page in `tools/webtest` has no tag names or attributes, so it cannot prove G3a ✓ | The harness records them and throws on `innerHTML` (Task 9) |
 
 ## Choices the plan makes
@@ -133,6 +133,7 @@ The PRD leaves these open. Each has a default here, and Brian can change any of 
 - **D12 (browse off):** `"browse_roots": []` turns the plus button off and stops the repos of `repos.json` (R25a, Q6). A root that does not exist is not listed, and `doctor` warns about it.
 - **D13 (confirm):** The confirm sends back the warnings that the app showed. If the folder has a new warning by then, the server asks again.
 - **D14 (timing limit):** G5 passes when the mean `firstAudio` of turns 1-4 over 2 runs is at most 10 % over the "before" run. The first run on 2026-12-19 was 2 times slower in every stage for an unknown reason. Repeat a run like that, and do not count it.
+- **D15 (follow-up limits):** Follow-up is also off on a `[failed]` screen and after "New conversation", and a lost conversation gives an error. In these 3 cases Claude does not know the screen, and the server sends no screen text (R44). A normal turn makes a new screen, and Follow-up works again.
 
 ## Files to Create or Update
 
@@ -240,10 +241,10 @@ If the message starts with [follow-up], answer with <spoken>…</spoken> only, a
 
 **Implementation Details:**
 - UPDATE (`internal/agui/events.go`):
-  - `TurnResult`: `Screen`, `ScreenFallback`, `ScreenSpoken`, `ScreenAudio`, `Steps`, `FollowUp`, `ScreenRunID`.
-  - `ErrorMetadata`: `Steps`, `FollowUp`, `ScreenRunID`.
+  - `TurnResult`: `Screen`, `ScreenFallback`, `ScreenSpoken`, `ScreenAudio`, `Steps`, `FollowUp`.
+  - `ErrorMetadata`: `Steps`, `FollowUp`.
   - Custom names `voice.screen` (`{messageId, delta}`) and `voice.step` (`{toolCallId, text}`).
-  - The note texts `no speech` and `new session` move here, with one helper `HasNote(note, text)`. It splits the note at `; `, because `joinNote` can add text after it. `Event.NoSpeech()` uses it.
+  - The note text `no speech` moves here, with `Event.NoSpeech()`. It splits the note at `; `, because `joinNote` can add text after it.
 - CREATE (`internal/agent/reply.go`):
   - `StatusLine(screen) (token, text string, ok bool)` reads the first line that is not blank.
   - `FallbackSpoken(screen, other)` follows the order of R17b: Status text, then 2 sentences of the screen, then 2 sentences of the other text. It uses `tts.SpeechText` and removes the R7 tokens and the R8 tags (D5).
@@ -412,39 +413,40 @@ Part 2, the main tab:
 
 ### Task 13: Follow-up Turns on the Server
 
-**ID:** `tc-task13` · **Complexity:** M · **PRD:** R15c, R40a, R41, R42-R44b, R46a · **Blocked By:** Tasks 3, 5, 7
+**ID:** `tc-task13` · **Complexity:** S · **PRD:** R15c, R40a, R41, R42-R44a, R44c, R46a · **Blocked By:** Tasks 3, 5, 7
 
 **Implementation Details:**
 - UPDATE (`readTurnForm`): fields `followUp` (`1` or absent) and `screenRunId` (the turn id pattern, at most 64 characters). One without the other gives 400.
-- CREATE (`internal/server/followup.go`): `followUpContext(repo, screenRunId)` reads the log and returns the text to add, or an error for a 400. It runs after the repo lock is taken and before the 202, so no other turn can change "the latest screen".
-- IMPLEMENT (when to add, R44 and X3): the screen is not the latest one, or a `voice.sessionReset` line or a later turn with the note `new session` (`HasNote`) comes after it, or it is a `[failed]` screen, or there is no session to resume.
-- IMPLEMENT (what to add): `result.screen`; for an old line, `result.reply`; for a failed line, the error text and the transcript.
-- IMPLEMENT (how, R44b): cut at 8192 bytes on a whole character. Then put a backslash between all characters of each run of 3 or more `<` or `>`. A plain replace of `>>>` is not enough: 5 characters give `>\>\>>>`, which closes the quote. Put the closing `>>>` on its own line. The transcript comes after the quote.
-- IMPLEMENT: `Opts.FreshPrompt`, the same prompt with the screen always added. `Ask` and `AskStream` use it for the retry without `--resume` (M8).
-- IMPLEMENT: the log line gets `followUp` and `screenRunId`, but no `screen`, `screenSpoken` or `screenAudio`. The logged transcript holds only what Brian said.
+- CREATE (`internal/server/followup.go`): `checkFollowUp(repo, screenRunId)` returns an error for a 400, or nil. It runs after the repo lock is taken and before the 202, so no other turn can change "the newest screen".
+- IMPLEMENT (R44, R44a): it passes only when all 3 are true: `screenRunId` is the newest line that `turnlog.Screens` gives, that line is a `RUN_FINISHED`, and `turnlog.LastSession` gives a session. `LastSession` is empty after a `voice.sessionReset`, so no other reset check is necessary. An old line with no `screen` passes too.
+- IMPLEMENT: the 400 texts are fixed. "A newer screen is there. Ask about that one." for an id that is a screen but not the newest. "Claude does not know this screen. Use the talk button." for a failed screen and after a reset.
+- IMPLEMENT (R44c): `Ask` and `AskStream` do not run a turn with `FollowUp` again when the session is gone. The error says that Claude lost the conversation and to use the talk button. Change `TestFollowUpMark` (Task 3), which expects the second run now.
+- IMPLEMENT: `Opts.FollowUp` is set (Task 3 made it). The message is the mark and the transcript, nothing else.
+- IMPLEMENT: the log line gets `followUp`, but no `screen`, `screenSpoken` or `screenAudio`. The logged transcript holds only what Brian said.
 
 **Validation (G7):**
-- Integration test `TestFollowUp`, which reads the stdin of the fake Claude: the latest screen adds nothing; an earlier one is added; each reset case, also with the note `new session; no audio: …`; a failed and an old screen; a lost conversation gets the screen in the retry.
-- The quote: 9 KB of text with a multi-byte character at the cut; runs of 1 to 10 `<` and `>`; text that ends with `>>`. The quoted part never holds `<<<` or `>>>`.
-- 400 for a bad id, an unknown id, an id of another repo, and the id of a follow-up. The repo lock is free after each 400.
+- Integration test `TestFollowUp`, which reads the stdin of the fake Claude: a follow-up on the newest screen sends the mark and the transcript, and no screen text; a second follow-up after it works too, because a follow-up is not a screen; an old line with no `screen` works.
+- 400 for an older screen, a failed newest screen, a reset after the newest screen, a bad id, an unknown id, an id of another repo, and the id of a follow-up. Claude does not run, and the repo lock is free after each 400.
+- A lost conversation: Claude runs one time, the turn ends with the error, and the next normal turn starts a new conversation.
 - A failed follow-up is not in `screens=1` after a restart.
 
 ### Task 14: Follow-up Button
 
-**ID:** `tc-task14` · **Complexity:** M · **PRD:** R15c, R18b, R40, R40a, R40b, R41, R41a, R45, R47 · **Blocked By:** Tasks 11-13
+**ID:** `tc-task14` · **Complexity:** M · **PRD:** R15c, R18b, R40, R40a, R40b, R41, R41a, R44, R45, R47 · **Blocked By:** Tasks 11-13
 
 **Implementation Details:**
 - UPDATE (`web/app.js`): `startPress` gets `{followUp, screenRunId}`. The id is the one of the screen at the press, so a later back or forward does not change it. Both hold buttons use one set-up function (`touchstart`, `contextmenu` and the pointer events) and one shared CSS class with the touch rules of `#talk` (`touch-action`, `user-select`, `-webkit-touch-callout`). Without these rules, a small finger move on the iPhone starts a scroll and ends the recording early.
 - UPDATE: `startPress` gets the pressed button for the pointer capture, the label and the color. Today it always uses the talk button.
-- IMPLEMENT: the button is off while a turn of this repo runs (`running`, Task 11, follow-ups too), while another button or Space records, on the live view, and when no screen shows. It must not turn itself off during its own press. A disabled button gets no release event, and the recording then runs to the 2-minute limit.
+- IMPLEMENT: the button is off while a turn of this repo runs (`running`, Task 11, follow-ups too), while another button or Space records, on the live view, and when no screen shows. It is also off when the screen that shows is not the newest one of the repo, is a `[failed]` screen, or has a "New conversation" line after it in the history (R44, D15). It must not turn itself off during its own press. A disabled button gets no release event, and the recording then runs to the 2-minute limit.
 - IMPLEMENT: a follow-up has no live view and never moves the position. Its steps, its errors and "no speech" go to the note of its own repo, also when it is not `pending`.
 - IMPLEMENT (R41a, Q5): when a follow-up ends with no `result.audio`, or its audio does not load or play, the note of its own repo shows "No audio:" and `result.spoken`. It goes in as text, never as HTML. The full text shows, and a long one wraps. The next send in this repo clears it. A follow-up whose voice Brian stopped himself, or that D8 keeps silent, does not count as "no audio".
+- IMPLEMENT: when the server refuses a follow-up with 400, the note shows its text, and the app loads the screens of that repo again. A newer screen from another tab or phone then shows up.
 - UPDATE (`web/api.js`): `sendTurn` sends the two fields.
 - UPDATE (`web/style.css`): the button that records is red. The other one is off.
 
 **Validation (G3, G8, Gate C):**
-- Web tests: hold and release of the button sends one turn; back, then follow-up sends the earlier `screenRunId`; the screen and the position stay, also after an error; steps in the note line; a follow-up in A shows no steps and no error under B's screen, and at its end only the D8 note shows there; a follow-up in A that fails after a send in B shows its error when Brian picks A again; off during a turn and a recording, also for a turn in A after a turn in B ended; Replay still plays the screen's own voice; a follow-up with no audio, and one whose audio file fails to load, show the spoken text in the note of their own repo and keep the screen, and one that Brian stops does not; hold Space sends a normal turn; plain mode.
-- Gate C: Level 1-3 pass. BRIAN: 5 follow-ups in Chrome, one of them on an earlier screen.
+- Web tests: hold and release of the button sends one turn; back turns the button off, and forward to the newest screen turns it on; off on a failed screen, and after "New conversation", also after a reload; a 400 for a screen that is not the newest one any more shows its text and loads the screens again; the screen and the position stay, also after an error; steps in the note line; a follow-up in A shows no steps and no error under B's screen, and at its end only the D8 note shows there; a follow-up in A that fails after a send in B shows its error when Brian picks A again; off during a turn and a recording, also for a turn in A after a turn in B ended; Replay still plays the screen's own voice; a follow-up with no audio, and one whose audio file fails to load, show the spoken text in the note of their own repo and keep the screen, and one that Brian stops does not; hold Space sends a normal turn; plain mode.
+- Gate C: Level 1-3 pass. BRIAN: 5 follow-ups in Chrome, and one look at an earlier screen: the Follow-up button is off there.
 
 ### Stage D: Add a Repo
 
@@ -627,7 +629,8 @@ Part 2, the main tab:
 | R42 | 13 | G7 |
 | R43 | 1, 3, 13 | Gate 0, G7 |
 | R43a | 1, 3, 4, 13 | Gate 0, G7 |
-| R44, R44a, R44b | 13 | G7 |
+| R44 | 13, 14 | G7, G8 |
+| R44a, R44c | 13 | G7 |
 | R45 | 12, 14 | G8 |
 | R46 | 10 | G8 |
 | R46a | 4, 13 | G7 |
@@ -675,7 +678,7 @@ Brian starts each review. All passes of one review run in one subagent. Each sta
 |---|---|---|---|---|
 | A | 4 | no | 3 | The parser and the audio queue are shared by every turn |
 | B | 3 | yes | 2 | The renderer handles text that Claude did not write |
-| C | 3 | yes | 2 | Quoted text goes into the prompt |
+| C | 3 | yes | 2 | New form fields from the client, and both hold buttons share one code path |
 | D | 4 | yes | 3 | File paths from the client, and edit rights for each new repo |
 
 ## Risks
