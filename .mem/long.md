@@ -72,6 +72,7 @@
 - [plan] Two-channels PRD (F1 voice + screen, F2 add repo, F3 debug tab, F4 replay, F5 follow-up; R1-R47 + sub-ids, G1-G8) → docs/plan/prd-two-channels.md; review (4 rounds, P/V/W/X) → docs/plan/reviews/prd-two-channels-review.md; implementation plan (20 tasks, stages 0 and A-E, map of every R and G to a task) → docs/plan/impl/two-channels-impl.md; plan review (5 rounds, T/U/W/X/Y) → docs/plan/reviews/two-channels-plan-review.md
 - [claude] The two-block system prompt is in internal/agent/system-prompt.txt (one sentence group per line, joined with a space). scripts/prompt-probe.sh tests it with real Claude. claude.go embeds it as `SystemPrompt`, and TestPromptProbe checks that the probe and the server send the same text. Run the probe again after a change of the text.
 - [tts] Reply parser with three parts → internal/speech/reply.go (Reply, SplitReply, Parts); cases in testdata/reply-cases.json. No caller yet: Task 4 moves internal/agent to it and deletes spoken.go.
+- [review] Two-channels Task 3 code review (A1-A9, T1-T12, U1-U2) → docs/plan/reviews/two-channels-task-3-code-review.md
 - [review] Two-channels Tasks 1-2 code review (A1-A20, B1-B7, C1-C4, D1-D5, T1-T17, U1-U7, V1-V3) → docs/plan/reviews/two-channels-tasks-1-2-code-review.md
 - [plan] Phase 2 plan review (P10-P14 resolved, all suggested options) → docs/plan/reviews/phase2-review.md
 - [pwa] iPhone app (PWA) lives in web/, embedded in the binary; Mac mini + iPhone steps and results → docs/plan/benchmarks/phase2-device.md

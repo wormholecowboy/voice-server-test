@@ -458,7 +458,8 @@ func TestServerScripted(t *testing.T) {
 		}
 	})
 
-	// Runs last: it checks every turn that the subtests above made.
+	// Runs last: it checks every turn that the subtests above made. With only
+	// some of them (-run), it can fail for want of a plain, stream or resumed run.
 	s.run(t, "system prompt of every turn", func(t *testing.T) {
 		runs := s.claudeRuns()
 		if len(runs) == 0 {

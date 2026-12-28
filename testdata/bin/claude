@@ -25,13 +25,16 @@ for a in "$@"; do
 done
 stdin=$(cat)
 if [ -n "$FAKE_CLAUDE_ARGS_FILE" ]; then
-  # One write per run: two runs at the same time must not mix their lines.
+  # Two runs at the same time must not mix their lines. The sh of macOS (bash)
+  # writes line by line, so cat appends the whole record in one write.
   record=$(
     for a in "$@"; do printf '%s\n' "$a"; done
     if [ -n "$stdin" ]; then printf '%s\n' "$stdin" | sed 's/^/STDIN:/'; fi
     echo "--END--"
   )
-  printf '%s\n' "$record" >> "$FAKE_CLAUDE_ARGS_FILE"
+  printf '%s\n' "$record" > "$FAKE_CLAUDE_ARGS_FILE.$$"
+  cat "$FAKE_CLAUDE_ARGS_FILE.$$" >> "$FAKE_CLAUDE_ARGS_FILE"
+  rm -f "$FAKE_CLAUDE_ARGS_FILE.$$"
 fi
 if [ -n "$FAKE_CLAUDE_SLEEP" ]; then sleep "$FAKE_CLAUDE_SLEEP" >/dev/null 2>&1 & wait $!; fi
 case "$FAKE_CLAUDE_MODE" in
