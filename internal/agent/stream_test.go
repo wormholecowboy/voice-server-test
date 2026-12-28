@@ -74,16 +74,18 @@ func (c *capture) steps() []string {
 	return out
 }
 
-// checkNoTags checks that no block tag got into the voice, the events or the
-// result's screen.
+// checkNoTags checks that no block tag got into the voice or a screen, streamed
+// or final. The other text and the tool arguments may hold tags.
 func checkNoTags(t *testing.T, c *capture, res StreamResult) {
 	t.Helper()
 	texts := append([]string{res.Screen, res.ScreenSpoken, res.Spoken}, c.said...)
 	for _, e := range c.evs {
-		texts = append(texts, e.Delta, string(e.Value))
+		if e.Type == agui.TextMessageStart {
+			texts = append(texts, c.screen(e.MessageID))
+		}
 	}
 	for _, text := range texts {
-		if blockTag.MatchString(text) || strings.Contains(text, `\u003c`) {
+		if blockTag.MatchString(text) {
 			t.Errorf("a tag is left in %q", text)
 		}
 	}
@@ -91,7 +93,8 @@ func checkNoTags(t *testing.T, c *capture, res StreamResult) {
 
 // checkPairs checks AG-UI's rules: every START has one END with the same
 // id after it, content, screen text and args sit between them, no delta is
-// empty, and each finished tool call has one voice.step right after it.
+// empty, and each finished tool call has one voice.step right after it (a call
+// that was cut has none).
 func checkPairs(t *testing.T, evs []agui.Event) {
 	t.Helper()
 	open := map[string]bool{}
@@ -103,13 +106,11 @@ func checkPairs(t *testing.T, evs []agui.Event) {
 				t.Errorf("event %d: voice.screen outside its message or empty: %s", i, e.Value)
 			}
 		}
-		afterTool := i > 0 && evs[i-1].Type == agui.ToolCallEnd
-		if isStep := e.Name == agui.Step; isStep != afterTool {
-			t.Errorf("event %d: want one voice.step right after each TOOL_CALL_END: %+v", i, e)
-		} else if isStep {
+		if e.Name == agui.Step {
 			var v agui.StepValue
-			if json.Unmarshal(e.Value, &v) != nil || v.ToolCallID != evs[i-1].ToolCallID || v.Text == "" {
-				t.Errorf("event %d: voice.step %s after %+v", i, e.Value, evs[i-1])
+			afterTool := i > 0 && evs[i-1].Type == agui.ToolCallEnd
+			if !afterTool || json.Unmarshal(e.Value, &v) != nil || v.ToolCallID != evs[i-1].ToolCallID || v.Text == "" {
+				t.Errorf("event %d: voice.step %s is not right after its TOOL_CALL_END", i, e.Value)
 			}
 		}
 		switch e.Type {
@@ -372,9 +373,10 @@ func TestStreamCutAfterToolStartEndsTheCall(t *testing.T) {
 }
 
 func TestStreamToolArgsCapped(t *testing.T) {
-	big := strings.Repeat("é", 3000) // 6000 bytes
+	big := "x" + strings.Repeat("é", 3000) // the cap falls inside a character
 	d := se(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":` + quote(big) + `}}`)
-	_, c := parse(msgStart, toolStart(0, "toolu_w", "Write"), d, d, blockStop(0), msgStop)
+	small := se(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"y"}}`)
+	_, c := parse(msgStart, toolStart(0, "toolu_w", "Write"), d, small, d, blockStop(0), msgStop)
 	checkPairs(t, c.evs)
 	n := 0
 	for _, e := range c.evs {
@@ -385,7 +387,7 @@ func TestStreamToolArgsCapped(t *testing.T) {
 			}
 		}
 	}
-	if n > MaxToolText || n < MaxToolText-2 {
+	if n != MaxToolText-1 {
 		t.Errorf("args bytes %d", n)
 	}
 	if got := c.types(); got[len(got)-2] != agui.ToolCallEnd {
@@ -511,6 +513,13 @@ func TestStreamErrorResult(t *testing.T) {
 	t.Setenv("FAKE_CLAUDE_STREAM_FILE", f)
 	if _, err := AskStream(context.Background(), o, "t_1", c.emit, c.speak); err == nil || !strings.Contains(err.Error(), "no result") {
 		t.Errorf("err = %v", err)
+	}
+	// It keeps the steps and the times, as each failed turn does.
+	t.Setenv("FAKE_CLAUDE_STREAM_FILE", writeStream(t, append([]string{`{"type":"system","subtype":"init","session_id":"s"}`},
+		messageLines("<spoken>Let me look at that file now.</spoken>", "toolu_1")...)...))
+	res, err := AskStream(context.Background(), o, "t_1", c.emit, c.speak)
+	if err == nil || !reflect.DeepEqual(res.Steps, []string{"Using Read"}) || res.FirstLineMS < 1 || res.FirstSpokenMS < 1 {
+		t.Errorf("no result line: err %v, steps %q, first line %d ms, first spoken %d ms", err, res.Steps, res.FirstLineMS, res.FirstSpokenMS)
 	}
 }
 
@@ -648,7 +657,7 @@ func TestStreamFirstTimingsKeptOnError(t *testing.T) {
 	t.Setenv("FAKE_CLAUDE_STREAM_DELAY", "0.05")
 	c := &capture{}
 	res, err := AskStream(context.Background(), o, "t_1", c.emit, c.speak)
-	if err == nil || !strings.Contains(err.Error(), "boom") {
+	if err == nil || !strings.Contains(err.Error(), "boom") || len(res.Steps) != 0 {
 		t.Fatalf("err %v, want the failed result", err)
 	}
 	if res.FirstLineMS < 1 || res.FirstTextMS <= res.FirstLineMS || res.FirstSpokenMS < res.FirstTextMS {
@@ -743,6 +752,28 @@ func TestStreamFollowUpHasNoScreen(t *testing.T) {
 		if len(c.said) == 0 || res.SpokenFallback {
 			t.Errorf("%s: said %q, fallback %v", name, c.said, res.SpokenFallback)
 		}
+	}
+}
+
+// A follow-up with no voice block gets the fallback voice, with the index of
+// its final message. Its screen text and the text after it stay apart.
+func TestStreamFollowUpFallback(t *testing.T) {
+	final := "<screen>[info] The audio test fails today\n- one\n</screen>More text here."
+	lines := append(messageLines("<spoken>Let me look at this first.</spoken>", "toolu_1"), messageLines(final, "")...)
+	p, c := parseTurn(true, append(lines, resultLine(final))...)
+	checkPairs(t, c.evs)
+	res := p.finish()
+	if !reflect.DeepEqual(c.said, []string{"Let me look at this first.", "The audio test fails today."}) || !reflect.DeepEqual(c.saidIn, []int{0, 1}) || !res.SpokenFallback {
+		t.Errorf("said %q in %v, fallback %v", c.said, c.saidIn, res.SpokenFallback)
+	}
+	if want := "[info] The audio test fails today\n- one\n\nMore text here."; res.Reply != want {
+		t.Errorf("reply %q", res.Reply)
+	}
+	if want := "[info] The audio test fails today\n- one\n\n\nMore text here."; c.text("t_x_m1") != want {
+		t.Errorf("text %q", c.text("t_x_m1"))
+	}
+	if res.Screen != "" || c.screen("t_x_m1") != "" {
+		t.Errorf("a follow-up has the screen %q, streamed %q", res.Screen, c.screen("t_x_m1"))
 	}
 }
 
@@ -844,18 +875,81 @@ func TestStreamLineBeforeTheTags(t *testing.T) {
 	}
 }
 
-// A blank last text block is not the final message, and an empty result line
-// makes every message an earlier one.
+// The final message is the one that the result line repeats. When none does,
+// every message is an earlier one, and no sentence has the final index.
 func TestStreamWhichMessageIsFinal(t *testing.T) {
-	final := "<spoken>It is all done and tested now.</spoken> The end."
-	lines := []string{msgStart, textStart(0), textDelta(0, final), blockStop(0), textStart(1), blockStop(1), msgStop, resultLine(final)}
-	p, _ := parse(lines...)
-	if res := p.finish(); res.Reply != "The end." || res.FinalMessage != 0 {
-		t.Errorf("blank last block: reply %q, final %d", res.Reply, res.FinalMessage)
+	const cue = "I will read one more file."
+	const answer = "The port is 8080 in the config."
+	cases := []struct {
+		name          string
+		lines         []string
+		final         int
+		screen, reply string
+		saidIn        []int
+	}{
+		{"a blank last block", []string{msgStart, textStart(0), textDelta(0, answer), blockStop(0), textStart(1), textDelta(1, "\n"), blockStop(1), msgStop, resultLine(answer)},
+			0, "[info]\n" + answer, answer, []int{0}},
+		{"a tool call before it", append(append(messageLines(cue, "toolu_1"), messageLines(answer+"\n", "")...), resultLine(answer)),
+			1, "[info]\n" + answer, cue + "\n\n" + answer, []int{1}},
+		{"a result that never came as a message", append(messageLines(cue, "toolu_1"), resultLine(answer)),
+			1, "[info]\n" + answer, cue + "\n\n" + answer, []int{1}},
+		{"an empty result", append(messageLines(cue, "toolu_1"), resultLine("")),
+			1, "[info]", cue, nil},
 	}
-	p, c := parse(append(messageLines("I will read one more file.", "toolu_1"), resultLine(""))...)
-	if res := p.finish(); res.Reply != "I will read one more file." || res.Screen != "[info]" || len(c.said) != 0 {
-		t.Errorf("empty result: reply %q, screen %q, said %q", res.Reply, res.Screen, c.said)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, c := parse(tc.lines...)
+			res := p.finish()
+			if res.FinalMessage != tc.final || !reflect.DeepEqual(c.saidIn, tc.saidIn) {
+				t.Errorf("final %d, said %q in %v", res.FinalMessage, c.said, c.saidIn)
+			}
+			if res.Screen != tc.screen || res.Reply != tc.reply {
+				t.Errorf("screen %q, reply %q", res.Screen, res.Reply)
+			}
+		})
+	}
+}
+
+// The stream stops inside the final text, and then the whole message comes at once.
+func TestStreamCopyCompletesACutText(t *testing.T) {
+	text := "<spoken>Two of the tests fail right now.</spoken><screen>[failed] 2 tests</screen>"
+	copyLine := `{"type":"assistant","message":{"content":[{"type":"text","text":` + quote(text) + `}]},"parent_tool_use_id":null}`
+	for _, start := range []string{"<spo", "<spoken>Two of", text[:len(text)-12]} {
+		p, c := parse(msgStart, textStart(0), textDelta(0, start), copyLine, textDelta(0, "late"), blockStop(0), msgStop, resultLine(text))
+		checkPairs(t, c.evs)
+		if !reflect.DeepEqual(c.said, []string{"Two of the tests fail right now."}) || c.screen("t_x_m0") != "[failed] 2 tests" {
+			t.Errorf("cut after %q: said %q, streamed screen %q", start, c.said, c.screen("t_x_m0"))
+		}
+		if res := p.finish(); res.FinalMessage != 0 || res.Reply != "" {
+			t.Errorf("cut after %q: final %d, reply %q", start, res.FinalMessage, res.Reply)
+		}
+	}
+}
+
+// An API retry sends the message again. The half one leaves no screen in the
+// reply and no step, because its tool call never ran.
+func TestStreamRetriedMessageLeavesNothing(t *testing.T) {
+	final := "<spoken>Two of the tests fail right now.</spoken><screen>[failed] 2 tests</screen>"
+	lines := []string{msgStart, textStart(0), textDelta(0, "Half a line. "), blockStop(0), toolStart(1, "toolu_1", "Bash")}
+	lines = append(lines, messageLines("Whole line.", "toolu_2")...)
+	lines = append(lines, msgStart, textStart(0), textDelta(0, "<screen>[failed] Tw"))
+	lines = append(lines, messageLines(final, "")...)
+	p, c := parse(append(lines, resultLine(final))...)
+	checkPairs(t, c.evs)
+	res := p.finish()
+	if res.Reply != "Whole line." || res.Screen != "[failed] 2 tests" || res.FinalMessage != 3 {
+		t.Errorf("reply %q, screen %q, final %d", res.Reply, res.Screen, res.FinalMessage)
+	}
+	if want := []string{"Using Read"}; !reflect.DeepEqual(res.Steps, want) || !reflect.DeepEqual(c.steps(), want) {
+		t.Errorf("steps %q, sent %q", res.Steps, c.steps())
+	}
+}
+
+// A line break in the voice block ends a sentence and is not in the text.
+func TestStreamScreenSpokenIsPartOfSpoken(t *testing.T) {
+	res, _ := finishTurn(t, "<spoken>\nTwo of the tests fail\nThe names are on screen.\n</spoken>")
+	if want := "Two of the tests fail The names are on screen."; res.ScreenSpoken != want || res.Spoken != want {
+		t.Errorf("screenSpoken %q, spoken %q", res.ScreenSpoken, res.Spoken)
 	}
 }
 

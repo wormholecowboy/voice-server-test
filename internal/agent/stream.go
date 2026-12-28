@@ -37,7 +37,8 @@ type StreamResult struct {
 	Screen         string
 	ScreenFallback bool
 	// ScreenSpoken is the final message's voice text, or its fallback.
-	// FinalMessage is the index that speak got with it.
+	// FinalMessage is the index that speak got with it. No sentence has that
+	// index when the text of the result line never came as a message.
 	ScreenSpoken string
 	FinalMessage int
 	// ToolCalls are the main thread's tool names, in order.
@@ -114,12 +115,16 @@ type block struct {
 	id       string // messageId, or toolCallId
 	open     bool
 	silent   bool // a tool call already sent from its assistant copy
+	cut      bool // its message broke off, and Claude Code sent a new one
 	gotDelta bool
 	raw      strings.Builder // text: all of it; tool call: the arguments sent so far
 	reply    speech.Reply
 	split    speech.Splitter
 	screen   strings.Builder
 	other    strings.Builder
+	// gap goes before the next other text: the blank line after the screen
+	// text of a follow-up.
+	gap string
 
 	tool  string          // tool call: its name
 	input json.RawMessage // tool call: its whole arguments, when the assistant copy came
@@ -178,15 +183,11 @@ func (p *streamParser) run(ctx context.Context, o Opts) (StreamResult, bool, err
 }
 
 // finish builds the result once claude has exited. The final message is the
-// text of the result line, and its index is the one of the last text message
-// that is not blank.
+// text of the result line.
 func (p *streamParser) finish() StreamResult {
 	r := p.result
 	ans := SplitReply(r.Result, p.followUp)
-	final := max(len(p.texts)-1, 0)
-	for final > 0 && strings.TrimSpace(p.texts[final].raw.String()) == "" {
-		final--
-	}
+	final := p.finalMessage()
 	for _, sentence := range ans.fallback {
 		p.say(final, sentence)
 	}
@@ -200,21 +201,31 @@ func (p *streamParser) finish() StreamResult {
 	res.Spoken = strings.Join(p.spoken, " ")
 	res.SpokenFallback = ans.SpokenFallback
 	res.Screen, res.ScreenFallback = ans.Screen, ans.ScreenFallback
-	res.ScreenSpoken, res.FinalMessage = ans.Spoken, final
+	res.ScreenSpoken, res.FinalMessage = oneLine(ans.Spoken), final
 	res.ToolCalls = p.toolCalls
 	return res
 }
 
-// earlierText is the screen and the other text of each message before the
-// one with index final. Only the debug tab shows it.
-func (p *streamParser) earlierText(final int) string {
-	earlier := p.texts
-	// With an empty result line, no text message is the final one.
-	if len(earlier) > 0 && strings.TrimSpace(p.result.Result) != "" {
-		earlier = earlier[:final]
+// finalMessage is the index of the text message that the result line repeats.
+// When there is none, it is the index that the next message would get.
+func (p *streamParser) finalMessage() int {
+	result := strings.TrimSpace(p.result.Result)
+	for i := len(p.texts) - 1; i >= 0 && result != ""; i-- {
+		if strings.TrimSpace(p.texts[i].raw.String()) == result {
+			return i
+		}
 	}
+	return len(p.texts)
+}
+
+// earlierText is the screen and the other text of each message but the one
+// with index final. Only the debug tab shows it.
+func (p *streamParser) earlierText(final int) string {
 	var texts []string
-	for _, b := range earlier {
+	for i, b := range p.texts {
+		if i == final || b.cut {
+			continue
+		}
 		texts = append(texts, b.screen.String(), b.other.String())
 	}
 	return joinTexts(texts...)
@@ -285,7 +296,13 @@ func (p *streamParser) line(b []byte) {
 func (p *streamParser) event(ev apiEvent) {
 	switch ev.Type {
 	case "message_start":
-		p.closeAll() // a message cut without message_stop (an API retry) still ends its blocks
+		// A message cut without message_stop (an API retry) still ends its blocks.
+		if p.inMessage {
+			for _, b := range p.blocks {
+				b.cut = true
+			}
+		}
+		p.closeAll()
 		p.blocks = map[int]*block{}
 		p.lastText = ""
 		p.inMessage = true
@@ -332,6 +349,14 @@ func (p *streamParser) assistant(items []contentBlock) {
 			}
 			if b := p.findBlock(func(b *block) bool { return b.text && b.open && !b.gotDelta }); b != nil {
 				p.textDelta(b, it.Text)
+				continue
+			}
+			// The stream stopped inside this text, and the copy holds the rest.
+			if b := p.findBlock(func(b *block) bool {
+				return b.text && b.open && len(it.Text) > b.raw.Len() && strings.HasPrefix(it.Text, b.raw.String())
+			}); b != nil {
+				p.textDelta(b, it.Text[b.raw.Len():])
+				p.closeBlock(b)
 				continue
 			}
 			if p.findBlock(func(b *block) bool {
@@ -445,12 +470,18 @@ func (p *streamParser) route(b *block, parts speech.Parts) {
 	if !b.reply.InSpoken() {
 		p.sayAll(b, b.split.Flush())
 	}
-	if p.followUp {
+	switch {
+	case parts.Screen == "":
+	case p.followUp:
 		p.show(b, parts.Screen)
-	} else {
+		b.gap = "\n\n"
+	default:
 		p.draw(b, parts.Screen)
 	}
-	p.show(b, parts.Other)
+	if parts.Other != "" {
+		p.show(b, b.gap+parts.Other)
+		b.gap = ""
+	}
 }
 
 func (p *streamParser) argsDelta(b *block, s string) {
@@ -475,7 +506,9 @@ func (p *streamParser) closeBlock(b *block) {
 	if !b.text {
 		if !b.silent {
 			p.send(agui.Event{Type: agui.ToolCallEnd, ToolCallID: b.id})
-			p.step(b)
+			if !b.cut { // a cut call never ran
+				p.step(b)
+			}
 		}
 		return
 	}
@@ -508,18 +541,12 @@ func (p *streamParser) step(b *block) {
 
 // draw sends screen text.
 func (p *streamParser) draw(b *block, screen string) {
-	if screen == "" {
-		return
-	}
 	b.screen.WriteString(screen)
 	p.send(agui.NewCustom(agui.Screen, agui.ScreenValue{MessageID: b.id, Delta: screen}))
 }
 
 // show sends text for the debug tab.
 func (p *streamParser) show(b *block, other string) {
-	if other == "" {
-		return
-	}
 	b.other.WriteString(other)
 	p.send(agui.Event{Type: agui.TextMessageContent, MessageID: b.id, Delta: other})
 }

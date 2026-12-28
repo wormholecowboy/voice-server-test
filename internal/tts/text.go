@@ -13,7 +13,7 @@ var (
 	codeFence  = regexp.MustCompile("(?s)```.*?(```|$)")
 	inlineCode = regexp.MustCompile("`([^`]*)`")
 	mdLink     = regexp.MustCompile(`\[([^\]]+)\]\([^)]*\)`)
-	heading    = regexp.MustCompile(`(?m)^\s{0,3}#{1,6}\s*`)
+	heading    = regexp.MustCompile(`(?m)^\s{0,3}#{1,6}(?:\s+|$)`)
 	bullet     = regexp.MustCompile(`(?m)^\s*(?:[-*+]|\d+[.)])\s+`)
 	quote      = regexp.MustCompile(`(?m)^\s*>\s?`)
 	emphasis   = regexp.MustCompile(`\*\*|__|\*|~~`)

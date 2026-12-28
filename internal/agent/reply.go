@@ -53,12 +53,13 @@ func SplitReply(raw string, followUp bool) Answer {
 var statusTokens = []string{"[done]", "[needs-you]", "[failed]", "[info]"}
 
 // StatusLine reads a screen's Status line, its first line that is not blank.
+// A colon after the token is not part of the text.
 // ok is false when that line does not start with a status token.
 func StatusLine(screen string) (token, text string, ok bool) {
 	line, _, _ := strings.Cut(strings.TrimSpace(screen), "\n")
 	for _, token := range statusTokens {
 		if text, found := strings.CutPrefix(line, token); found {
-			return token, strings.TrimSpace(text), true
+			return token, strings.TrimSpace(strings.TrimPrefix(text, ":")), true
 		}
 	}
 	return "", "", false
@@ -85,13 +86,9 @@ func FallbackSpoken(screen, other string) []string {
 	return nil
 }
 
-var (
-	// unspeakable are the status tokens, and the ✓ and ✗ of a claim.
-	unspeakable = removerOf(append([]string{"✓", "✗"}, statusTokens...))
-	// inferredTag is the ~ of a claim: first on a line, in a list item or in a
-	// table cell, with a space or the end after it. So ~/.voice-server stays.
-	inferredTag = regexp.MustCompile(`(?m)(^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?|\|[ \t]*)~([ \t|]|$)`)
-)
+// unspeakable are the status tokens and the ✓ and ✗ of a claim. They go
+// wherever they stand, because a voice cannot say them.
+var unspeakable = removerOf(append([]string{"✓", "✗"}, statusTokens...))
 
 func removerOf(texts []string) *strings.Replacer {
 	var pairs []string
@@ -101,13 +98,58 @@ func removerOf(texts []string) *strings.Replacer {
 	return strings.NewReplacer(pairs...)
 }
 
+var (
+	headingLine = regexp.MustCompile(`^#{1,6}(?:\s|$)`)
+	listMarker  = regexp.MustCompile(`^(?:[-*+]|\d+[.)])\s+`)
+	tableRule   = regexp.MustCompile(`^[-:|\s]+$`)
+)
+
 // speakable cuts Markdown into sentences for the voice, without its marks,
-// status tokens, claim tags and block tags.
+// headings, status tokens, claim tags and block tags. Each table row is a
+// sentence.
 func speakable(markdown string) []string {
-	text := unspeakable.Replace(dropBlockTags(markdown))
-	text = inferredTag.ReplaceAllString(text, "$1$2")
+	var lines []string
+	for _, line := range strings.Split(dropBlockTags(markdown), "\n") {
+		line = strings.TrimSpace(line)
+		marker := listMarker.FindString(line)
+		switch {
+		case headingLine.MatchString(line):
+			continue
+		case strings.HasPrefix(line, "|"):
+			line = speakableRow(line)
+		case marker != "":
+			line = marker + dropInferredTag(line[len(marker):])
+		}
+		lines = append(lines, unspeakable.Replace(line))
+	}
 	var splitter speech.Splitter
-	return append(splitter.Write(tts.SpeechText(text)), splitter.Flush()...)
+	return append(splitter.Write(tts.SpeechText(strings.Join(lines, "\n"))), splitter.Flush()...)
+}
+
+// speakableRow turns a table row into its cells with commas between them. The
+// row under a table's head has nothing to say.
+func speakableRow(row string) string {
+	if tableRule.MatchString(row) {
+		return ""
+	}
+	var cells []string
+	for _, cell := range strings.Split(row, "|") {
+		cell = strings.TrimSpace(unspeakable.Replace(dropInferredTag(strings.TrimSpace(cell))))
+		if cell != "" {
+			cells = append(cells, cell)
+		}
+	}
+	return strings.Join(cells, ", ")
+}
+
+// dropInferredTag removes the ~ of a claim from the start of a list item or a
+// table cell. It is a tag only with a space or the end after it, so
+// ~/.voice-server stays.
+func dropInferredTag(text string) string {
+	if rest, found := strings.CutPrefix(text, "~"); found && (rest == "" || rest[0] == ' ' || rest[0] == '\t') {
+		return strings.TrimSpace(rest)
+	}
+	return text
 }
 
 // BuildScreen makes the screen of a normal turn whose final message has none:
@@ -121,9 +163,16 @@ func BuildScreen(spoken, other string) string {
 // other text when Claude writes something before the first one.
 var blockTag = regexp.MustCompile(`</?(?:spoken|screen)>`)
 
+// opensWord and endsWord match the text before and after a word in a sentence.
+var (
+	opensWord = regexp.MustCompile(`[\s(\["'“‘]$`)
+	endsWord  = regexp.MustCompile(`^[\s)\]"'”’.,;:!?]`)
+)
+
 // dropBlockTags removes the block tags from text. A tag that touches the text
 // next to it leaves a line break, so that "Done.</spoken><screen>[done]" does
-// not run together. A tag that is named in a sentence or in code leaves none.
+// not run together. A tag that is named in a sentence, such as "(<screen>),",
+// or in code leaves none.
 func dropBlockTags(text string) string {
 	var kept strings.Builder
 	from := 0
@@ -132,8 +181,8 @@ func dropBlockTags(text string) string {
 		kept.WriteString(text[from:at[0]])
 		from = at[1]
 		inCode := strings.HasSuffix(before, "`") || strings.HasPrefix(after, "`")
-		apart := strings.TrimRight(before, " \t\r\n") != before && strings.TrimLeft(after, " \t\r\n") != after
-		if !inCode && !apart {
+		inSentence := opensWord.MatchString(before) && endsWord.MatchString(after)
+		if !inCode && !inSentence {
 			kept.WriteString("\n")
 		}
 	}

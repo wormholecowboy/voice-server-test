@@ -20,6 +20,8 @@ func TestSplitReply(t *testing.T) {
 			want: Answer{Spoken: "Only spoken.", Screen: "[info]\nOnly spoken.", ScreenFallback: true}},
 		{name: "an empty screen block is no screen", raw: "<spoken>Port 8080.</spoken><screen> \n</screen>",
 			want: Answer{Spoken: "Port 8080.", Screen: "[info]\nPort 8080.", ScreenFallback: true}},
+		{name: "a blank voice block is no voice block", raw: "<spoken>\n </spoken>\n<screen>[done] It is built</screen> \n",
+			want: Answer{Spoken: "It is built.", SpokenFallback: true, Screen: "[done] It is built"}},
 		{name: "no blocks: the voice is not on the built screen twice", raw: "This is sentence one. This is sentence two. This is sentence three.",
 			want: Answer{Spoken: "This is sentence one. This is sentence two.", SpokenFallback: true,
 				Screen: "[info]\nThis is sentence one. This is sentence two. This is sentence three.", ScreenFallback: true,
@@ -59,6 +61,7 @@ func TestStatusLine(t *testing.T) {
 		{"## Facts\n[done] Built", "", "", false},
 		{"[ok] Built", "", "", false},
 		{"It is [done]", "", "", false},
+		{"[done]: Built", "[done]", "Built", true},
 		{"", "", "", false},
 	}
 	for _, c := range cases {
@@ -77,14 +80,25 @@ func TestFallbackSpoken(t *testing.T) {
 			[]string{"The build stopped early.", "It has two errors. Both are in main.go."}},
 		{"no status text: two sentences of the screen", "[done]\n\n- ✓ The first fact is here\n- ~ The second fact is here\n- ✗ The third fact is here", "Other text here.",
 			[]string{"The first fact is here.", "The second fact is here."}},
-		{"no Status line", "- ✓ The **first** fact is here\n- See ~/.voice-server/logs for more\n- Third", "",
+		{"no Status line", "- ✗ The **first** fact is here\n- See ~/.voice-server/logs for more\n- Third", "",
 			[]string{"The first fact is here.", "See ~/.voice-server/logs for more."}},
-		{"claim tags in a table", "| Test name here | ✓ |\n| ~ | Second row here |", "",
-			[]string{", Test name here , , , , Second row here ,"}},
-		{"a ~ or a number range in the text stays", "About 3 ~ 4 tests fail each day.", "", []string{"About 3 ~ 4 tests fail each day."}},
+		{"two rows of a table, without its rule and its claim tags", "| Name of the test | State |\n|---|:-:|\n|TestJoin in the audio package|~|\n| ~ | ✗ third row, and it is long |", "",
+			[]string{"Name of the test, State.", "TestJoin in the audio package."}},
+		{"claim tags in table cells", "|~|The first cell is here|~ and the last|\n| ✗ no | ~/.voice-server is here |", "",
+			[]string{"The first cell is here, and the last.", "no, ~/.voice-server is here."}},
+		{"each kind of list item", "1. ~ The first fact is here\r\n  * ~ The second fact is here", "",
+			[]string{"The first fact is here.", "The second fact is here."}},
+		{"the last kinds of list item", "2) ~\tThe first fact is here\n+ ~\n- ~ The second fact is here", "",
+			[]string{"The first fact is here.", "The second fact is here."}},
+		{"a ~ that means about stays", "~ 5 minutes per run are needed. About 3 ~ 4 tests fail.", "",
+			[]string{"~ 5 minutes per run are needed.", "About 3 ~ 4 tests fail."}},
+		{"headings are not spoken", "[done]\n\n## Facts\n- One fact stands here\n###### Next\nFix the first test now", "",
+			[]string{"One fact stands here.", "Fix the first test now."}},
+		{"a screen with only a heading: the other text", "## Facts\n#", "The other text is here.", []string{"The other text is here."}},
+		{"a number sign in the status text", "[failed] #123 is still broken today", "", []string{"#123 is still broken today."}},
 		{"only tokens in the screen: the other text", "[done] ✓", "The other text is here.", []string{"The other text is here."}},
-		{"no screen", "", "# A title that is long\nThe **answer** is `42` for now. The third sentence.",
-			[]string{"A title that is long.", "The answer is 42 for now."}},
+		{"no screen", "", "The **answer** is `42` for now. The second one is `43` here. The third sentence.",
+			[]string{"The answer is 42 for now.", "The second one is 43 here."}},
 		{"tags in the other text", "", "Here it is:<spoken>The tests are green now.</spoken><screen>[done] Tests are green</screen>",
 			[]string{"Here it is: The tests are green now.", "Tests are green."}},
 		{"nothing to say", " \n", "", nil},
@@ -98,12 +112,21 @@ func TestFallbackSpoken(t *testing.T) {
 	}
 }
 
+// Blank texts leave no gap, and the texts keep their own line breaks.
+func TestJoinTexts(t *testing.T) {
+	if got := joinTexts("", " \n", "\na\nb\n", "\t", "c "); got != "a\nb\n\nc" {
+		t.Errorf("got %q", got)
+	}
+}
+
 func TestBuildScreen(t *testing.T) {
 	cases := []struct{ name, spoken, other, want string }{
 		{"both", "Port 8080.", "- `listen` is set", "[info]\nPort 8080.\n\n- `listen` is set"},
 		{"only other text", "", "Just text.", "[info]\nJust text."},
 		{"nothing", "", "", "[info]"},
 		{"tags that touch the text", "", "Hi.\n<spoken>Done.</spoken><screen>[done] Built</screen>", "[info]\nHi.\n\nDone.\n\n[done] Built"},
+		{"tags between punctuation in a sentence", "", "It reads (<screen>), not <spoken>, aloud, and \"</screen>\" too.", "[info]\nIt reads (), not , aloud, and \"\" too."},
+		{"tags at line ends", "", "Hi.\n<spoken>\nDone.\n</spoken>\r\n<screen>\n[done] Built\n</screen>", "[info]\nHi.\n\nDone.\n\r\n\n[done] Built"},
 		{"tags named in a sentence", "The <screen> tag is read.", "Both `<spoken>` and </screen> count.", "[info]\nThe  tag is read.\n\nBoth `` and  count."},
 	}
 	for _, c := range cases {

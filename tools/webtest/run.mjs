@@ -1587,7 +1587,7 @@ await t('golden: the recorded stream turn shows its text and tool, plays every c
     await flush();
     statuses.add($('status').textContent);
     const text = $('reply').hidden ? '' : $('reply').children.map((c) => c.textContent).join('\n');
-    if (text && text !== shown.at(-1)) shown.push(text);
+    if (!f.data.includes('"RUN_FINISHED"') && text && text !== shown.at(-1)) shown.push(text);
     if (state() === 'speaking') endClip(); // each clip is over at once
     await flush();
   }
@@ -1596,7 +1596,8 @@ await t('golden: the recorded stream turn shows its text and tool, plays every c
   assert.equal(es.readyState, 2);
   assert.ok(statuses.has('Using Read…') && statuses.has('Reading config.json…'), [...statuses].join(' | '));
   // The line before the tool call is only a voice block: it is spoken, not shown.
-  assert.ok(shown.length > 0 && STREAM_REPLY.startsWith(shown[0].trim()), shown[0]);
+  // The text comes in pieces, all of it before RUN_FINISHED.
+  assert.ok(shown.length > 1 && STREAM_REPLY.startsWith(shown[0].trim()), shown.join(' | '));
   assert.equal(shown.at(-1), STREAM_REPLY);
   assert.deepEqual(played(), [0, 1, 2].map((n) => `/audio/${STREAM_RUN}_${n}.wav`));
   assert.ok([0, 1, 2].every((n) => revoked.includes(`blob:/audio/${STREAM_RUN}_${n}.wav`)));

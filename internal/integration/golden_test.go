@@ -150,7 +150,7 @@ func checkScripted(t *testing.T, frames []frame) {
 	t.Helper()
 	ts := types(frames)
 	clips := 0
-	shown := false // a text delta of the current message came already
+	shown := false // the current message has sent a text delta, or has ended
 	for i, f := range frames {
 		if f.caughtUp() && (i == 0 || ts[i-1] != "STEP_STARTED:claude") {
 			t.Fatalf("voice.caughtUp came after %v, not right after STEP_STARTED claude: the recording ran slower than scripted", ts[:i])
@@ -158,15 +158,16 @@ func checkScripted(t *testing.T, frames []frame) {
 		switch f.ev.Type {
 		case agui.TextMessageStart:
 			shown = false
-		case agui.TextMessageContent:
+		case agui.TextMessageContent, agui.TextMessageEnd:
 			shown = true
 		}
 		if f.is(agui.Custom, agui.Audio) {
 			clips++
-			// Each message's spoken part ends 0.2 s before its display
-			// text starts; a clip later than that is a slow Kokoro fake.
+			// Each message's spoken part ends 0.2 s or more before its other
+			// text starts, or before its end when it has none. A clip later
+			// than that is a slow Kokoro fake.
 			if shown {
-				t.Fatalf("voice.audio came after its message's text, at %v: the recording ran slower than scripted", ts[:i+1])
+				t.Fatalf("voice.audio came after its message's text or end, at %v: the recording ran slower than scripted", ts[:i+1])
 			}
 		}
 	}

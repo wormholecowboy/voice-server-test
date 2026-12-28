@@ -1,9 +1,9 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"path"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -54,33 +54,46 @@ func stepText(tool string, input json.RawMessage) string {
 	return "Running " + command
 }
 
-// inputField returns one text field of a tool call's arguments, or "" when it
-// is missing, blank or not a text.
+// inputField returns one top-level text field of a tool call's arguments, or
+// "" when it is missing, blank or not a text. It also reads arguments that
+// stop in the middle, even in the middle of this field.
 func inputField(input json.RawMessage, name string) string {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(input, &fields) != nil {
-		return cutInputField(input, name)
-	}
-	var value string
-	if json.Unmarshal(fields[name], &value) != nil {
+	fields := json.NewDecoder(bytes.NewReader(input))
+	if start, err := fields.Token(); err != nil || start != json.Delim('{') {
 		return ""
 	}
-	return strings.TrimSpace(value)
+	for fields.More() {
+		key, err := fields.Token()
+		if err != nil {
+			return ""
+		}
+		valueAt := fields.InputOffset()
+		var value json.RawMessage
+		cut := fields.Decode(&value) != nil
+		switch {
+		case cut && key == name:
+			return cutText(input[valueAt:])
+		case cut:
+			return ""
+		case key == name:
+			var text string
+			json.Unmarshal(value, &text) // stays "" for another type
+			return strings.TrimSpace(text)
+		}
+	}
+	return ""
 }
 
-// cutInputField is inputField for JSON that stops in the middle. The value
-// itself may be the part that is cut. A quote inside a JSON text has a
-// backslash before it, so a field name in some file's content never matches.
-func cutInputField(input json.RawMessage, name string) string {
-	m := regexp.MustCompile(`"` + name + `"\s*:\s*"((?:[^"\\]|\\.)*)`).FindSubmatch(input)
-	if m == nil {
+// cutText reads a JSON text that has no end, with the colon before it.
+func cutText(rest []byte) string {
+	quoted, isText := strings.CutPrefix(strings.TrimLeft(string(rest), ": \t\r\n"), `"`)
+	if !isText {
 		return ""
 	}
-	quoted := string(m[1])
 	for {
-		var value string
-		if json.Unmarshal([]byte(`"`+quoted+`"`), &value) == nil {
-			return strings.TrimSpace(value)
+		var text string
+		if json.Unmarshal([]byte(`"`+quoted+`"`), &text) == nil {
+			return strings.TrimSpace(text)
 		}
 		// The cut went through an escape such as \u00e9: drop it.
 		escape := strings.LastIndexByte(quoted, '\\')

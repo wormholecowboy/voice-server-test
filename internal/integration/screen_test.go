@@ -4,7 +4,10 @@ package integration
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +32,7 @@ func TestTwoBlockTurns(t *testing.T) {
 		}
 	}
 
-	t.Run("stream", func(t *testing.T) {
+	s.run(t, "stream", func(t *testing.T) {
 		s.setClaude(map[string]string{"STREAM_FILE": testdata("claude-stream-screen-tool.jsonl"), "STREAM_DELAY": "0.02", "SLEEP": "0.4"})
 		id := s.startStream(map[string]string{"repo": "ernie", "text": "Do the tests pass?"}, nil)
 		st := s.openEvents(id, "", nil)
@@ -80,7 +83,25 @@ func TestTwoBlockTurns(t *testing.T) {
 		}
 	})
 
-	t.Run("plain", func(t *testing.T) {
+	s.run(t, "stream with no tags", func(t *testing.T) {
+		recorded, err := os.ReadFile(testdata("claude-stream-noscreen.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		untagged := filepath.Join(t.TempDir(), "stream.jsonl")
+		if err := os.WriteFile(untagged, regexp.MustCompile(`</?spoken>`).ReplaceAll(recorded, nil), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s.setClaude(map[string]string{"STREAM_FILE": untagged, "STREAM_DELAY": "0.02"})
+		id := s.startStream(map[string]string{"repo": "ernie", "text": "What changed?"}, nil)
+		s.openEvents(id, "", nil).rest(30 * time.Second)
+		ev, _ := lastEvent(t, s, "ernie")
+		if ev.Result == nil || !ev.Result.SpokenFallback || ev.Result.Spoken != "Nothing changed since yesterday. The last commit is 59ce2f6." || ev.Result.Segments < 1 {
+			t.Errorf("log line %+v", ev.Result)
+		}
+	})
+
+	s.run(t, "plain", func(t *testing.T) {
 		s.setClaude(map[string]string{"RESULT": "<spoken>Two tests fail.</spoken><screen>[failed] 2 tests</screen> More text."})
 		r := s.postTurn("", map[string]string{"repo": "ernie", "text": "Do the tests pass?"}, nil, nil)
 		noTags(t, "the answer", string(r.body))

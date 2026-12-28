@@ -15,6 +15,7 @@ func TestStepText(t *testing.T) {
 		{"write", "Write", `{"file_path":"/repo/x.go","content":"\"file_path\": \"/no.go\""}`, "Writing x.go"},
 		{"another tool with a file", "Inspect", `{"file_path":"/repo/x.go"}`, "Inspect: x.go"},
 		{"search", "Grep", `{"pattern":"func main","path":"/repo"}`, "Searching for func main"},
+		{"file search", "Glob", `{"pattern":"**/*.go"}`, "Searching for **/*.go"},
 		{"shell with its description", "Bash", `{"command":"go test ./...","description":"Run the tests"}`, "Run the tests"},
 		{"shell without one", "Bash", `{"command":"go test ./...\n  | tail","description":" "}`, "Running go test ./... | tail"},
 		{"a description alone is no shell step", "Task", `{"description":"Look around","prompt":"x"}`, "Using Task"},
@@ -23,6 +24,13 @@ func TestStepText(t *testing.T) {
 		{"no arguments", "Read", ``, "Using Read"},
 		{"null", "Read", `null`, "Using Read"},
 		{"no name", "", `{}`, "Using a tool"},
+		{"cut after the field, with spaces", "Read", `{ "file_path" : "/repo/x.go", "limit": 1`, "Reading x.go"},
+		{"cut in the value, with spaces", "Read", `{"file_path": "/repo/x.g`, "Reading x.g"},
+		{"cut after a nested field", "Tool", `{"ops":[{"pattern":"nested"}],"body":"cut`, "Using Tool"},
+		{"cut in a nested field", "Tool", `{"ops":[{"pattern":"nested"},{"pattern":"ne`, "Using Tool"},
+		{"cut before the value", "Read", `{"file_path"`, "Using Read"},
+		{"cut in a value of another type", "Read", `{"file_path":["/repo/x`, "Using Read"},
+		{"arguments that are no object", "Read", `["file_path"]`, "Using Read"},
 		{"cut after the field", "Write", `{"file_path":"/repo/x.go","content":"abc`, "Writing x.go"},
 		{"cut in the content, which names the field", "Write", `{"content":"{\"file_path\": \"/no.go\"} and`, "Using Write"},
 		{"cut in the value", "Bash", `{"command":"echo \"one\" tw`, `Running echo "one" tw`},
@@ -49,5 +57,8 @@ func TestStepTextIsCutAt60(t *testing.T) {
 	got := step(strings.Repeat("é", 61))
 	if utf8.RuneCountInString(got) != 60 || got != strings.Repeat("é", 59)+"…" {
 		t.Errorf("61 characters came back as %d: %q", utf8.RuneCountInString(got), got)
+	}
+	if got := step(strings.Repeat("a", 58) + " bcd"); got != strings.Repeat("a", 58)+"…" {
+		t.Errorf("a cut after a space came back as %q", got)
 	}
 }
