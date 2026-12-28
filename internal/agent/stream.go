@@ -169,7 +169,7 @@ func (p *streamParser) run(ctx context.Context, o Opts) (StreamResult, bool, err
 		Path:      o.ClaudePath,
 		Args:      StreamArgs(o),
 		Dir:       o.RepoDir,
-		Stdin:     strings.NewReader(o.Prompt),
+		Stdin:     strings.NewReader(o.message()),
 		Timeout:   o.Timeout,
 		WaitDelay: WaitDelay,
 	}, p.line)

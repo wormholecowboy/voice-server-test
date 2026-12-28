@@ -1,7 +1,7 @@
 # Two-Channels Implementation Plan: Voice and Screen, Add a Repo, Debug Tab, Replay, Follow-up
 
 **PRD Reference:** `../prd-two-channels.md` (R1-R47, G1-G8)
-**Status:** Written 2026-12-26 and reviewed the same day (`../reviews/two-channels-plan-review.md`, T1-T24, U1-U8, W1-W2, X1-X3 and Y1-Y3). Tasks 1 and 2 are built and code reviewed (2026-12-27, `../reviews/two-channels-tasks-1-2-code-review.md`). Gate 0 passed on 2026-12-27 with real Claude 2.1.352 on the laptop (`../benchmarks/two-channels-device.md`): Task 3 uses only `--system-prompt-snapshot off`. The "before" timing runs on the mini are open and do not block Task 3. Brian decided Q1-Q7 (below). No question is open.
+**Status:** Written 2026-12-26 and reviewed the same day (`../reviews/two-channels-plan-review.md`, T1-T24, U1-U8, W1-W2, X1-X3 and Y1-Y3). Tasks 1 and 2 are built and code reviewed (2026-12-27, `../reviews/two-channels-tasks-1-2-code-review.md`). Gate 0 passed on 2026-12-27 with real Claude 2.1.352 on the laptop (`../benchmarks/two-channels-device.md`): Task 3 uses only `--system-prompt-snapshot off`. Task 3 is built (2026-12-27) and not code reviewed yet. Do not use that build for real turns before Task 4: the app still has the old splitter, so it shows the `<screen>` tags as text. The "before" timing runs on the mini are open and do not block Task 3. Brian decided Q1-Q7 (below). No question is open.
 **Base:** `main` at `b0757c8`. All Go, web and integration tests pass there (checked 2026-12-26, Linux, fake tools).
 
 ## Overview

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wormholecowboy/voice-server-test/internal/agent"
 )
 
 const (
@@ -186,19 +188,9 @@ func TestPromptProbe(t *testing.T) {
 	}
 }
 
-// probePrompt is system-prompt.txt as one line.
-func probePrompt(t *testing.T) string {
-	t.Helper()
-	text, err := os.ReadFile(filepath.Join(repoRoot, "internal", "agent", "system-prompt.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.ReplaceAll(strings.TrimSuffix(string(text), "\n"), "\n", " ")
-}
-
 // checkProbeCalls checks that each claude run was in the temp repo and had
 // the probe's flags, that no message was an argument, and that all runs after
-// probe 1 (6 runs) had the prompt of the file. The flags are kept in step with
+// probe 1 (6 runs) had the exact prompt that the server sends. The flags are kept in step with
 // agent.StreamArgs by hand.
 func checkProbeCalls(t *testing.T, run probeRun) {
 	t.Helper()
@@ -207,7 +199,6 @@ func checkProbeCalls(t *testing.T, run probeRun) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prompt := probePrompt(t)
 	for i, call := range run.calls {
 		dir, args := call[0], strings.Join(call[1:], " ")
 		if filepath.Dir(filepath.Dir(dir)) != realTemp || filepath.Base(dir) != "notes-app" {
@@ -219,8 +210,8 @@ func checkProbeCalls(t *testing.T, run probeRun) {
 		if strings.Contains(args, "Reply with the word ready.") || strings.Contains(args, "Reply with one short line.") {
 			t.Errorf("run %d has the message as an argument, not on stdin: %s", i+1, args)
 		}
-		if hasPrompt := strings.Contains(args, "--append-system-prompt "+prompt); hasPrompt != (i >= 6) {
-			t.Errorf("run %d has the prompt of system-prompt.txt: %v, want %v", i+1, hasPrompt, i >= 6)
+		if hasPrompt := strings.Contains(args, "--append-system-prompt "+agent.SystemPrompt); hasPrompt != (i >= 6) {
+			t.Errorf("run %d has the prompt of the server: %v, want %v", i+1, hasPrompt, i >= 6)
 		}
 	}
 }
@@ -240,9 +231,8 @@ func checkShapeCalls(t *testing.T, calls [][]string, wantFlags string) {
 	if session(calls[1]) == "" || session(calls[1]) != session(calls[2]) || session(calls[2]) != session(calls[3]) {
 		t.Errorf("probe 3 used the conversations %q, %q and %q", session(calls[1]), session(calls[2]), session(calls[3]))
 	}
-	prompt := probePrompt(t)
 	for i, call := range calls {
-		_, flags, _ := strings.Cut(strings.Join(call, " "), prompt)
+		_, flags, _ := strings.Cut(strings.Join(call, " "), agent.SystemPrompt)
 		if strings.TrimSpace(flags) != wantFlags {
 			t.Errorf("run %d of probe 3 had the flags %q, want %q", i+1, flags, wantFlags)
 		}

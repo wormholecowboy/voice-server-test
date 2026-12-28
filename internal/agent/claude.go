@@ -3,6 +3,7 @@ package agent
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,14 +16,23 @@ import (
 	"github.com/wormholecowboy/voice-server-test/internal/stage"
 )
 
+//go:embed system-prompt.txt
+var systemPromptText string
+
 // SystemPrompt is appended to Claude Code's own system prompt for every
-// turn, streaming or not. It asks for the spoken block that TTS reads. It
-// is one line, so it stays a single argument everywhere.
-const SystemPrompt = "You are being spoken to by voice from a phone. The prompt is a speech transcript and may contain misheard words; if a file name or command is unclear, ask. " +
-	"Start every reply with <spoken>…</spoken>: one to three short sentences that a person would say out loud, under 60 words, no code, no file paths spelled character by character, no lists. " +
-	"After </spoken>, give the full answer as normal. If the full answer is short, it may repeat the spoken text. " +
-	"Before you use tools, you may say one short line in <spoken>…</spoken> about what you are about to do (for example \"Let me check the config files.\"). " +
-	"Never put anything else you would not want read aloud in a spoken block."
+// turn: streaming or not, follow-up or not. It asks for a voice block and a
+// screen block. It is system-prompt.txt as one line, so it stays a single
+// argument everywhere; scripts/prompt-probe.sh joins the file the same way.
+var SystemPrompt = joinLines(systemPromptText)
+
+func joinLines(text string) string {
+	return strings.ReplaceAll(strings.TrimSuffix(text, "\n"), "\n", " ")
+}
+
+// followUpMark is the first line of a follow-up's message. SystemPrompt tells
+// Claude to answer such a message with the voice block only. The mark is in
+// the message because a second system prompt would lose the prompt cache.
+const followUpMark = "[follow-up]"
 
 // WaitDelay gives Claude time to end its turn after SIGINT before it is killed.
 const WaitDelay = 10 * time.Second
@@ -35,6 +45,7 @@ type Opts struct {
 	ClaudePath     string
 	RepoDir        string
 	Prompt         string
+	FollowUp       bool   // puts followUpMark before Prompt: Claude then answers with the voice block only
 	SessionID      string // "" starts a new conversation
 	PermissionMode string // "" passes no --permission-mode (read-only defaults)
 	AllowedTools   string // "" passes no --allowedTools
@@ -111,7 +122,17 @@ func buildArgs(o Opts, format string, extra ...string) []string {
 	if o.AllowedTools != "" {
 		args = append(args, "--allowedTools", o.AllowedTools)
 	}
-	return append(args, "--append-system-prompt", SystemPrompt)
+	// Without "off", a resumed conversation keeps the system prompt of its
+	// first turn, so a new SystemPrompt never reaches the open ones.
+	return append(args, "--system-prompt-snapshot", "off", "--append-system-prompt", SystemPrompt)
+}
+
+// message is what Claude reads on stdin.
+func (o Opts) message() string {
+	if !o.FollowUp {
+		return o.Prompt
+	}
+	return followUpMark + "\n" + o.Prompt
 }
 
 // Ask runs one turn. Errors are stage.Error with stage "claude".
@@ -134,7 +155,7 @@ func ask(ctx context.Context, o Opts) (res Result, sessionGoneErr bool, err erro
 		Path:      o.ClaudePath,
 		Args:      Args(o),
 		Dir:       o.RepoDir,
-		Stdin:     strings.NewReader(o.Prompt),
+		Stdin:     strings.NewReader(o.message()),
 		Timeout:   o.Timeout,
 		WaitDelay: WaitDelay,
 	})

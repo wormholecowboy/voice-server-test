@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wormholecowboy/voice-server-test/internal/agent"
 	"github.com/wormholecowboy/voice-server-test/internal/agui"
 	"github.com/wormholecowboy/voice-server-test/internal/config"
 	"github.com/wormholecowboy/voice-server-test/internal/server"
@@ -454,6 +455,30 @@ func TestServerScripted(t *testing.T) {
 			if err != nil || json.Unmarshal(out, &m) != nil || m["transcript"] != "From curl." {
 				t.Errorf("curl turn: %v %s", err, out)
 			}
+		}
+	})
+
+	// Runs last: it checks every turn that the subtests above made.
+	s.run(t, "system prompt of every turn", func(t *testing.T) {
+		var plain, stream, resumed int
+		for i, run := range s.claudeRuns() {
+			if has(run, "--output-format", "stream-json") {
+				stream++
+			} else {
+				plain++
+			}
+			if resumeOf(run) != "" {
+				resumed++
+			}
+			if !has(run, "--system-prompt-snapshot", "off") || !has(run, "--append-system-prompt", agent.SystemPrompt) {
+				t.Errorf("claude run %d does not get the new prompt: %q", i+1, run)
+			}
+			if has(run, "STDIN:[follow-up]") {
+				t.Errorf("claude run %d is marked as a follow-up: %q", i+1, run)
+			}
+		}
+		if plain == 0 || stream == 0 || resumed == 0 {
+			t.Errorf("%d plain, %d stream and %d resumed runs, want some of each", plain, stream, resumed)
 		}
 	})
 }

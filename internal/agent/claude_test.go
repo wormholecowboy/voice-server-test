@@ -2,12 +2,14 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wormholecowboy/voice-server-test/internal/agui"
 	"github.com/wormholecowboy/voice-server-test/internal/stage"
 )
 
@@ -209,5 +211,94 @@ func TestPromptStartingWithDash(t *testing.T) {
 	}
 	if in := stdinOf(args); in != o.Prompt {
 		t.Errorf("stdin = %q", in)
+	}
+}
+
+// bothModes runs one turn in plain and in stream mode.
+var bothModes = map[string]func(Opts) error{
+	"plain": func(o Opts) error {
+		_, err := Ask(context.Background(), o)
+		return err
+	},
+	"stream": func(o Opts) error {
+		_, err := AskStream(context.Background(), o, "t_1", func(agui.Event) {}, func(string) {})
+		return err
+	},
+}
+
+// An open conversation keeps its first system prompt unless each turn
+// passes --system-prompt-snapshot off.
+func TestSystemPromptReachesEveryTurn(t *testing.T) {
+	for mode, askTurn := range bothModes {
+		for _, session := range []string{"", "sess-fake-1"} {
+			t.Run(mode+" session="+session, func(t *testing.T) {
+				o, argsFile := setup(t)
+				t.Setenv("FAKE_CLAUDE_STREAM_DELAY", "0")
+				o.SessionID = session
+				if err := askTurn(o); err != nil {
+					t.Fatal(err)
+				}
+				args := calls(t, argsFile)[0]
+				if v, _ := flag(args, "--resume"); v != session {
+					t.Errorf("--resume = %q, want %q", v, session)
+				}
+				if v, _ := flag(args, "--system-prompt-snapshot"); v != "off" {
+					t.Errorf("--system-prompt-snapshot = %q", v)
+				}
+				if v, _ := flag(args, "--append-system-prompt"); v != SystemPrompt {
+					t.Errorf("--append-system-prompt = %q", v)
+				}
+				if contains(args, "--exclude-dynamic-system-prompt-sections") {
+					t.Error("Gate 0 did not ask for --exclude-dynamic-system-prompt-sections")
+				}
+			})
+		}
+	}
+}
+
+func TestSystemPromptIsOneLine(t *testing.T) {
+	if strings.TrimSpace(SystemPrompt) == "" {
+		t.Fatal("the system prompt is empty")
+	}
+	if strings.ContainsAny(SystemPrompt, "\r\n") {
+		t.Errorf("the system prompt has a line break: %q", SystemPrompt)
+	}
+	if strings.TrimSpace(SystemPrompt) != SystemPrompt || strings.Contains(SystemPrompt, "  ") {
+		t.Errorf("the lines are not joined with one space: %q", SystemPrompt)
+	}
+}
+
+// The mark is on stdin only for a follow-up, also when a lost conversation
+// makes the turn run again. The system prompt stays the same, so the cache does too.
+func TestFollowUpMark(t *testing.T) {
+	for mode, askTurn := range bothModes {
+		for _, followUp := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s followUp=%v", mode, followUp), func(t *testing.T) {
+				o, argsFile := setup(t)
+				t.Setenv("FAKE_CLAUDE_MODE", "resume_fail")
+				t.Setenv("FAKE_CLAUDE_STREAM_DELAY", "0")
+				o.SessionID = "gone"
+				o.FollowUp = followUp
+				if err := askTurn(o); err != nil {
+					t.Fatal(err)
+				}
+				want := "what changed?"
+				if followUp {
+					want = "[follow-up]\nwhat changed?"
+				}
+				runs := calls(t, argsFile)
+				if len(runs) != 2 {
+					t.Fatalf("calls = %d, want the turn and its retry", len(runs))
+				}
+				for i, args := range runs {
+					if in := stdinOf(args); in != want {
+						t.Errorf("call %d: stdin = %q, want %q", i+1, in, want)
+					}
+					if v, _ := flag(args, "--append-system-prompt"); v != SystemPrompt {
+						t.Errorf("call %d: --append-system-prompt = %q", i+1, v)
+					}
+				}
+			})
+		}
 	}
 }
