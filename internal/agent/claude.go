@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -94,8 +93,21 @@ func (u *usageJSON) usage() *agui.TokenUsage {
 	}
 }
 
-// sessionGone matches Claude Code's messages for a session it cannot resume.
-var sessionGone = regexp.MustCompile(`(?i)no conversation found|session.*(not found|does not exist|no longer exists)|(invalid|unknown).*session`)
+// lostSession is what Claude Code prints on stderr, with the session id after
+// it, when it cannot find the conversation to resume (checked with 2.1.358).
+const lostSession = "No conversation found with session ID: "
+
+// sessionGone reports that a run failed because Claude Code lost the
+// conversation sessionID. Nothing ran then, so the turn can run again in a new
+// one. Any other error may come after an edit, so the match is exact: no
+// other text about a session counts, and none in the result line.
+func sessionGone(runErr error, sessionID string) bool {
+	var re *run.Error
+	if sessionID == "" || !errors.As(runErr, &re) || re.TimedOut {
+		return false
+	}
+	return strings.Contains(re.Stderr, lostSession+sessionID)
+}
 
 // Args returns the claude arguments for a turn. The prompt is not among
 // them: Ask sends it on stdin, so a transcript that starts with "-" (whisper
@@ -143,7 +155,7 @@ func (o Opts) message() string {
 // without --resume and sets Note to NoteNewSession.
 func Ask(ctx context.Context, o Opts) (Result, error) {
 	res, gone, err := ask(ctx, o)
-	if err != nil && gone && o.SessionID != "" && ctx.Err() == nil {
+	if err != nil && gone && ctx.Err() == nil {
 		o.SessionID = ""
 		res, _, err = ask(ctx, o)
 		if err == nil {
@@ -167,34 +179,31 @@ func ask(ctx context.Context, o Opts) (res Result, sessionGoneErr bool, err erro
 	if runErr == nil && parseErr != nil {
 		return Result{}, false, fmt.Errorf("claude printed no JSON result: %v (output starts %q)", parseErr, head(stdout, 200))
 	}
-	if gone, err := judge(runErr, out, parseErr == nil, o.SessionID != ""); err != nil {
-		return Result{}, gone, err
+	if err := judge(runErr, out, parseErr == nil); err != nil {
+		return Result{}, sessionGone(runErr, o.SessionID), err
 	}
 	return Result{Reply: out.Result, SessionID: out.SessionID, SessionCostUSD: out.TotalCostUSD, Usage: out.Usage.usage()}, false, nil
 }
 
 // judge applies the error rules shared by Ask and AskStream to a finished
-// run and its result line (haveOut false when there was none). gone
-// reports a session that cannot be resumed.
-func judge(runErr error, out output, haveOut, resumed bool) (gone bool, err error) {
+// run and its result line (haveOut false when there was none).
+func judge(runErr error, out output, haveOut bool) error {
 	if runErr != nil {
 		msg := runErr.Error()
 		// A failure inside the run, such as a lapsed login, is the result text.
 		if haveOut && out.IsError && out.Result != "" {
 			msg = "claude: " + out.Result
 		}
-		var re *run.Error
-		gone := errors.As(runErr, &re) && !re.TimedOut && (sessionGone.MatchString(re.Stderr) || sessionGone.MatchString(out.Result))
-		return gone, errors.New(msg)
+		return errors.New(msg)
 	}
 	if out.IsError || (out.Subtype != "" && out.Subtype != "success") {
 		msg := out.Result
 		if msg == "" {
 			msg = "subtype " + out.Subtype
 		}
-		return resumed && sessionGone.MatchString(out.Result), errors.New("claude: " + msg)
+		return errors.New("claude: " + msg)
 	}
-	return false, nil
+	return nil
 }
 
 // LastJSONLine returns the last line of out that looks like a JSON object,

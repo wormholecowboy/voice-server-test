@@ -413,6 +413,42 @@ func TestServerScripted(t *testing.T) {
 		wantJSON(t, s.do(http.MethodPost, "/api/repos/nope/new-session", nil, nil), 404, `{"error":"unknown repo","stage":""}`)
 	})
 
+	// Only a lost conversation runs a turn again (Task 3 review A4).
+	s.run(t, "failed resume", func(t *testing.T) {
+		defer s.setClaude(nil)
+		turn := map[string]func() agui.Event{
+			"plain": func() agui.Event {
+				s.postTurn("", map[string]string{"repo": "ernie", "text": "Edit the file."}, nil, nil)
+				ev, _ := lastEvent(t, s, "ernie")
+				return ev
+			},
+			"stream": func() agui.Event {
+				runID := s.startStream(map[string]string{"repo": "ernie", "text": "Edit the file."}, nil)
+				frames := s.openEvents(runID, "", nil).rest(30 * time.Second)
+				return frames[len(frames)-1].ev
+			},
+		}
+		for mode, runTurn := range turn {
+			s.setClaude(map[string]string{"MODE": "error", "ERROR": "API Error: 529 overloaded", "STDERR": "tmux session work not found"})
+			before := len(s.claudeRuns())
+			if ev := runTurn(); ev.Type != agui.RunError || ev.Code != "claude" {
+				t.Errorf("%s: another error gives %+v", mode, ev)
+			}
+			if runs := s.claudeRuns()[before:]; len(runs) != 1 || resumeOf(runs[0]) == "" {
+				t.Errorf("%s: another error gives the runs %q, want one that resumes", mode, runs)
+			}
+
+			s.setClaude(map[string]string{"MODE": "resume_fail"})
+			before = len(s.claudeRuns())
+			if ev := runTurn(); ev.Type != agui.RunFinished || ev.Result == nil || ev.Result.Note != agent.NoteNewSession {
+				t.Errorf("%s: a lost conversation gives %+v", mode, ev)
+			}
+			if runs := s.claudeRuns()[before:]; len(runs) != 2 || resumeOf(runs[0]) == "" || resumeOf(runs[1]) != "" {
+				t.Errorf("%s: a lost conversation gives the runs %q, want a resume and a new one", mode, runs)
+			}
+		}
+	})
+
 	s.run(t, "cross-site", func(t *testing.T) {
 		refused := `{"error":"cross-site request refused"}`
 		before := len(s.logLines("ernie"))

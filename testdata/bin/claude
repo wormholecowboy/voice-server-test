@@ -3,9 +3,12 @@
 #   FAKE_CLAUDE_VERSION    version printed for --version (default 2.1.300)
 #   FAKE_CLAUDE_ARGS_FILE  if set, each run appends its args (one per line), then each stdin
 #                          line as "STDIN:<line>", then "--END--"
-#   FAKE_CLAUDE_MODE       "error" (is_error result), "resume_fail" (fails when --resume is given),
+#   FAKE_CLAUDE_MODE       "error" (is_error result), "resume_fail" (fails when --resume is given,
+#                          with the output of real Claude Code 2.1.358 for a lost conversation),
 #                          "resume_fail_late" (the same, but only after the whole stream),
 #                          "garbage" (prints non-JSON)
+#   FAKE_CLAUDE_ERROR      result text of mode "error" (default a lapsed login; no quotes)
+#   FAKE_CLAUDE_STDERR     if set, mode "error" prints it on stderr
 #   FAKE_CLAUDE_SESSION    session id to return (default sess-fake-1)
 #   FAKE_CLAUDE_SLEEP      seconds to sleep before answering
 #   FAKE_CLAUDE_HOOK_LINE  if set, printed on stdout before the JSON (like a chatty repo hook)
@@ -18,9 +21,11 @@ if [ "$1" = "--version" ]; then
   exit 0
 fi
 stream=""
+resume=""
 prev=""
 for a in "$@"; do
   if [ "$prev" = "--output-format" ] && [ "$a" = "stream-json" ]; then stream=1; fi
+  if [ "$prev" = "--resume" ]; then resume=$a; fi
   prev=$a
 done
 stdin=$(cat)
@@ -39,16 +44,18 @@ fi
 if [ -n "$FAKE_CLAUDE_SLEEP" ]; then sleep "$FAKE_CLAUDE_SLEEP" >/dev/null 2>&1 & wait $!; fi
 case "$FAKE_CLAUDE_MODE" in
   error)
-    echo '{"type":"result","subtype":"success","is_error":true,"result":"Not logged in. Please run /login","session_id":"sess-err","total_cost_usd":0}'
+    if [ -n "$FAKE_CLAUDE_STDERR" ]; then echo "$FAKE_CLAUDE_STDERR" >&2; fi
+    echo '{"type":"result","subtype":"success","is_error":true,"result":"'"${FAKE_CLAUDE_ERROR:-Not logged in. Please run /login}"'","session_id":"sess-err","total_cost_usd":0}'
     exit 1
     ;;
   resume_fail)
-    for a in "$@"; do
-      if [ "$a" = "--resume" ]; then
-        echo "No conversation found with session ID: gone" >&2
-        exit 1
+    if [ -n "$resume" ]; then
+      if [ -n "$stream" ]; then
+        echo '{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"session_id":"'"$resume"'","total_cost_usd":0,"errors":["No conversation found with session ID: '"$resume"'"]}'
       fi
-    done
+      echo "No conversation found with session ID: $resume" >&2
+      exit 1
+    fi
     ;;
   garbage)
     echo "this is not json"
@@ -63,13 +70,9 @@ if [ -n "$stream" ]; then
     printf '%s\n' "$line"
     sleep "$delay" >/dev/null 2>&1 & wait $!
   done < "$file"
-  if [ "$FAKE_CLAUDE_MODE" = resume_fail_late ]; then
-    for a in "$@"; do
-      if [ "$a" = "--resume" ]; then
-        echo "No conversation found with session ID: gone" >&2
-        exit 1
-      fi
-    done
+  if [ "$FAKE_CLAUDE_MODE" = resume_fail_late ] && [ -n "$resume" ]; then
+    echo "No conversation found with session ID: $resume" >&2
+    exit 1
   fi
   exit 0
 fi

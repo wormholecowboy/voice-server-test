@@ -77,7 +77,7 @@ func FallbackSentences(reply string) []string {
 func AskStream(ctx context.Context, o Opts, runID string, emit func(agui.Event), speak func(string)) (StreamResult, error) {
 	p := newStreamParser(runID, emit, speak)
 	res, gone, err := p.run(ctx, o)
-	if err != nil && gone && o.SessionID != "" && ctx.Err() == nil && !p.emitted {
+	if err != nil && gone && ctx.Err() == nil && !p.emitted {
 		o.SessionID = ""
 		p = newStreamParser(runID, emit, speak)
 		res, _, err = p.run(ctx, o)
@@ -177,8 +177,8 @@ func (p *streamParser) run(ctx context.Context, o Opts) (StreamResult, bool, err
 	if runErr == nil && !p.gotResult {
 		return p.timings(), false, errors.New("claude printed no result line")
 	}
-	if gone, err := judge(runErr, p.result, p.gotResult, o.SessionID != ""); err != nil {
-		return p.timings(), gone, err
+	if err := judge(runErr, p.result, p.gotResult); err != nil {
+		return p.timings(), sessionGone(runErr, o.SessionID), err
 	}
 	return p.finish(), false, nil
 }

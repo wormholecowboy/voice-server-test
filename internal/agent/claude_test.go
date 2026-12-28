@@ -329,3 +329,33 @@ func TestFollowUpMark(t *testing.T) {
 		}
 	}
 }
+
+// Only Claude Code's own message about this conversation starts a new one.
+// Any other error must not run the turn again: an edit could be made twice.
+func TestOtherErrorsDoNotRunTheTurnAgain(t *testing.T) {
+	cases := []struct{ name, stderr, result string }{
+		{"a tool's session on stderr", "tmux session work not found", "API Error: 529 overloaded"},
+		{"an unknown session flag on stderr", "hook: unknown option --session", "API Error: 529 overloaded"},
+		{"another conversation on stderr", "No conversation found with session ID: another", "API Error: 529 overloaded"},
+		{"a session in the result", "", "Login failed: session token not found"},
+		{"the message as Claude's own text", "", "No conversation found with session ID: sess-fake-1"},
+	}
+	for mode, askTurn := range bothModes {
+		for _, c := range cases {
+			t.Run(mode+" "+c.name, func(t *testing.T) {
+				o, argsFile := setup(t)
+				t.Setenv("FAKE_CLAUDE_MODE", "error")
+				t.Setenv("FAKE_CLAUDE_STDERR", c.stderr)
+				t.Setenv("FAKE_CLAUDE_ERROR", c.result)
+				o.SessionID = "sess-fake-1"
+				err := askTurn(o)
+				if stage.Of(err) != stage.Claude || !strings.Contains(err.Error(), c.result) {
+					t.Errorf("err = %v, want %q", err, c.result)
+				}
+				if n := len(calls(t, argsFile)); n != 1 {
+					t.Errorf("claude ran %d times, want 1", n)
+				}
+			})
+		}
+	}
+}
