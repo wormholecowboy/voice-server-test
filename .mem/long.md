@@ -12,6 +12,8 @@
 - [claude] The usage in a `result` line adds up all requests of a turn. For the cache numbers of one request, read the usage of each `assistant` line in stream-json (real Claude 2.1.352 gives them).
 
 ## gotchas
+- [pwa] A history load that fails after a repo change leaves the rows of the other repo on the screen (web/app.js, loadHistory). So the server must not answer 500 for an unreadable log before Task 11 clears the list first.
+- [test] `go test -tags integration` without `-count=1` can give a cached "ok" after a server change, because the test builds the binary itself.
 - [pwa] web/app.js follows only the newest send (`pending`). An earlier turn in another repo gets no catch-up, timeout or resume. Two-channels Task 11 part 1 fixes this (plan review W1, X1).
 - [claude] Claude Code records the system prompt on a conversation's first request. `--resume` reuses it and ignores a new `--append-system-prompt` until a compact or a new conversation. `--system-prompt-snapshot off` (2.1.257+) makes the new text count, but a changed prompt reads the whole conversation again without the cache. Source: CLI reference and `claude --help` 2.1.358. Tested with real Claude 2.1.352 on the laptop, 2026-12-27 (Gate 0): with `off`, the new text counts on a resume, and the same text keeps the whole cache after a file edit, a commit and a tool turn. Not tested with the version on the mini.
 - [claude] Never speak a whole message on a text mismatch alone: its copy can differ by one space, and the voice then says the answer twice. stream.go replaces a cut text only when the API message id is another one.
@@ -78,6 +80,7 @@
 - [log] The log line of a turn has `result.screen`, `screenFallback`, `screenSpoken` and `steps` (a failed turn: `metadata.steps`), filled in runTurn (internal/server/server.go). The plain answer (`turnResponse`) must repeat each field that the app reads. A "no speech" line has no screen. `turnInput.followUp` has no form field until Task 13.
 - [tts] One clip never holds sentences of two text messages (ttsQueue, internal/server/events.go). `screenAudio` is the voice of the final message only: `<runId>_screen.wav`, or the same file as `audio` when no other message spoke. Segment clean-up never deletes it. Tests: FAKE_TTS_SAY_TEXT writes a clip's text as its samples, FAKE_TTS_NEW_RATES makes every join fail.
 - [log] `GET /api/history?repo=<id>&screens=1` gives only the lines that the main tab shows (turnlog.IsScreen: no follow-up, no "no speech", no reset; failed turns count), newest first, at most 50.
+- [review] Two-channels Task 7 code review (A1-A2, B1, T1-T11, U1-U3, V1) → docs/plan/reviews/two-channels-task-7-code-review.md
 - [review] Two-channels Task 6 code review (A1-A9, B1-B3, T1-T10, U1-U3) → docs/plan/reviews/two-channels-task-6-code-review.md
 - [review] Two-channels Task 5 code review (A1-A4, B1-B4, T1-T3, U1) → docs/plan/reviews/two-channels-task-5-code-review.md
 - [review] Two-channels Task 4 code review (A1-A18, B1-B11, C1-C5, T1-T12, U1-U9, V1-V7; hard stop R6-R10) → docs/plan/reviews/two-channels-task-4-code-review.md

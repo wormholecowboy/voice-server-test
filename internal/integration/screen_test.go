@@ -429,7 +429,7 @@ func TestScreenAudio(t *testing.T) {
 // the screens stand lines of every other kind, more of them than of screens.
 func TestScreensQuery(t *testing.T) {
 	t.Parallel()
-	s := newServer(t, opts{repos: []string{"ernie", "second", "damaged"}})
+	s := newServer(t, opts{repos: []string{"ernie", "second", "damaged", "broken"}})
 	s.start()
 	write := func(t *testing.T, repo string, events ...agui.Event) {
 		t.Helper()
@@ -517,6 +517,12 @@ func TestScreensQuery(t *testing.T) {
 		write(t, "damaged", ended("good", agui.TurnResult{Screen: "[done] It works"}), ended("too long", agui.TurnResult{Reply: strings.Repeat("x", 5<<20)}))
 		want(t, "repo=damaged", []string{"finished:good"})
 		want(t, "repo=damaged&screens=1", []string{"finished:good"})
+		// A log that cannot be read is an empty list, never null (Task 11 makes it an error).
+		if err := os.Mkdir(turnlog.Path(s.dataDir, "broken"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		want(t, "repo=broken", []string{})
+		want(t, "repo=broken&screens=1", []string{})
 	})
 	s.run(t, "bad requests", func(t *testing.T) {
 		wantJSON(t, s.get("/api/history?repo=nope&screens=1", nil), 404, `{"error":"unknown repo","stage":""}`)
