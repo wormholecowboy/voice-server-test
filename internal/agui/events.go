@@ -142,7 +142,8 @@ type ErrorMetadata struct {
 	MS          Timings  `json:"ms"`
 	MaxVolumeDB *float64 `json:"maxVolumeDb,omitempty"`
 	ClientID    string   `json:"clientId,omitempty"`
-	// Steps and FollowUp are as in TurnResult.
+	// Steps and FollowUp are as in TurnResult. The last step can be a tool call
+	// that Claude was still writing when the turn ended, so it never ran.
 	Steps    []string `json:"steps,omitempty"`
 	FollowUp bool     `json:"followUp,omitempty"`
 }

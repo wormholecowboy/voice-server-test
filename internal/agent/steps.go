@@ -27,7 +27,7 @@ var fileVerbs = map[string]string{
 // the log: "Reading server.go". input is the call's JSON arguments. They may
 // be cut short, because the stream keeps only MaxToolText bytes of them.
 func StepText(tool string, input json.RawMessage) string {
-	return shorten(oneLine(stepText(tool, input)), maxStepText)
+	return shorten(OneLine(stepText(tool, input)), maxStepText)
 }
 
 func stepText(tool string, input json.RawMessage) string {
@@ -104,7 +104,7 @@ func cutText(rest []byte) string {
 	}
 }
 
-func oneLine(text string) string { return strings.Join(strings.Fields(text), " ") }
+func OneLine(text string) string { return strings.Join(strings.Fields(text), " ") }
 
 // shorten returns text with at most limit characters, the last one an
 // ellipsis when something was cut.

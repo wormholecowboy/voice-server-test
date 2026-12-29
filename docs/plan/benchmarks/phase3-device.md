@@ -58,7 +58,7 @@ curl -s -H "$H" "localhost:8080/api/history?repo=ernie&n=1" | jq '.[0].result | 
 
 Check that `spokenFallback` is `false` (Claude wrote a `<spoken>` block) and that `ms.firstAudio` is well below `ms.total`. Do one more with a question that makes Claude read a file ("What does the README say about launchd?"): you should see `TOOL_CALL_START` with `"toolCallName":"Read"` and, usually, a short spoken line before it.
 
-The plain POST still works as before: `curl -s -H "$H" --form-string repo=ernie --form-string text=hi localhost:8080/api/turn | jq .reply` shows the answer without `<spoken>` tags.
+The plain POST still works as before: `curl -s -H "$H" --form-string repo=ernie --form-string text=hi localhost:8080/api/turn | jq '{spoken, screen, reply}'` shows the answer without tags. For a normal reply, `reply` is empty.
 
 ## 2. Record a real claude stream
 

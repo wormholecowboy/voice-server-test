@@ -227,7 +227,7 @@ func (p *streamParser) finish() StreamResult {
 	res.Spoken = strings.Join(p.spoken, " ")
 	res.SpokenFallback = ans.SpokenFallback
 	res.Screen, res.ScreenFallback = ans.Screen, ans.ScreenFallback
-	res.ScreenSpoken, res.FinalTexts = oneLine(ans.Spoken), final
+	res.ScreenSpoken, res.FinalTexts = OneLine(ans.Spoken), final
 	res.ToolCalls = p.toolCalls
 	return res
 }

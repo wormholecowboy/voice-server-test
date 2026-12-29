@@ -1144,18 +1144,21 @@ func TestFollowUpTurnHasNoScreen(t *testing.T) {
 	t.Setenv("FAKE_CLAUDE_RESULT_FILE", recording)
 	e := newEnv(t, nil)
 	repo, _ := e.cfg.Repo("ernie")
+	turns := 0
 	run := func(stream bool) (turnResponse, agui.Event) {
 		t.Helper()
+		turns++
 		in := turnInput{repo: repo.ID, text: "Which port?", followUp: true, stream: stream}
 		var ts *turnStream
-		runID := "t_20260101T000000_000a"
+		runID := fmt.Sprintf("t_20260101T000000_%04d", turns)
 		if stream {
 			ts = e.s.reg.add()
 			runID = ts.id
 		}
 		resp, _, _ := e.s.runTurn(context.Background(), repo, in, runID, ts, func() {})
 		evs, err := turnlog.Recent(e.cfg.DataDir, repo.ID, 1)
-		if err != nil || len(evs) != 1 || evs[0].RunID != runID && evs[0].Metadata == nil {
+		isOurs := len(evs) == 1 && (evs[0].RunID == runID || evs[0].Metadata != nil && evs[0].Metadata.RunID == runID)
+		if err != nil || !isOurs {
 			t.Fatalf("log %+v %v", evs, err)
 		}
 		return resp, evs[0]

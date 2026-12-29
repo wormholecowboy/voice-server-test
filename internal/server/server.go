@@ -626,11 +626,12 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 	}
 
 	var res agent.Result
+	var voice string // what a plain turn speaks: its line breaks become pauses
 	switch {
 	case noSpeech:
 		// Claude did not run, so there is no screen.
 		res = agent.Result{Reply: NoSpeechReply, Note: agui.NoteNoSpeech}
-		result.Spoken = NoSpeechReply
+		voice, result.Spoken = NoSpeechReply, NoSpeechReply
 		if q != nil {
 			id := runID + "_m0"
 			emit(agui.Event{Type: agui.TextMessageStart, MessageID: id, Role: "assistant"})
@@ -675,12 +676,12 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 				return fail(http.StatusBadGateway, err)
 			}
 			ans := agent.SplitReply(res.Reply, opts.FollowUp)
-			res.Reply = ans.Other
-			result.Spoken, result.SpokenFallback = ans.Spoken, ans.SpokenFallback
-			result.Screen, result.ScreenFallback, result.ScreenSpoken = ans.Screen, ans.ScreenFallback, ans.Spoken
+			res.Reply, voice = ans.Other, ans.Spoken
+			result.Spoken, result.SpokenFallback = agent.OneLine(voice), ans.SpokenFallback // as in a stream turn
+			result.Screen, result.ScreenFallback, result.ScreenSpoken = ans.Screen, ans.ScreenFallback, result.Spoken
 		}
 		if in.followUp {
-			result.ScreenSpoken = "" // Replay plays the screen's own voice
+			result.ScreenSpoken = "" // it has no screen, so Replay has nothing to say
 		}
 	}
 	resp.Reply = res.Reply
@@ -708,7 +709,7 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 			ts.keepFile(q.files[0])
 			resp.Note = joinNote(resp.Note, "only the first part of the audio is kept: "+err.Error())
 		}
-	} else if text := tts.SpeechText(result.Spoken); text == "" {
+	} else if text := tts.SpeechText(voice); text == "" {
 		audioFile = ""
 	} else if err := timed("tts", &ms.TTS, func() error {
 		_, err := s.tts.Speak(ctx, text, audioPath)

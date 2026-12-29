@@ -255,13 +255,16 @@ func TestScreenTurns(t *testing.T) {
 	})
 
 	s.run(t, "after a restart", func(t *testing.T) {
+		if len(logged) == 0 {
+			t.Skip("needs the turns of the other subtests")
+		}
 		s.signal(syscall.SIGTERM)
 		s.waitExit(30 * time.Second)
 		s.start()
 		var history []json.RawMessage
 		r := s.get("/api/history?repo="+repo, nil)
-		if err := json.Unmarshal(r.body, &history); err != nil || len(history) != len(logged) || len(logged) != 7 {
-			t.Fatalf("history %d %v: %d lines, logged %d, want 7", r.status, err, len(history), len(logged))
+		if err := json.Unmarshal(r.body, &history); err != nil || len(history) != len(logged) {
+			t.Fatalf("history %d %v: %d lines, want %d", r.status, err, len(history), len(logged))
 		}
 		for i, line := range history { // newest first
 			if want := logged[len(logged)-1-i]; string(line) != want {

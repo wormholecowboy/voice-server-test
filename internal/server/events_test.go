@@ -1127,3 +1127,53 @@ func TestTTSQueueNoCutWhenHeadIsEmpty(t *testing.T) {
 		t.Errorf("Kokoro calls %q", got)
 	}
 }
+
+// TestVoiceWithLineBreaks: a voice block on two lines is one line in the log in
+// both modes, and a plain turn still makes a pause of the line break.
+func TestVoiceWithLineBreaks(t *testing.T) {
+	const reply = "<spoken>\nTwo tests fail\nThe names are on screen.\n</spoken><screen>[failed] 2 tests</screen>"
+	const oneLine = "Two tests fail The names are on screen."
+	recording := streamSaying(t, reply, map[string]any{"type": "result", "subtype": "success", "result": reply, "session_id": "s"})
+	t.Setenv("FAKE_CLAUDE_STREAM_FILE", recording)
+	t.Setenv("FAKE_CLAUDE_STREAM_DELAY", "0")
+	t.Setenv("FAKE_CLAUDE_RESULT_FILE", recording)
+	sp := &recSpeaker{}
+	e := newEnv(t, sp)
+
+	_, answer := post(t, e, map[string]string{"repo": "ernie", "text": "hi"}, nil)
+	if calls := sp.calls(); len(calls) != 1 || calls[0] != "Two tests fail. The names are on screen." {
+		t.Errorf("spoke %q", calls)
+	}
+	if answer["spoken"] != oneLine {
+		t.Errorf("answer %v", answer)
+	}
+	postStream(t, e, map[string]string{"repo": "ernie", "text": "hi"}, nil, nil)
+	for _, ev := range waitLogged(t, e, "ernie", 2) {
+		if r := ev.Result; r == nil || r.Spoken != oneLine || r.ScreenSpoken != oneLine || r.Screen != "[failed] 2 tests" {
+			t.Errorf("result %+v", r)
+		}
+	}
+}
+
+// TestTurnNotSavedToHistory: when the log line cannot be written, the turn
+// still ends well, and its note says so in both modes.
+func TestTurnNotSavedToHistory(t *testing.T) {
+	e := streamEnv(t, &recSpeaker{}, "claude-stream-screen.jsonl")
+	if err := os.Mkdir(turnlog.Path(e.cfg.DataDir, "ernie"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const note = "not saved to history: "
+	code, answer := post(t, e, map[string]string{"repo": "ernie", "text": "hi"}, nil)
+	if got, _ := answer["note"].(string); code != 200 || !strings.HasPrefix(got, note) || answer["screen"] == nil {
+		t.Errorf("plain: %d %v", code, answer)
+	}
+	_, accepted := postStream(t, e, map[string]string{"repo": "ernie", "text": "hi"}, nil, nil)
+	runID, _ := accepted["runId"].(string)
+	_, frames, _ := readSSE(t, eventsURL(e, runID), nil)
+	if len(frames) == 0 {
+		t.Fatal("no events")
+	}
+	if end := frames[len(frames)-1].ev; end.Type != agui.RunFinished || end.Result == nil || !strings.HasPrefix(end.Result.Note, note) || end.Result.Screen == "" {
+		t.Errorf("stream: %+v %+v", end, end.Result)
+	}
+}
