@@ -152,7 +152,7 @@ func dropHeadings(markdown string) string {
 // status tokens, claim tags and block tags. Each table row is a sentence.
 func speakable(markdown string) []string {
 	lines := strings.Split(dropBlockTags(markdown), "\n")
-	isRow := tableRows(lines)
+	isRow := TableRows(lines)
 	for i, line := range lines {
 		line = strings.TrimSpace(line)
 		marker := listMarker.FindString(line)
@@ -168,9 +168,9 @@ func speakable(markdown string) []string {
 	return append(splitter.Write(tts.SpeechText(strings.Join(lines, "\n"))), splitter.Flush()...)
 }
 
-// tableRows marks the lines that are table rows: those that start with a pipe,
+// TableRows marks the lines that are table rows: those that start with a pipe,
 // and those with a pipe around a rule such as "--- | ---".
-func tableRows(lines []string) []bool {
+func TableRows(lines []string) []bool {
 	isRow := make([]bool, len(lines))
 	for i, line := range lines {
 		isRule := tableRule.MatchString(line) && strings.Contains(line, "-") && strings.Contains(line, "|")

@@ -81,3 +81,14 @@ func TestSentenceWholeEqualsBytes(t *testing.T) {
 		t.Errorf("whole %q\nbytes %q", a, b)
 	}
 }
+
+func TestSplitterKeepsShortSentences(t *testing.T) {
+	s := Splitter{KeepShort: true}
+	got := append(s.Write("Yes. Two tests fail. The names are on "), s.Flush()...)
+	// Still true after a Flush.
+	got = append(append(got, s.Write("No. It works. ")...), s.Flush()...)
+	want := []string{"Yes.", "Two tests fail.", "The names are on", "No.", "It works."}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

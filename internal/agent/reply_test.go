@@ -162,7 +162,7 @@ func TestTableRows(t *testing.T) {
 		{"--- | ---", []bool{true}},
 	}
 	for _, c := range cases {
-		if got := tableRows(strings.Split(c.text, "\n")); !reflect.DeepEqual(got, c.want) {
+		if got := TableRows(strings.Split(c.text, "\n")); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%q: got %v, want %v", c.text, got, c.want)
 		}
 	}

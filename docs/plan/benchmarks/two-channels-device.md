@@ -1,6 +1,6 @@
 # Two channels: steps and results with real Claude
 
-**Status:** Gate 0 passed on 2026-12-27, on the M2 laptop. The "before" timing is not run yet. Plan: `../impl/two-channels-impl.md`.
+**Status:** Gate 0 passed on 2026-12-27, on the M2 laptop. The "before" timing is not run yet. The 10-prompt check (Gate A, section 4) is ready to run. Plan: `../impl/two-channels-impl.md`.
 
 Run the steps in a normal terminal window. Steps 1 and 2 are Gate 0. They can run on the mini or on the laptop. Step 3 runs on the mini only. It gives the numbers that Gate E compares with (G5).
 
@@ -213,4 +213,105 @@ Before, run 2 (date, time, `claude --version`):
 | Mean `firstAudio` of turns 1-4 over both runs | |
 | Limit for "after" (mean + 10 %) | |
 
-Tasks 8 and 20 add their steps and tables below.
+## 4. The 10-prompt check (Gate A)
+
+This check shows if real Claude keeps to the two parts, the voice and the screen, on your own prompts. Stage B (the new app) starts only when it passes. Plan on about 10 turns of normal use. They use your Claude plan.
+
+**Where:** the laptop is best, because Gate 0 ran there. If you use the mini, do section 3 first. Then run `claude --version` there. If it is older than 2.1.352, run the probe of section 2 there too.
+
+**What to expect:** the app of this build is the old one. You hear the answer, but the app shows no answer text. That is correct for now. You read the screens in step 4c.
+
+**Safe for your setup:** the check has its own port (8095), its own folder (`~/.voice-server-gate-a`) and its own Claude conversation. Your running voice server and its history do not change. But Claude works in your real repo, and it can edit files there, as in a normal turn. Commit your work first.
+
+### 4a. Build and start
+
+```bash
+cd ~/things/myc/voice-server-test/stage-a
+git fetch origin claude/two-channels-stage-a-j5kkrh
+git checkout --detach FETCH_HEAD
+uv sync --project tts
+go build -o voiceserver ./cmd/voiceserver
+lsof -nP -iTCP:8095 -sTCP:LISTEN
+```
+
+The last command must print nothing. If it prints a line, use another port in the next block and in the address below.
+
+```bash
+GATE=~/.voice-server-gate-a
+mkdir -p "$GATE" && chmod 700 "$GATE"
+REAL=$(jq -r '.tools.claude // "claude"' ~/.voice-server/config.json)
+export REAL_CLAUDE=$(command -v "${REAL/#\~/$HOME}")
+export VOICE_RECORD_DIR=$GATE/streams
+jq --arg data "$GATE" --arg claude "$PWD/scripts/record-claude.sh" \
+  '.listen = "127.0.0.1:8095" | .data_dir = $data | .tools.claude = $claude' \
+  ~/.voice-server/config.json > "$GATE/config.json"
+"$REAL_CLAUDE" --version
+./voiceserver serve -config "$GATE/config.json"
+```
+
+The server records what Claude prints, so that step 4d can check it. Leave this window open.
+
+### 4b. Ask 10 questions
+
+Open `http://127.0.0.1:8095` in Chrome and allow the microphone. Pick a repo and speak 10 prompts that you would really use. Include:
+
+- 3 or more that make Claude read files or run something.
+- 1 that asks for a list, for example "Show the open tasks in a table".
+- 1 where Claude must ask you something.
+- 1 small edit.
+
+Listen for these points, and write down the number of the prompt:
+
+- A pause is missing between two sentences, or the voice stops too early.
+- The voice reads a code word, a file path or a mark such as ✓.
+- The voice reads the screen aloud: a list, a heading or `[done]`.
+- You hear no answer.
+
+### 4c. Check the shape
+
+In a second window. Put the repo id that you picked in place of `REPO`:
+
+```bash
+cd ~/things/myc/voice-server-test/stage-a
+go run ./tools/screencheck ~/.voice-server-gate-a REPO | tee ~/.voice-server-gate-a/shape.txt
+```
+
+It prints the last 10 answers, a table and a verdict: `SHAPE: PASS` needs 9 good answers of 10. If you asked in two repos, only the turns of one repo count. Then read each `Voice:` line against the screen under it:
+
+- Does the voice give the main point and what you must do, and not the whole screen (R4)?
+- Does it point to the screen by a section or a handle when there is more to see (R5)?
+- Does a `Voice before a tool:` line have code or a file path in it?
+
+The columns after `|` in the table have no rule. `replay` must be `yes` for each answer that you heard.
+
+### 4d. Check the recordings
+
+```bash
+for f in ~/.voice-server-gate-a/streams/*.jsonl; do
+  VOICE_STREAM_FILE="$f" go test -count=1 ./internal/agent/ -run TestRecordedStream -v > "$f.txt" 2>&1 && echo "ok    $f" || echo "FAIL  $f"
+  grep -hE "PROBLEM|LOOK" "$f.txt"
+done
+```
+
+- `ok` for each file is good. A turn that you stopped, or that failed, gives `FAIL`.
+- `PROBLEM` means that real Claude does something that the server does not expect. Send that line to Claude.
+- `LOOK` names an answer with a line break in the voice. Did you hear a missing pause or an early stop there?
+
+### 4e. Finish
+
+Stop the server with Control-C. Send Claude the table and the verdict of 4c, each `PROBLEM` and `LOOK` line, and what you heard. The folder `~/.voice-server-gate-a` holds your questions, the answers and the audio. Keep it until the result is in the table below, then delete it.
+
+| Check | Result | Notes |
+|---|---|---|
+| Machine and Claude Code version | | |
+| Shape: 9 of 10 good | | |
+| R4 and R5, read by Brian | | |
+| No code or path in a line before a tool (Task 3 review A3) | | |
+| Message ids of a real stream (Task 4 review C1) | | |
+| Line break in the voice (Task 5 review B1) | | |
+| Each answer that was heard has Replay audio (Task 6 review A1) | | |
+| What Kokoro says for ✓ (Task 4 review) | | |
+
+**If the shape does not pass:** change the prompt, run the probe of section 2 again, and repeat this check. If replies still break, JSON replies (`--json-schema`) are the backup (D2 of the plan).
+
+Task 20 adds its steps and tables below.

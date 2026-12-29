@@ -18,6 +18,9 @@ var closers = []string{`"`, `'`, ")", "]", "”", "’"}
 // non-space character never ends one (3.5, main.go, v1.0). The zero value
 // is ready to use.
 type Splitter struct {
+	// KeepShort gives a sentence under MinSentence on its own too.
+	KeepShort bool
+
 	buf   string
 	scan  int    // where to look next in buf
 	short string // a sentence too short to send alone, waiting for the next
@@ -60,7 +63,7 @@ func (s *Splitter) Flush() []string {
 	if s.short != "" {
 		rest = strings.TrimSpace(s.short + " " + rest)
 	}
-	*s = Splitter{}
+	*s = Splitter{KeepShort: s.KeepShort}
 	if rest == "" {
 		return nil
 	}
@@ -76,7 +79,7 @@ func (s *Splitter) emit(out []string, sentence string) []string {
 		sentence = s.short + " " + sentence
 		s.short = ""
 	}
-	if len(sentence) < MinSentence {
+	if len(sentence) < MinSentence && !s.KeepShort {
 		s.short = sentence
 		return out
 	}

@@ -116,14 +116,15 @@ node tools/webtest/run.mjs            # the app's flows against a fake page
 These build `cmd/voiceserver` and run the real binary as its own process on the fake tools, with a temp config based on `testdata/config.fake.json`, temp git repos, port 0 (the server picks a free port and the test reads it from the log) and a temp data dir, so nothing is written to `testdata/`. They are behind the `integration` build tag, so plain `go test ./...` skips them:
 
 ```bash
-go test -tags integration -count=1 ./internal/integration/        # all of them, about 15 s
+go test -tags integration -count=1 ./internal/integration/        # all of them, about 45 s
 go test -race -tags integration -count=1 ./internal/integration/  # the server binary is built with -race too
 ```
 
 - `TestServerScripted`: every route over real HTTP (info, repos, a plain turn with audio and with text, a stream turn read frame by frame, resume with `Last-Event-ID` and `?after=`, 204 after the end, the WAV files, history, 409, new session, cross-site and curl requests). `TestLoginCheck` checks the routes with `allowed_logins` set, `TestSigintDuringTurn` stops the server during two turns, and `TestRealFFmpeg` runs audio turns through a real `ffmpeg` if one is on `PATH`.
 - `TestCrashRestart`: kills the server with SIGKILL in the middle of a spoken reply, starts it again on the same data dir and checks the cleanup, history (also with a cut last log line), the repo lock and the resumed session. `TestTermRestart` is the same with SIGTERM.
 - `TestTwoBlockTurns` and `TestScreenTurns`: replies with a voice block and a screen block, in both modes. The voice says only its own block, and the screen is in the log line, in the last stream event and in the plain answer, also after a restart. A reply with no screen block, a failed turn and a silent memo are checked too.
-- `TestGolden`: records what the server sends for one plain and one stream turn and compares it with `tools/webtest/golden/`, after fixing runIds, timestamps and ms timings and dropping keep-alive pings. `node tools/webtest/run.mjs` feeds those files into the app, so a format change on either side fails a test.
+- `TestScreenAudio`: what Replay will play, read from the wav files, because the Kokoro fake can write the text of a clip as its samples. `TestScreensQuery`: `GET /api/history?screens=1` in a log full of other lines.
+- `TestGolden`: records what the server sends for one plain and two stream turns and compares it with `tools/webtest/golden/`, after fixing runIds, timestamps and ms timings and dropping keep-alive pings. `node tools/webtest/run.mjs` feeds those files into the app, so a format change on either side fails a test.
 - `TestPromptProbe`: runs `scripts/prompt-probe.sh` on a fake Claude (`testdata/bin/claude-probe`) and checks its verdict for each way in which the gate can fail. Real Claude is tested only by a run of that script (`docs/plan/benchmarks/two-channels-device.md`).
 
 After a format change you meant to make, refresh the golden files, check the diff, and run the app's flows on them:

@@ -18,8 +18,8 @@ import (
 	"github.com/wormholecowboy/voice-server-test/internal/agui"
 )
 
-// The golden files are what the real server sent for one plain and one
-// stream turn, with volatile fields made fixed. tools/webtest/run.mjs feeds
+// The golden files are what the real server sent for one plain and two
+// stream turns, with volatile fields made fixed. tools/webtest/run.mjs feeds
 // them into web/app.js; TestGolden records them again and compares, so a
 // format change on either side fails a test until they are refreshed:
 //
@@ -102,31 +102,39 @@ func recordGolden(t *testing.T) map[string][]byte {
 	add("plain-turn.json", "POST", "/api/turn", s.postTurn("", map[string]string{"repo": "ernie", "clientId": "golden-plain"}, memo, nil))
 	add("", "POST", "/api/repos/ernie/new-session", s.do(http.MethodPost, "/api/repos/ernie/new-session", nil, nil))
 
-	// The stream turn is timed so the recording is the same every time: the
+	// A stream turn is timed so the recording is the same every time: the
 	// steps before claude are done when the events are opened 0.7 s in,
 	// claude says nothing for 1.5 s, then a line every 0.2 s, far longer
 	// than the fake Kokoro takes for a clip.
-	s.setClaude(map[string]string{"STREAM_FILE": testdata("claude-stream-tool.jsonl"), "STREAM_DELAY": "0.2", "SLEEP": "1.5"})
-	r := s.postTurn("?stream=1", map[string]string{"repo": "ernie", "clientId": "golden-stream"}, memo, nil)
-	add("stream-accepted.json", "POST", "/api/turn?stream=1", r)
-	if r.status != http.StatusAccepted {
-		t.Fatalf("stream turn: %d %s", r.status, r.body)
+	streamTurn := func(name, claudeStream string) {
+		t.Helper()
+		s.setClaude(map[string]string{"STREAM_FILE": testdata(claudeStream), "STREAM_DELAY": "0.2", "SLEEP": "1.5"})
+		r := s.postTurn("?stream=1", map[string]string{"repo": "ernie", "clientId": "golden-" + name}, memo, nil)
+		add(name+"-accepted.json", "POST", "/api/turn?stream=1", r)
+		if r.status != http.StatusAccepted {
+			t.Fatalf("%s turn: %d %s", name, r.status, r.body)
+		}
+		runID, _ := r.json(t)["runId"].(string)
+		time.Sleep(700 * time.Millisecond)
+		path := "/api/turns/" + runID + "/events"
+		st := s.openEvents(runID, "", nil)
+		frames := st.rest(30 * time.Second)
+		add(name+".sse", "GET", path, response{st.status, st.header, []byte(st.rawText())})
+		checkScripted(t, frames)
+		lastID := -1
+		for _, f := range frames {
+			lastID = max(lastID, f.id)
+		}
+		after := fmt.Sprintf("%s?after=%d", path, lastID)
+		end := s.openEvents(runID, fmt.Sprintf("?after=%d", lastID), nil)
+		add("", "GET", after, response{end.status, end.header, end.body})
 	}
-	runID, _ := r.json(t)["runId"].(string)
-	time.Sleep(700 * time.Millisecond)
-	path := "/api/turns/" + runID + "/events"
-	st := s.openEvents(runID, "", nil)
-	frames := st.rest(30 * time.Second)
-	add("stream.sse", "GET", path, response{st.status, st.header, []byte(st.rawText())})
-	checkScripted(t, frames)
-	lastID := -1
-	for _, f := range frames {
-		lastID = max(lastID, f.id)
-	}
-	after := fmt.Sprintf("%s?after=%d", path, lastID)
-	end := s.openEvents(runID, fmt.Sprintf("?after=%d", lastID), nil)
-	add("", "GET", after, response{end.status, end.header, end.body})
+	streamTurn("stream", "claude-stream-tool.jsonl")
 	add("history.json", "GET", "/api/history?repo=ernie&n=50", s.get("/api/history?repo=ernie&n=50", nil))
+	// A reply with a voice block and a screen block, for the app of stage B. The
+	// recordings above stay until its Task 11.
+	streamTurn("screen", "claude-stream-screen-tool.jsonl")
+	add("history-screens.json", "GET", "/api/history?repo=ernie&screens=1", s.get("/api/history?repo=ernie&screens=1", nil))
 
 	n := newNormaliser(s)
 	files := map[string][]byte{}
@@ -150,7 +158,7 @@ func checkScripted(t *testing.T, frames []frame) {
 	t.Helper()
 	ts := types(frames)
 	clips := 0
-	shown := false // the current message has sent a text delta, or has ended
+	shown := false // the current message has sent a text delta or screen text, or has ended
 	for i, f := range frames {
 		if f.caughtUp() && (i == 0 || ts[i-1] != "STEP_STARTED:claude") {
 			t.Fatalf("voice.caughtUp came after %v, not right after STEP_STARTED claude: the recording ran slower than scripted", ts[:i])
@@ -161,10 +169,11 @@ func checkScripted(t *testing.T, frames []frame) {
 		case agui.TextMessageContent, agui.TextMessageEnd:
 			shown = true
 		}
+		shown = shown || f.is(agui.Custom, agui.Screen)
 		if f.is(agui.Custom, agui.Audio) {
 			clips++
 			// Each message's spoken part ends 0.2 s or more before its other
-			// text starts, or before its end when it has none. A clip later
+			// text or its screen starts, or before its end when it has none. A clip later
 			// than that is a slow Kokoro fake.
 			if shown {
 				t.Fatalf("voice.audio came after its message's text or end, at %v: the recording ran slower than scripted", ts[:i+1])

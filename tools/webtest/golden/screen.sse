@@ -1,0 +1,112 @@
+retry: 2000
+
+id: 0
+data: {"type":"RUN_STARTED","timestamp":1767225600000,"threadId":"ernie","runId":"t_20260101T000000_0003"}
+
+id: 1
+data: {"type":"STEP_STARTED","timestamp":1767225600000,"stepName":"convert"}
+
+id: 2
+data: {"type":"STEP_FINISHED","timestamp":1767225600000,"stepName":"convert"}
+
+id: 3
+data: {"type":"STEP_STARTED","timestamp":1767225600000,"stepName":"loudness"}
+
+id: 4
+data: {"type":"STEP_FINISHED","timestamp":1767225600000,"stepName":"loudness"}
+
+id: 5
+data: {"type":"STEP_STARTED","timestamp":1767225600000,"stepName":"stt"}
+
+id: 6
+data: {"type":"STEP_FINISHED","timestamp":1767225600000,"stepName":"stt"}
+
+id: 7
+data: {"type":"CUSTOM","timestamp":1767225600000,"name":"voice.transcript","value":{"text":"What changed in the last commit?"}}
+
+id: 8
+data: {"type":"STEP_STARTED","timestamp":1767225600000,"stepName":"claude"}
+
+data: {"type":"CUSTOM","timestamp":1767225600000,"name":"voice.caughtUp","value":{"lastId":8}}
+
+id: 9
+data: {"type":"TEXT_MESSAGE_START","timestamp":1767225600000,"messageId":"t_20260101T000000_0003_m0","role":"assistant"}
+
+id: 10
+data: {"type":"STEP_STARTED","timestamp":1767225600000,"stepName":"tts"}
+
+id: 11
+data: {"type":"CUSTOM","timestamp":1767225600000,"name":"voice.audio","value":{"seq":0,"url":"/audio/t_20260101T000000_0003_0.wav","text":"Let me run the tests first."}}
+
+id: 12
+data: {"type":"TEXT_MESSAGE_END","timestamp":1767225600000,"messageId":"t_20260101T000000_0003_m0"}
+
+id: 13
+data: {"type":"TOOL_CALL_START","timestamp":1767225600000,"toolCallId":"toolu_01","toolCallName":"Bash","parentMessageId":"t_20260101T000000_0003_m0"}
+
+id: 14
+data: {"type":"TOOL_CALL_ARGS","timestamp":1767225600000,"delta":"{\"command\": ","toolCallId":"toolu_01"}
+
+id: 15
+data: {"type":"TOOL_CALL_ARGS","timestamp":1767225600000,"delta":"\"go test ./...\", \"description\": \"Run the tests\"}","toolCallId":"toolu_01"}
+
+id: 16
+data: {"type":"TOOL_CALL_END","timestamp":1767225600000,"toolCallId":"toolu_01"}
+
+id: 17
+data: {"type":"CUSTOM","timestamp":1767225600000,"name":"voice.step","value":{"toolCallId":"toolu_01","text":"Run the tests"}}
+
+id: 18
+data: {"type":"TOOL_CALL_RESULT","timestamp":1767225600000,"messageId":"t_20260101T000000_0003_tr0","role":"tool","toolCallId":"toolu_01","content":"FAIL TestJoin\nFAIL TestCut"}
+
+id: 19
+data: {"type":"TOOL_CALL_START","timestamp":1767225600000,"toolCallId":"toolu_02","toolCallName":"Read"}
+
+id: 20
+data: {"type":"TOOL_CALL_ARGS","timestamp":1767225600000,"delta":"{\"file_p","toolCallId":"toolu_02"}
+
+id: 21
+data: {"type":"TOOL_CALL_ARGS","timestamp":1767225600000,"delta":"ath\": \"/repo/internal/audio/wav.go\"}","toolCallId":"toolu_02"}
+
+id: 22
+data: {"type":"TOOL_CALL_END","timestamp":1767225600000,"toolCallId":"toolu_02"}
+
+id: 23
+data: {"type":"CUSTOM","timestamp":1767225600000,"name":"voice.step","value":{"toolCallId":"toolu_02","text":"Reading wav.go"}}
+
+id: 24
+data: {"type":"TOOL_CALL_RESULT","timestamp":1767225600000,"messageId":"t_20260101T000000_0003_tr1","role":"tool","toolCallId":"toolu_02","content":"package audio"}
+
+id: 25
+data: {"type":"TEXT_MESSAGE_START","timestamp":1767225600000,"messageId":"t_20260101T000000_0003_m1","role":"assistant"}
+
+id: 26
+data: {"type":"CUSTOM","timestamp":1767225600000,"name":"voice.audio","value":{"seq":1,"url":"/audio/t_20260101T000000_0003_1.wav","text":"Two of forty tests fail."}}
+
+id: 27
+data: {"type":"CUSTOM","timestamp":1767225600000,"name":"voice.audio","value":{"seq":2,"url":"/audio/t_20260101T000000_0003_2.wav","text":"Their names are on screen."}}
+
+id: 28
+data: {"type":"CUSTOM","timestamp":1767225600000,"name":"voice.screen","value":{"messageId":"t_20260101T000000_0003_m1","delta":"\n[failed] 2 of 40 tests fail\n"}}
+
+id: 29
+data: {"type":"CUSTOM","timestamp":1767225600000,"name":"voice.screen","value":{"messageId":"t_20260101T000000_0003_m1","delta":"\n## Facts\n- ✓ `TestJoin` fails\n"}}
+
+id: 30
+data: {"type":"CUSTOM","timestamp":1767225600000,"name":"voice.screen","value":{"messageId":"t_20260101T000000_0003_m1","delta":"- ✓ `TestCut` fails\n"}}
+
+id: 31
+data: {"type":"CUSTOM","timestamp":1767225600000,"name":"voice.screen","value":{"messageId":"t_20260101T000000_0003_m1","delta":"\n## Next\nFix `TestJoin` first.\n"}}
+
+id: 32
+data: {"type":"TEXT_MESSAGE_END","timestamp":1767225600000,"messageId":"t_20260101T000000_0003_m1"}
+
+id: 33
+data: {"type":"STEP_FINISHED","timestamp":1767225600000,"stepName":"claude"}
+
+id: 34
+data: {"type":"STEP_FINISHED","timestamp":1767225600000,"stepName":"tts"}
+
+id: 35
+data: {"type":"RUN_FINISHED","timestamp":1767225600000,"threadId":"ernie","runId":"t_20260101T000000_0003","result":{"sessionId":"sess-fake-1","transcript":"What changed in the last commit?","reply":"","audio":"t_20260101T000000_0003.wav","ms":{"convert":1,"loudness":1,"stt":1,"claude":1,"tts":1,"firstAudio":1,"claudeFirstLine":1,"claudeFirstText":1,"claudeFirstSpoken":1,"firstAudioTTS":1,"total":1},"sessionCostUsd":0.03,"note":"","maxVolumeDb":-12.3,"clientId":"golden-screen","spoken":"Let me run the tests first. Two of forty tests fail. Their names are on screen.","segments":3,"spokenFallback":false,"toolCalls":["Bash","Read"],"screen":"[failed] 2 of 40 tests fail\n\n## Facts\n- ✓ `TestJoin` fails\n- ✓ `TestCut` fails\n\n## Next\nFix `TestJoin` first.","screenSpoken":"Two of forty tests fail. Their names are on screen.","screenAudio":"t_20260101T000000_0003_screen.wav","steps":["Run the tests","Reading wav.go"]},"usage":[{"inputTokens":120,"outputTokens":30,"cachedInputTokens":1000,"cacheWriteInputTokens":50}]}
+
