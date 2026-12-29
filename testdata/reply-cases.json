@@ -383,5 +383,201 @@
     "spoken": "a </spokes> b",
     "screen": "c </screens> </ d",
     "other": ""
+  },
+  {
+    "name": "a screen that lost the end tag of the voice, on the same line",
+    "raw": "<spoken>Two tests fail. <screen>\n[failed] 2 tests\n\n## Facts\n- ✗ a\n</screen>",
+    "spoken": "Two tests fail. ",
+    "screen": "\n[failed] 2 tests\n\n## Facts\n- ✗ a\n",
+    "other": ""
+  },
+  {
+    "name": "the same, and the text touches the tag",
+    "raw": "<spoken>Two tests fail.<screen>[failed] 2 tests</screen>",
+    "spoken": "Two tests fail.",
+    "screen": "[failed] 2 tests",
+    "other": ""
+  },
+  {
+    "name": "the same with a blank before the status",
+    "raw": "<spoken>Two tests fail <screen> [failed] 2 tests</screen>",
+    "spoken": "Two tests fail ",
+    "screen": " [failed] 2 tests",
+    "other": ""
+  },
+  {
+    "name": "the same with a blank before a heading",
+    "raw": "<spoken>Two fail. <screen> ## Facts\n- a</screen>",
+    "spoken": "Two fail. ",
+    "screen": " ## Facts\n- a",
+    "other": ""
+  },
+  {
+    "name": "a screen with plain text that touches the tag",
+    "raw": "<spoken>Done. <screen>All good</screen>",
+    "spoken": "Done. ",
+    "screen": "All good",
+    "other": ""
+  },
+  {
+    "name": "a voice block with only a screen in it",
+    "raw": "<spoken><screen>\n[done] Built\n</screen></spoken>",
+    "spoken": "",
+    "screen": "\n[done] Built\n",
+    "other": "</spoken>"
+  },
+  {
+    "name": "a screen tag with a mark after it is spoken",
+    "raw": "<spoken>It reads <screen>, then `<screen>` and (<screen>). “<screen>” too, or '<screen>’. It ends with <screen></spoken>",
+    "spoken": "It reads <screen>, then `<screen>` and (<screen>). “<screen>” too, or '<screen>’. It ends with <screen>",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a message that ends after an open screen tag",
+    "raw": "<spoken>Done. <screen> ",
+    "spoken": "Done. ",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a status on a new line stops the voice",
+    "raw": "<spoken>Two tests fail.\n[failed] 2 tests\n\n## Facts\n- a\n</screen>\nBye",
+    "spoken": "Two tests fail.\n",
+    "screen": "",
+    "rest": "[failed] 2 tests\n\n## Facts\n- a\n",
+    "other": "Bye"
+  },
+  {
+    "name": "a status after a sentence stops the voice",
+    "raw": "<spoken>Two tests fail. [failed] 2 tests</spoken>",
+    "spoken": "Two tests fail. ",
+    "screen": "",
+    "rest": "[failed] 2 tests",
+    "other": ""
+  },
+  {
+    "name": "a status at the start of the voice",
+    "raw": "<spoken>[done] Built it.</spoken>\n<screen>\n[done] Built\n</screen>",
+    "spoken": "",
+    "screen": "\n[done] Built\n",
+    "rest": "[done] Built it.",
+    "other": ""
+  },
+  {
+    "name": "a status word in a sentence is spoken",
+    "raw": "<spoken>The status is [done] now, not [failed]. [maybe] so.</spoken>",
+    "spoken": "The status is [done] now, not [failed]. [maybe] so.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a list stops the voice, and the screen still comes",
+    "raw": "<spoken>Three things:\n  - one\n  - two</spoken>\n<screen>[info] Three</screen>",
+    "spoken": "Three things:\n",
+    "screen": "[info] Three",
+    "rest": "- one\n  - two",
+    "other": ""
+  },
+  {
+    "name": "a screen tag after the hard stop",
+    "raw": "<spoken>Two:\n1. one, see `<screen>` and </screen>, 2\n<screen>[info] Two</screen>",
+    "spoken": "Two:\n",
+    "screen": "",
+    "rest": "1. one, see `<screen>` and ",
+    "other": ", 2\n<screen>[info] Two</screen>"
+  },
+  {
+    "name": "headings, tables and code stop the voice",
+    "raw": "<spoken>One.\n### Facts</spoken>",
+    "spoken": "One.\n",
+    "screen": "",
+    "rest": "### Facts",
+    "other": ""
+  },
+  {
+    "name": "a table stops the voice",
+    "raw": "<spoken>One.\n| a | b |\n</spoken>",
+    "spoken": "One.\n",
+    "screen": "",
+    "rest": "| a | b |\n",
+    "other": ""
+  },
+  {
+    "name": "code stops the voice",
+    "raw": "<spoken>Run this:\n```\ngo test\n```\n</spoken>",
+    "spoken": "Run this:\n",
+    "screen": "",
+    "rest": "```\ngo test\n```\n",
+    "other": ""
+  },
+  {
+    "name": "a list at the start of the voice",
+    "raw": "<spoken>* one\n* two</spoken>",
+    "spoken": "",
+    "screen": "",
+    "rest": "* one\n* two",
+    "other": ""
+  },
+  {
+    "name": "lines that only look like blocks",
+    "raw": "<spoken>One:\n#12 is open\n2026) was long\n3.5 is it\n**Bold** one\n`x` ends</spoken>",
+    "spoken": "One:\n#12 is open\n2026) was long\n3.5 is it\n**Bold** one\n`x` ends",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "marks in the middle of a line are spoken",
+    "raw": "<spoken>One - two. - Three | four. # five</spoken>",
+    "spoken": "One - two. - Three | four. # five",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "six sentences are spoken",
+    "raw": "<spoken>One. Two! Three? Four, e.g. main.go v1.2. (Five.) Six...</spoken>",
+    "spoken": "One. Two! Three? Four, e.g. main.go v1.2. (Five.) Six...",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "the seventh sentence is not",
+    "raw": "<spoken>One. Two! Three? Four, e.g. main.go v1.2. (Five.) “Six.” Seven. Eight.</spoken>\n<screen>[info] Many</screen>",
+    "spoken": "One. Two! Three? Four, e.g. main.go v1.2. (Five.) “Six.” ",
+    "screen": "[info] Many",
+    "rest": "Seven. Eight.",
+    "other": ""
+  },
+  {
+    "name": "a line break ends a sentence too, a blank line does not count",
+    "raw": "<spoken>One\nTwo\n\nThree.\nFour\nFive\nSix\nSeven</spoken>",
+    "spoken": "One\nTwo\n\nThree.\nFour\nFive\nSix\n",
+    "screen": "",
+    "rest": "Seven",
+    "other": ""
+  },
+  {
+    "name": "a screen tag after six sentences",
+    "raw": "<spoken>1 a. 2 b. 3 c. 4 d. 5 e. 6 f. <screen>[info] x</screen>",
+    "spoken": "1 a. 2 b. 3 c. 4 d. 5 e. 6 f. ",
+    "screen": "[info] x",
+    "other": ""
+  },
+  {
+    "name": "follow-up: a long voice with a list is spoken",
+    "followUp": true,
+    "raw": "<spoken>One. Two. Three. Four. Five. Six. Seven.\n- Eight.\n# Nine.</spoken>",
+    "spoken": "One. Two. Three. Four. Five. Six. Seven.\n- Eight.\n# Nine.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "follow-up: a status and a screen tag stop the voice",
+    "followUp": true,
+    "raw": "<spoken>One.\n[done] Two.\n<screen>\nThree.</screen>",
+    "spoken": "One.\n",
+    "screen": "\nThree.",
+    "rest": "[done] Two.\n",
+    "other": ""
   }
 ]

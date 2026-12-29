@@ -719,8 +719,8 @@ func TestStreamScreenToolTurn(t *testing.T) {
 	if want := []string{"Run the tests", "Reading wav.go"}; !reflect.DeepEqual(res.Steps, want) || !reflect.DeepEqual(c.steps(), want) {
 		t.Errorf("steps %q, sent %q", res.Steps, c.steps())
 	}
-	if want := []int{0, 1, 1}; !reflect.DeepEqual(c.saidIn, want) || res.FinalMessage != 1 {
-		t.Errorf("said %q in messages %v, final %d", c.said, c.saidIn, res.FinalMessage)
+	if want := []int{0, 1, 1}; !reflect.DeepEqual(c.saidIn, want) || !reflect.DeepEqual(res.FinalTexts, []int{1}) {
+		t.Errorf("said %q in messages %v, final %v", c.said, c.saidIn, res.FinalTexts)
 	}
 	// Only the final message's voice belongs to the screen.
 	if res.ScreenSpoken != "Two of forty tests fail. Their names are on screen." || res.Spoken != "Let me run the tests first. "+res.ScreenSpoken {
@@ -854,8 +854,8 @@ func TestStreamFinalMessageGivesTheAnswer(t *testing.T) {
 			if !reflect.DeepEqual(c.said, tc.said) || !reflect.DeepEqual(c.saidIn, tc.saidIn) || res.SpokenFallback != tc.voiceFallback {
 				t.Errorf("said %q in %v, fallback %v", c.said, c.saidIn, res.SpokenFallback)
 			}
-			if res.FinalMessage != 1 {
-				t.Errorf("final message %d, want 1", res.FinalMessage)
+			if !reflect.DeepEqual(res.FinalTexts, []int{1}) {
+				t.Errorf("final message %v, want 1", res.FinalTexts)
 			}
 		})
 	}
@@ -896,7 +896,7 @@ func TestStreamWhichMessageIsFinal(t *testing.T) {
 		{"a result that never came as a message", append(messageLines(cue, "toolu_1"), resultLine(answer)),
 			1, "[info]\n" + answer, cue + "\n\n" + answer, []int{1}},
 		{"other blanks in the result", append(messageLines("The port is 8080  in the config .\n", ""), resultLine(answer)),
-			0, "[info]\n" + answer, answer, []int{0}},
+			0, "[info]\nThe port is 8080  in the config .", "The port is 8080  in the config .", []int{0}},
 		{"a message after it", append(append(messageLines(answer, ""), messageLines(cue, "")...), resultLine(answer)),
 			0, "[info]\n" + answer, cue + "\n\n" + answer, []int{0}},
 		{"the same text sent again after a break", append(append([]string{msgStart, textStart(0), textDelta(0, answer)}, messageLines(answer, "")...), resultLine(answer)),
@@ -908,13 +908,119 @@ func TestStreamWhichMessageIsFinal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p, c := parse(tc.lines...)
 			res := p.finish()
-			if res.FinalMessage != tc.final || !reflect.DeepEqual(c.saidIn, tc.saidIn) {
-				t.Errorf("final %d, said %q in %v", res.FinalMessage, c.said, c.saidIn)
+			if !reflect.DeepEqual(res.FinalTexts, []int{tc.final}) || !reflect.DeepEqual(c.saidIn, tc.saidIn) {
+				t.Errorf("final %v, said %q in %v", res.FinalTexts, c.said, c.saidIn)
 			}
 			if res.Screen != tc.screen || res.Reply != tc.reply {
 				t.Errorf("screen %q, reply %q", res.Screen, res.Reply)
 			}
 		})
+	}
+}
+
+// Claude's last message can have several texts. The result line then holds only
+// the last one, or nothing, but all of them are the answer (Task 4 review A1, A2).
+func TestStreamAnswerIsTheWholeLastMessage(t *testing.T) {
+	const cue = "<spoken>Let me look at this first.</spoken>"
+	const voice = "<spoken>Two of the tests fail right now.</spoken>"
+	const screen = "<screen>[failed] 2 tests</screen>"
+	message := func(texts ...string) []string {
+		lines := []string{msgStart}
+		for i, text := range texts {
+			lines = append(lines, textStart(i), textDelta(i, text), blockStop(i))
+		}
+		return append(lines, msgStop)
+	}
+	whole := func(id, text string) string {
+		return `{"type":"assistant","message":{"id":"` + id + `","content":[{"type":"text","text":` + quote(text) + `}]},"parent_tool_use_id":null}`
+	}
+	cases := []struct {
+		name          string
+		answer        []string // the lines after a first message with a tool call
+		final         []int
+		screen, reply string
+		said          []string
+	}{
+		{"an empty result line", append(message(voice+screen), resultLine("")),
+			[]int{1}, "[failed] 2 tests", "", []string{"Two of the tests fail right now."}},
+		{"voice and screen apart", append(message(voice, screen), resultLine(screen)),
+			[]int{1, 2}, "[failed] 2 tests", "", []string{"Two of the tests fail right now."}},
+		{"voice and screen apart, an empty result line", append(message(voice, "\n", screen), resultLine("")),
+			[]int{1, 3}, "[failed] 2 tests", "", []string{"Two of the tests fail right now."}},
+		{"a last word after both", append(message(voice+screen, "Let me know."), resultLine("Let me know.")),
+			[]int{1, 2}, "[failed] 2 tests", "Let me know.", []string{"Two of the tests fail right now."}},
+		{"no voice", append(message(screen, "Let me know."), resultLine("Let me know.")),
+			[]int{1, 2}, "[failed] 2 tests", "Let me know.", []string{"2 tests."}},
+		{"with no stream events", []string{whole("m7", voice), whole("m7", screen), resultLine(screen)},
+			[]int{1, 2}, "[failed] 2 tests", "", []string{"Two of the tests fail right now."}},
+		{"two messages with no stream events", []string{whole("m7", "Early."), whole("m8", screen), resultLine(screen)},
+			[]int{2}, "[failed] 2 tests", "Early.", []string{"2 tests."}},
+		{"an empty result line after a tool call", append(append(message("Early."), msgStart, toolStart(0, "toolu_9", "Read"), blockStop(0), msgStop), resultLine("")),
+			[]int{2}, "[info]", "Early.", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, c := parse(append(messageLines(cue, "toolu_1"), tc.answer...)...)
+			res := p.finish()
+			checkPairs(t, c.evs)
+			checkNoTags(t, c, res)
+			if res.Screen != tc.screen || res.ScreenFallback != (tc.screen == "[info]") || res.Reply != tc.reply {
+				t.Errorf("screen %q, built %v, reply %q", res.Screen, res.ScreenFallback, res.Reply)
+			}
+			if !reflect.DeepEqual(res.FinalTexts, tc.final) {
+				t.Errorf("final texts %v", res.FinalTexts)
+			}
+			if said := c.said[1:]; len(said) != len(tc.said) || len(said) > 0 && said[0] != tc.said[0] {
+				t.Errorf("said %q", said)
+			}
+			if want := strings.Join(tc.said, " "); res.ScreenSpoken != want {
+				t.Errorf("screenSpoken %q", res.ScreenSpoken)
+			}
+		})
+	}
+}
+
+// The voice stops where the screen starts, also when a tag is missing. The
+// rest is streamed as screen text, after Claude's own screen.
+func TestStreamHardStop(t *testing.T) {
+	cases := []struct {
+		name, final      string
+		screen, streamed string
+		built            bool
+	}{
+		{"no end tag, the screen on the same line", "<spoken>Two of the tests fail right now. <screen>\n[failed] 2 tests\n</screen>",
+			"[failed] 2 tests", "\n[failed] 2 tests\n", false},
+		{"no screen tag", "<spoken>Two of the tests fail right now.\n[failed] 2 tests\n\n## Facts\n- one\n</screen>",
+			"[failed] 2 tests\n\n## Facts\n- one", "[failed] 2 tests\n\n## Facts\n- one", true},
+		{"a list in the voice", "<spoken>Two of the tests fail right now.\n- one\n- two</spoken>\n<screen>[failed] 2 tests</screen>",
+			"[failed] 2 tests\n\n- one\n- two", "[failed] 2 tests\n\n- one\n- two", false},
+		{"a list in the voice and no screen", "<spoken>Two of the tests fail right now.\n- one</spoken>",
+			"[info]\nTwo of the tests fail right now.\n\n- one", "- one", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, c := finishTurn(t, tc.final, "<spoken>\n- a first list</spoken>")
+			checkNoTags(t, c, res)
+			if !reflect.DeepEqual(c.said, []string{"Two of the tests fail right now."}) {
+				t.Errorf("said %q", c.said)
+			}
+			if res.Screen != tc.screen || res.ScreenFallback != tc.built || c.screen("t_x_m1") != tc.streamed {
+				t.Errorf("screen %q, built %v, streamed %q", res.Screen, res.ScreenFallback, c.screen("t_x_m1"))
+			}
+			if res.Reply != "- a first list" {
+				t.Errorf("reply %q", res.Reply)
+			}
+		})
+	}
+	// In a follow-up the rest is text for the debug tab.
+	final := "<spoken>One thing is left here.\n[done] It is built</spoken> More."
+	p, c := parseTurn(true, append(messageLines(final, ""), resultLine(final))...)
+	res := p.finish()
+	if want := "[done] It is built\n\nMore."; res.Reply != want || res.Screen != "" || c.screen("t_x_m0") != "" {
+		t.Errorf("follow-up: reply %q, screen %q", res.Reply, res.Screen)
+	}
+	if want := "More.\n\n[done] It is built"; c.text("t_x_m0") != want || len(c.said) != 1 {
+		t.Errorf("follow-up: text %q, said %q", c.text("t_x_m0"), c.said)
 	}
 }
 
@@ -928,8 +1034,8 @@ func TestStreamCopyCompletesACutText(t *testing.T) {
 		if !reflect.DeepEqual(c.said, []string{"Two of the tests fail right now."}) || c.screen("t_x_m0") != "[failed] 2 tests" {
 			t.Errorf("cut after %q: said %q, streamed screen %q", start, c.said, c.screen("t_x_m0"))
 		}
-		if res := p.finish(); res.FinalMessage != 0 || res.Reply != "" {
-			t.Errorf("cut after %q: final %d, reply %q", start, res.FinalMessage, res.Reply)
+		if res := p.finish(); !reflect.DeepEqual(res.FinalTexts, []int{0}) || res.Reply != "" {
+			t.Errorf("cut after %q: final %v, reply %q", start, res.FinalTexts, res.Reply)
 		}
 	}
 }
@@ -947,8 +1053,8 @@ func TestStreamCopyReplacesACutText(t *testing.T) {
 	if want := []string{"Two tests fail in the audio.", "There are two failing tests right now."}; !reflect.DeepEqual(c.said, want) || !reflect.DeepEqual(c.saidIn, []int{0, 1}) {
 		t.Errorf("said %q in %v", c.said, c.saidIn)
 	}
-	if c.screen("t_x_m1") != "[failed] 2 tests" || res.Screen != "[failed] 2 tests" || res.Reply != "" || res.FinalMessage != 1 {
-		t.Errorf("streamed screen %q, screen %q, reply %q, final %d", c.screen("t_x_m1"), res.Screen, res.Reply, res.FinalMessage)
+	if c.screen("t_x_m1") != "[failed] 2 tests" || res.Screen != "[failed] 2 tests" || res.Reply != "" || !reflect.DeepEqual(res.FinalTexts, []int{1}) {
+		t.Errorf("streamed screen %q, screen %q, reply %q, final %v", c.screen("t_x_m1"), res.Screen, res.Reply, res.FinalTexts)
 	}
 	// Two text blocks where the first one starts the second: each copy is only a copy.
 	first, second := "The first line.", "The first line. And more."
@@ -995,8 +1101,8 @@ func TestStreamRetriedMessageLeavesNothing(t *testing.T) {
 	if want := []string{"Read"}; !reflect.DeepEqual(res.ToolCalls, want) {
 		t.Errorf("tool calls %q", res.ToolCalls)
 	}
-	if res.Reply != "Whole line." || res.Screen != "[failed] 2 tests" || res.FinalMessage != 3 {
-		t.Errorf("reply %q, screen %q, final %d", res.Reply, res.Screen, res.FinalMessage)
+	if res.Reply != "Whole line." || res.Screen != "[failed] 2 tests" || !reflect.DeepEqual(res.FinalTexts, []int{3}) {
+		t.Errorf("reply %q, screen %q, final %v", res.Reply, res.Screen, res.FinalTexts)
 	}
 	if want := []string{"Using Read"}; !reflect.DeepEqual(res.Steps, want) || !reflect.DeepEqual(c.steps(), want) {
 		t.Errorf("steps %q, sent %q", res.Steps, c.steps())

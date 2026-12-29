@@ -35,10 +35,11 @@ Why markdown and not HTML (Q16): HTML from Claude could carry an injected script
 - R3. Text outside the two blocks goes only to the debug tab.
 
 **Parser** (P6)
-- R19. The spoken parser (`internal/speech/spoken.go`) also splits out the screen block while the reply streams in.
-- R19a. `<screen>` counts only right after `</spoken>` (whitespace allowed), or at the start of a message. The screen ends at the first `</screen>` that is not inside inline code or a code fence, or at the message end if there is none (V10). A line that starts with ```` ``` ```` opens or closes a code fence. Other backticks pair left to right on one line, and a backtick with no pair before the line end does not open code (W7, X8).
+- R19. The spoken parser (`internal/speech/reply.go`) also splits out the screen block while the reply streams in.
+- R19a. `<screen>` counts right after `</spoken>` (whitespace allowed), at the start of a message, and as the end of an open voice block (R19d). The screen ends at the first `</screen>` that is not inside inline code or a code fence, or at the message end if there is none (V10). A line that starts with ```` ``` ```` opens or closes a code fence. Other backticks pair left to right on one line, and a backtick with no pair before the line end does not open code (W7, X8).
 - R19c. Reversed order (`<screen>…</screen>` first, then `<spoken>…</spoken>`): the screen counts. The late `<spoken>` block, with its tags, is other text (debug tab only). A `<spoken>` inside the screen stays screen text. The voice then uses the fallback (R17b) (W6).
-- R19b. Only the final message's screen counts, in stream mode and plain mode alike (V3). A screen in an earlier message goes only to the debug tab. If the final message has no screen, R17a applies.
+- R19b. Only the final message's screen counts, in stream mode and plain mode alike (V3). A screen in an earlier message goes only to the debug tab. If the final message has no screen, R17a applies. The final message is all the text of Claude's last message, not only its last part (Brian 2026-12-29).
+- R19d. The voice has a hard stop (Brian 2026-12-29: keep the tags and add the hard stop). It ends at `</spoken>`, at `<screen>`, at a status token, at a heading, list, table or code block, and after six sentences. The rest goes to the screen, so no text is lost. The exact rule is D2 of the implementation plan.
 
 **Voice rules**
 - R4. The voice gives the main point and what Brian must do. It does not read the screen aloud.

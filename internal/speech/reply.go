@@ -23,7 +23,18 @@ const (
 type Parts struct {
 	Spoken string // for the voice
 	Screen string // Markdown for the main tab
+	Rest   string // what stood in the voice block after its hard stop, for the screen
 	Other  string // text outside both blocks, for the debug tab only
+}
+
+// Plus puts the next piece of the same reply after p.
+func (p Parts) Plus(next Parts) Parts {
+	return Parts{
+		Spoken: p.Spoken + next.Spoken,
+		Screen: p.Screen + next.Screen,
+		Rest:   p.Rest + next.Rest,
+		Other:  p.Other + next.Other,
+	}
 }
 
 type replyState int
@@ -31,6 +42,7 @@ type replyState int
 const (
 	inStart       replyState = iota // not yet known whether the message starts with a block
 	inSpoken                        // inside <spoken>…</spoken>
+	inRest                          // inside it too, but after its hard stop
 	inAfterSpoken                   // just after </spoken>: <screen> may still come
 	inScreen                        // inside <screen>…</screen>
 	inOther                         // everything else, to the end of the message
@@ -42,25 +54,29 @@ const (
 //   - <spoken> and <screen> count only at the start of the message, after
 //     whitespace and within the first 40 characters, and <screen> also right
 //     after </spoken>. Any other tag is plain text of the part it stands in.
-//   - <screen> on a new line inside an open spoken block closes that block,
-//     so a forgotten </spoken> does not make the voice read the screen (D2 of
-//     the two-channels plan). In the middle of a line, or on the line of
-//     <spoken> itself, it is spoken text.
+//   - The voice block has a hard stop, so a forgotten tag does not make the
+//     voice read the screen (D2 of the two-channels plan). It ends at </spoken>
+//     and at <screen>, but not at a <screen> that is a word of the sentence
+//     (namesTag). It also ends before a status token where a sentence can start,
+//     before a heading, list, table or code block, and after maxVoiceSentences.
+//     What still stands in the block after such a stop is Rest.
 //   - The screen ends at the first </screen> outside code (screenEnd), or at
 //     the end of the message.
 type Reply struct {
+	FollowUp bool // the reply has no screen: only tags and status tokens stop the voice
+
 	state replyState
 	held  string // bytes whose part is not yet known
 
-	atLineStart bool // spoken: only blanks since the last line break in the block
-	trimOther   bool // other: still at the whitespace right after </screen>
-	code        codeSpans
+	voice     voicePlace
+	trimOther bool // other: still at the whitespace right after </screen>
+	code      codeSpans
 }
 
 // Write takes the next chunk and returns the text whose part is now known.
 // It holds back only what can still become a tag.
 func (r *Reply) Write(chunk string) Parts {
-	var spoken, screen, other strings.Builder
+	var spoken, screen, rest, other strings.Builder
 	r.held += chunk
 	for more := true; more; {
 		switch r.state {
@@ -68,6 +84,8 @@ func (r *Reply) Write(chunk string) Parts {
 			more = r.readStart()
 		case inSpoken:
 			more = r.readSpoken(&spoken)
+		case inRest:
+			more = r.readRest(&rest)
 		case inAfterSpoken:
 			more = r.readAfterSpoken()
 		case inScreen:
@@ -77,7 +95,7 @@ func (r *Reply) Write(chunk string) Parts {
 			more = false
 		}
 	}
-	return Parts{Spoken: spoken.String(), Screen: screen.String(), Other: other.String()}
+	return Parts{Spoken: spoken.String(), Screen: screen.String(), Rest: rest.String(), Other: other.String()}
 }
 
 // Close ends the message and returns what was still held back. An open
@@ -86,7 +104,14 @@ func (r *Reply) Close() Parts {
 	rest, state := r.held, r.state
 	r.held, r.state = "", inOther
 	switch state {
-	case inSpoken:
+	case inSpoken, inRest:
+		// A <screen> with nothing after it opened an empty screen.
+		if strings.HasPrefix(strings.TrimLeft(rest, blank), screenOpenTag) {
+			return Parts{}
+		}
+		if state == inRest {
+			return Parts{Rest: rest}
+		}
 		return Parts{Spoken: rest}
 	case inScreen:
 		// A </screen> after a backtick that never got its pair.
@@ -103,14 +128,9 @@ func (r *Reply) Close() Parts {
 func (r *Reply) InSpoken() bool { return r.state == inSpoken }
 
 // SplitReply cuts a whole reply. It is Write(text) followed by Close().
-func SplitReply(text string) Parts {
-	var r Reply
-	body, end := r.Write(text), r.Close()
-	return Parts{
-		Spoken: body.Spoken + end.Spoken,
-		Screen: body.Screen + end.Screen,
-		Other:  body.Other + end.Other,
-	}
+func SplitReply(text string, followUp bool) Parts {
+	r := Reply{FollowUp: followUp}
+	return r.Write(text).Plus(r.Close())
 }
 
 // Each read function takes what it can from held. It returns true when the
@@ -140,34 +160,61 @@ func (r *Reply) readStart() bool {
 }
 
 func (r *Reply) readSpoken(spoken *strings.Builder) bool {
-	for {
-		if r.atLineStart {
-			text := strings.TrimLeft(r.held, " \t\r")
-			if after, found := strings.CutPrefix(text, screenOpenTag); found {
-				r.openScreen(after)
-				return true
-			}
-			if strings.HasPrefix(screenOpenTag, text) {
-				return false
-			}
-			r.atLineStart = false
+	return r.readBlock(spoken, func(text string) verdict { return r.voice.readVoice(text, r.FollowUp) })
+}
+
+// readRest reads on to the tag that ends the voice block.
+func (r *Reply) readRest(rest *strings.Builder) bool {
+	return r.readBlock(rest, func(text string) verdict {
+		if strings.HasPrefix(text, screenCloseTag) {
+			return screenCloses
 		}
-		tagAt := strings.Index(r.held, spokenCloseTag)
-		lineEnd := strings.IndexByte(r.held, '\n')
-		if lineEnd >= 0 && (tagAt < 0 || lineEnd < tagAt) {
-			spoken.WriteString(r.take(lineEnd + 1))
-			r.atLineStart = true
-			continue
+		if strings.HasPrefix(screenCloseTag, text) {
+			return needMore
 		}
-		if tagAt >= 0 {
-			spoken.WriteString(r.take(tagAt))
-			r.held = r.held[len(spokenCloseTag):]
-			r.state = inAfterSpoken
+		return r.voice.readTag(text)
+	})
+}
+
+// readBlock takes the text of a voice block up to the place where at finds an
+// end. It asks at each byte, and at a line start only past the blanks.
+func (r *Reply) readBlock(out *strings.Builder, at func(text string) verdict) bool {
+	for r.held != "" {
+		text := r.held
+		if !r.voice.inLine {
+			text = strings.TrimLeft(text, " \t\r")
+		}
+		if text == "" {
+			return false
+		}
+		found := voiceText
+		if strings.IndexByte(blank, text[0]) < 0 {
+			found = at(text)
+		}
+		switch found {
+		case needMore:
+			return false
+		case voiceCloses:
+			r.held, r.state = text[len(spokenCloseTag):], inAfterSpoken
+			return true
+		case screenOpens:
+			r.openScreen(text[len(screenOpenTag):])
+			return true
+		case screenCloses:
+			r.held, r.state, r.trimOther = text[len(screenCloseTag):], inOther, true
+			return true
+		case voiceStops:
+			r.held, r.state = text, inRest
 			return true
 		}
-		spoken.WriteString(r.take(len(r.held) - partialSuffix(r.held, spokenCloseTag)))
-		return false
+		// Up to and with the byte that was looked at.
+		for range len(r.held) - len(text) + 1 {
+			r.voice.next(r.held[0])
+			out.WriteByte(r.held[0])
+			r.held = r.held[1:]
+		}
 	}
+	return false
 }
 
 func (r *Reply) readAfterSpoken() bool {
@@ -280,15 +327,4 @@ func (c *codeSpans) next(b byte) {
 		c.inFence, c.inInline = !c.inFence, false
 	}
 	// More backticks belong to the mark, so they pair with nothing.
-}
-
-// partialSuffix returns the length of the longest proper suffix of s that
-// is a prefix of tag.
-func partialSuffix(s, tag string) int {
-	for n := min(len(tag)-1, len(s)); n > 0; n-- {
-		if strings.HasSuffix(s, tag[:n]) {
-			return n
-		}
-	}
-	return 0
 }

@@ -29,6 +29,7 @@
 - [review] The security-review skill fails here (no origin/HEAD). Apply its checklist to `git diff` by hand.
 
 ## arch
+- [claude] Replies keep the <spoken>/<screen> tags, and the server puts a hard stop on the voice (plan D2, internal/speech/voice.go). Compared with JSON and 4 other designs on 2026-12-28; JSON is the backup (Brian 2026-12-29). The answer of a stream turn is all the text of Claude's last message, not the result line.
 - [arch] One Go binary plus a few CLI tools. JSONL instead of a database. Keep dependencies minimal.
 - [arch] No local LLM. Claude does all the thinking (decided 2026-12-05).
 - [arch] No LiveKit or WebRTC. Turn-based: record, transcribe, send to Claude, speak the reply. No talking over it mid-answer (decided 2026-12-05).

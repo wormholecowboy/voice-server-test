@@ -18,7 +18,9 @@ The 5 initial passes ran in one subagent with `/code-review high`. Each fix revi
 
 No finding is a security concern. The fixes after the last round are small. Their tests pass, and no further round checked them.
 
-## For Brian to decide
+## Decided by Brian (2026-12-29: "1", build the hard stop)
+
+Both are built. The parser stops the voice by the rules of D2 in the plan, and the answer is all the text of Claude's last message. The review of this change is at the end.
 
 | Id | Severity | Problem | Suggested |
 |---|---|---|---|

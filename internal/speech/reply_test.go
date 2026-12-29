@@ -7,11 +7,12 @@ import (
 )
 
 type replyCase struct {
-	Name, Raw, Spoken, Screen, Other string
+	Name, Raw, Spoken, Screen, Rest, Other string
+	FollowUp                               bool
 }
 
 func (c replyCase) want() Parts {
-	return Parts{Spoken: c.Spoken, Screen: c.Screen, Other: c.Other}
+	return Parts{Spoken: c.Spoken, Screen: c.Screen, Rest: c.Rest, Other: c.Other}
 }
 
 func replyCases(t *testing.T) []replyCase {
@@ -31,19 +32,13 @@ func replyCases(t *testing.T) []replyCase {
 }
 
 // feedReply writes the chunks one after another and closes the message.
-func feedReply(chunks ...string) Parts {
-	var r Reply
+func feedReply(followUp bool, chunks ...string) Parts {
+	r := Reply{FollowUp: followUp}
 	var total Parts
-	add := func(p Parts) {
-		total.Spoken += p.Spoken
-		total.Screen += p.Screen
-		total.Other += p.Other
-	}
 	for _, chunk := range chunks {
-		add(r.Write(chunk))
+		total = total.Plus(r.Write(chunk))
 	}
-	add(r.Close())
-	return total
+	return total.Plus(r.Close())
 }
 
 // The parts must not depend on how the stream cuts the text, so each case
@@ -52,18 +47,18 @@ func feedReply(chunks ...string) Parts {
 func TestReplyCases(t *testing.T) {
 	for _, c := range replyCases(t) {
 		t.Run(c.Name, func(t *testing.T) {
-			if got := SplitReply(c.Raw); got != c.want() {
+			if got := SplitReply(c.Raw, c.FollowUp); got != c.want() {
 				t.Errorf("whole:\n got  %q\n want %q", got, c.want())
 			}
 			var singleBytes []string
 			for i := range len(c.Raw) {
 				singleBytes = append(singleBytes, c.Raw[i:i+1])
 			}
-			if got := feedReply(singleBytes...); got != c.want() {
+			if got := feedReply(c.FollowUp, singleBytes...); got != c.want() {
 				t.Errorf("byte by byte:\n got  %q\n want %q", got, c.want())
 			}
 			for i := range len(c.Raw) + 1 {
-				if got := feedReply(c.Raw[:i], c.Raw[i:]); got != c.want() {
+				if got := feedReply(c.FollowUp, c.Raw[:i], c.Raw[i:]); got != c.want() {
 					t.Fatalf("cut at byte %d:\n got  %q\n want %q", i, got, c.want())
 				}
 			}
@@ -90,7 +85,16 @@ func TestReplyReleasesAtOnce(t *testing.T) {
 		{"spoken line start", []step{
 			{"<spoken>One.\n  <scr", Parts{Spoken: "One.\n"}},
 			{"ap> two", Parts{Spoken: "  <scrap> two"}},
-			{" <scr", Parts{Spoken: " <scr"}}, // not at a line start, so not held
+			{" <scr", Parts{Spoken: " "}},
+			{"een> ", Parts{}}, // the next word decides
+			{"as a", Parts{Spoken: "<screen> as a"}},
+		}, Parts{}},
+		{"voice text at a sentence start", []step{
+			{"<spoken>One. ", Parts{Spoken: "One. "}},
+			{"[", Parts{}},
+			{"a] Two.\n", Parts{Spoken: "[a] Two.\n"}},
+			{"- ", Parts{Rest: "- "}},
+			{"three", Parts{Rest: "three"}},
 		}, Parts{}},
 		{"screen lines", []step{
 			{"<spoken>A.</spoken>\n<screen>[done] Built\n- on", Parts{Spoken: "A.", Screen: "[done] Built\n- on"}},

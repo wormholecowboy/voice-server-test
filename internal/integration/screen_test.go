@@ -111,5 +111,12 @@ func TestTwoBlockTurns(t *testing.T) {
 		if ev, _ := lastEvent(t, s, "ernie"); ev.Result == nil || ev.Result.Spoken != "Two tests fail." || ev.Result.SpokenFallback {
 			t.Errorf("log line %+v", ev.Result)
 		}
+		// Two forgotten tags: the voice still stops at the status.
+		s.setClaude(map[string]string{"RESULT": "<spoken>Two tests fail. [failed] 2 tests - TestJoin - TestCut"})
+		r = s.postTurn("", map[string]string{"repo": "ernie", "text": "Do the tests pass?"}, nil, nil)
+		noTags(t, "the answer", string(r.body))
+		if ev, _ := lastEvent(t, s, "ernie"); r.status != 200 || ev.Result == nil || ev.Result.Spoken != "Two tests fail." {
+			t.Errorf("answer %d %s, log line %+v", r.status, r.body, ev.Result)
+		}
 	})
 }

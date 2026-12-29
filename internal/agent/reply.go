@@ -14,25 +14,37 @@ type Answer struct {
 	Spoken         string // the voice block, or the fallback when there is none
 	SpokenFallback bool
 	Screen         string // Markdown; "" only for a follow-up
-	ScreenFallback bool   // Claude sent no screen, so BuildScreen made it
+	ScreenFallback bool   // Claude sent no screen block, so the server made it
 	Other          string // text outside both blocks
 
 	fallback []string // the sentences of a fallback Spoken
 }
 
 // SplitReply cuts the text of a turn's final message into its parts and fills
-// in what Claude left out. A follow-up has no screen: a screen block in its
-// answer counts as other text.
+// in what Claude left out.
 func SplitReply(raw string, followUp bool) Answer {
-	parts := speech.SplitReply(raw)
+	return newAnswer(speech.SplitReply(raw, followUp), followUp)
+}
+
+// newAnswer fills in what the parts of the final message lack. The rest of a
+// voice block that went on too long goes under Claude's screen. With no screen
+// block, a rest that starts with a status is the screen, one that lost its tag.
+// A follow-up has no screen: a screen block in its answer counts as other text.
+func newAnswer(parts speech.Parts, followUp bool) Answer {
 	ans := Answer{
 		Spoken: strings.TrimSpace(parts.Spoken),
 		Screen: strings.TrimSpace(parts.Screen),
 		Other:  strings.TrimSpace(parts.Other),
 	}
+	rest := strings.TrimSpace(parts.Rest)
+	_, _, restIsScreen := StatusLine(rest)
+	ans.ScreenFallback = ans.Screen == "" && !followUp
+	if ans.Screen != "" || restIsScreen || followUp {
+		ans.Screen, rest = joinTexts(ans.Screen, rest), ""
+	}
 	// The voice comes first: it must read Claude's own screen, never a built one.
 	if ans.Spoken == "" {
-		ans.fallback = FallbackSpoken(ans.Screen, ans.Other)
+		ans.fallback = FallbackSpoken(ans.Screen, joinTexts(rest, ans.Other))
 		ans.SpokenFallback = len(ans.fallback) > 0
 	}
 	switch {
@@ -40,8 +52,7 @@ func SplitReply(raw string, followUp bool) Answer {
 		ans.Other = joinTexts(ans.Screen, ans.Other)
 		ans.Screen = ""
 	case ans.Screen == "":
-		ans.Screen = BuildScreen(ans.Spoken, ans.Other)
-		ans.ScreenFallback = true
+		ans.Screen = BuildScreen(ans.Spoken, joinTexts(rest, ans.Other))
 	}
 	if ans.SpokenFallback {
 		ans.Spoken = strings.Join(ans.fallback, " ")
@@ -49,15 +60,12 @@ func SplitReply(raw string, followUp bool) Answer {
 	return ans
 }
 
-// statusTokens are the only texts that can start a screen's Status line.
-var statusTokens = []string{"[done]", "[needs-you]", "[failed]", "[info]"}
-
 // StatusLine reads a screen's Status line, its first line that is not blank.
 // A colon after the token is not part of the text.
 // ok is false when that line does not start with a status token.
 func StatusLine(screen string) (token, text string, ok bool) {
 	line, _, _ := strings.Cut(strings.TrimSpace(screen), "\n")
-	for _, token := range statusTokens {
+	for _, token := range speech.StatusTokens {
 		if text, found := strings.CutPrefix(line, token); found {
 			return token, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), ":")), true
 		}
@@ -90,7 +98,7 @@ func FallbackSpoken(screen, other string) []string {
 
 // unspeakable are the status tokens and the ✓ and ✗ of a claim. They go
 // wherever they stand, because a voice cannot say them.
-var unspeakable = removerOf(append([]string{"✓", "✗"}, statusTokens...))
+var unspeakable = removerOf(append([]string{"✓", "✗"}, speech.StatusTokens...))
 
 func removerOf(texts []string) *strings.Replacer {
 	var pairs []string

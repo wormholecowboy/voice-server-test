@@ -1,7 +1,7 @@
 # Two-Channels Implementation Plan: Voice and Screen, Add a Repo, Debug Tab, Replay, Follow-up
 
 **PRD Reference:** `../prd-two-channels.md` (R1-R47, G1-G8)
-**Status:** Written 2026-12-26 and reviewed the same day (`../reviews/two-channels-plan-review.md`, T1-T24, U1-U8, W1-W2, X1-X3 and Y1-Y3). Tasks 1 and 2 are built and code reviewed (2026-12-27, `../reviews/two-channels-tasks-1-2-code-review.md`). Gate 0 passed on 2026-12-27 with real Claude 2.1.352 on the laptop (`../benchmarks/two-channels-device.md`): Task 3 uses only `--system-prompt-snapshot off`. Task 3 is built and code reviewed (2026-12-27, `../reviews/two-channels-task-3-code-review.md`). Task 4 is built and code reviewed (2026-12-28, `../reviews/two-channels-task-4-code-review.md`; its A1/A2 and D2 wait for Brian). No tag shows any more, but do not use this build for real turns: the log does not keep the screen before Task 5, and the app does not show it before stage B. The "before" timing runs on the mini are open and do not block Task 3. Brian decided Q1-Q7 (below). No question is open. Changed after the review, on 2026-12-27 (Brian: "Disable follow-up on older screens."): Task 13 is smaller, see R44 in the PRD and D15.
+**Status:** Written 2026-12-26 and reviewed the same day (`../reviews/two-channels-plan-review.md`, T1-T24, U1-U8, W1-W2, X1-X3 and Y1-Y3). Tasks 1 and 2 are built and code reviewed (2026-12-27, `../reviews/two-channels-tasks-1-2-code-review.md`). Gate 0 passed on 2026-12-27 with real Claude 2.1.352 on the laptop (`../benchmarks/two-channels-device.md`): Task 3 uses only `--system-prompt-snapshot off`. Task 3 is built and code reviewed (2026-12-27, `../reviews/two-channels-task-3-code-review.md`). Task 4 is built and code reviewed (2026-12-28, `../reviews/two-channels-task-4-code-review.md`; the hard stop of D2 was added on 2026-12-29). No tag shows any more, but do not use this build for real turns: the log does not keep the screen before Task 5, and the app does not show it before stage B. The "before" timing runs on the mini are open and do not block Task 3. Brian decided Q1-Q7 (below). No question is open. Changed after the review, on 2026-12-27 (Brian: "Disable follow-up on older screens."): Task 13 is smaller, see R44 in the PRD and D15.
 **Base:** `main` at `b0757c8`. All Go, web and integration tests pass there (checked 2026-12-26, Linux, fake tools).
 
 ## Overview
@@ -120,7 +120,13 @@ Each turn also passes `--system-prompt-snapshot off`, so a new prompt reaches op
 The PRD leaves these open. Each has a default here, and Brian can change any of them.
 
 - **D1 (events):** Screen text streams as `CUSTOM voice.screen` with `{messageId, delta}`. R20a allows this. The app then does not track two open text messages, and an old open page ignores the event.
-- **D2 (broken tag):** If `<screen>` starts a new line inside an open `<spoken>` block, it closes the spoken block. Without this, a missing `</spoken>` makes the voice read the whole screen aloud. A `<screen>` in the middle of a line stays spoken text, because Brian can talk about the tag itself. The same is true for a `<screen>` on the line of `<spoken>` itself.
+- **D2 (hard stop on the voice, Brian 2026-12-29):** The voice ends at the first of these places, so a forgotten tag never makes it read the screen aloud:
+  - `</spoken>`, or `<screen>`. A `<screen>` that is a word of a spoken line stays spoken ("the app reads `<screen>` as a tag"): a mark such as a comma stands right after it, or a blank and then a word.
+  - A status token (`[done]`) where a sentence can start.
+  - A line that starts a heading, a list, a table or a code block.
+  - The end of the sixth sentence. The prompt asks for 1 to 3.
+
+  The rest of the voice block goes under Claude's screen. With no screen block, a rest that starts with a status is the screen, and any other rest goes in the built screen (D4). In a follow-up, only a tag or a status stops the voice, because no screen can show the rest. JSON replies (`--json-schema`) are the backup, if Gate A shows broken replies.
 - **D3 (sections):** The sections are `## Facts`, `## Question` and `## Next`. The Status line has no heading.
 - **D4 (built screen, R17a):** The first line is `[info]` alone. The spoken text follows, then the other text. `result.screenFallback: true` marks it, so G4 can count the replies that broke the shape.
 - **D5 (fallback voice, R17b):** The ✓, ~ and ✗ tags are removed too, so Kokoro does not read them.
@@ -190,7 +196,7 @@ The PRD leaves these open. Each has a default here, and Brian can change any of 
 **Implementation Details:**
 - IMPLEMENT (`internal/speech/reply.go`, next to `spoken.go`): `type Reply struct`, one per text message. `Write(chunk) Parts` and `Close() Parts`, with `Parts{Spoken, Screen, Other string}`. `InSpoken() bool` replaces `InBlock()`. `SplitReply(text) Parts` is `Write` plus `Close`. `internal/agent` still uses `spoken.go`, so Task 4 deletes that file and its test, not this task.
 - IMPLEMENT: states `start`, `spoken`, `afterSpoken`, `screen`, `other`. `<screen>` opens only in `start` or `afterSpoken`, after whitespace. The 40-character limit for a leading tag stays.
-- IMPLEMENT: D2. `<screen>` closes an open spoken block only when it is the first text on its line. Hold a line start that can still become the tag.
+- IMPLEMENT: D2 as it was before 2026-12-29: `<screen>` closes an open spoken block only when it is the first text on its line. Hold a line start that can still become the tag.
 - IMPLEMENT (screen end, R19a): track the current line. A line that starts with ```` ``` ```` opens or closes a fence. On other lines, backticks pair from left to right.
 - IMPLEMENT: when `</screen>` comes after an unpaired backtick, hold the text from that tag. A second backtick on the line makes it code. A line end or `Close` makes it the end of the screen.
 - IMPLEMENT: hold back a chunk tail that can still become the tag that the parser waits for, as `partialSuffix` does now. Release all other text at once, so the app can fill the screen line by line.
@@ -249,7 +255,7 @@ If the message starts with [follow-up], answer with <spoken>…</spoken> only, a
   - `StatusLine(screen) (token, text string, ok bool)` reads the first line that is not blank.
   - `FallbackSpoken(screen, other)` follows the order of R17b: Status text, then 2 sentences of the screen, then 2 sentences of the other text. It uses `tts.SpeechText` and removes the R7 tokens and the R8 tags (D5).
   - `BuildScreen(spoken, other)` makes the R17a screen (D4).
-  - Both get only the parts of the final message, from the `result` line. The other text of earlier messages goes only to `result.reply` (M5). Otherwise the fallback speaks a pre-tool line in place of the answer.
+  - Both get only the parts of the final message: all texts of Claude's last message, or the `result` line in plain mode (changed 2026-12-29). The other text of earlier messages goes only to `result.reply` (M5). Otherwise the fallback speaks a pre-tool line in place of the answer.
   - Both remove the 4 tag strings from the text. With a line before the first tag, the whole message is other text, tags included.
 - CREATE (`internal/agent/steps.go`): `StepText(tool string, input json.RawMessage) string`, moved from `toolText` in the app, with D6. It cuts the text to 60 characters. For cut JSON it still finds `file_path`, `pattern` or `command`.
 - UPDATE (`internal/agent/stream.go`):
@@ -257,7 +263,7 @@ If the message starts with [follow-up], answer with <spoken>…</spoken> only, a
   - Screen text goes out as `voice.screen`. A follow-up sends none, and its screen text goes to the other text.
   - `TEXT_MESSAGE_CONTENT` carries only the other text. The copy of the spoken text in `closeBlock` goes away (M6).
   - At the end of a tool call, send `voice.step` and keep the text, at most 50. Use the input of the full `assistant` copy when it came, because the deltas are cut at 2 KB.
-  - `finish` takes the final screen from the `result` line (R19b). The final message index is the last text block. Fallback sentences get that index (X1).
+  - `finish` takes the final screen from the `result` line (R19b). Changed 2026-12-29: the screen comes from all texts of the message that the `result` line repeats, and of the last message when that line is empty. `FinalTexts` holds their indexes. Fallback sentences get the last one (X1).
   - `timings` also returns the steps, so a failed turn keeps them (V19).
 - DELETE: `internal/speech/spoken.go` and `spoken_test.go`. The tag cases of that test go to `reply-cases.json`.
 - UPDATE: `SplitReply` for plain mode returns the same parts from the one result text.
@@ -290,7 +296,7 @@ If the message starts with [follow-up], answer with <spoken>…</spoken> only, a
 
 **Implementation Details:**
 - UPDATE (`internal/server/events.go`, `ttsQueue`): a pending sentence holds its message index. A batch takes only sentences of one message. The rest of a cut first sentence keeps the index of its sentence.
-- IMPLEMENT: the queue keeps the message index of each clip, so `runTurn` can pick the clips of the final message.
+- IMPLEMENT: the queue keeps the message index of each clip, so `runTurn` can pick the clips of the final message (each index in `StreamResult.FinalTexts`).
 - IMPLEMENT: join those clips to `<runId>_screen.wav`, or use D9. If the join fails, copy the first clip of the final message to that name (R38d). With no such clip, `screenAudio` stays empty (R38e).
 - IMPLEMENT: in plain mode, `screenAudio` is the `audio` file. A follow-up and a "no speech" turn have none.
 - UPDATE (`testdata/bin/fake_tts.sh`): a mode with samples that depend on the text, and a mode with another format per clip. Today each clip is the same silence, so no test can tell clips apart and no join can fail.
