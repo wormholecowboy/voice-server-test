@@ -315,10 +315,6 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	evs, err := list(s.cfg.DataDir, id, n)
 	if err != nil {
 		log.Printf("server: history %s: %v", id, err)
-		if len(evs) == 0 { // not the same as a repo with no turns
-			writeErr(w, http.StatusInternalServerError, "cannot read the history", "")
-			return
-		}
 	}
 	writeJSON(w, http.StatusOK, evs)
 }

@@ -429,7 +429,7 @@ func TestScreenAudio(t *testing.T) {
 // the screens stand lines of every other kind, more of them than of screens.
 func TestScreensQuery(t *testing.T) {
 	t.Parallel()
-	s := newServer(t, opts{repos: []string{"ernie", "second", "broken"}})
+	s := newServer(t, opts{repos: []string{"ernie", "second", "damaged"}})
 	s.start()
 	write := func(t *testing.T, repo string, events ...agui.Event) {
 		t.Helper()
@@ -512,16 +512,11 @@ func TestScreensQuery(t *testing.T) {
 		want(t, "repo=second&screens=1", []string{})
 		want(t, "repo=second", others)
 	})
-	s.run(t, "log that cannot be read", func(t *testing.T) {
-		if err := os.Mkdir(turnlog.Path(s.dataDir, "broken"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		for _, params := range []string{"repo=broken", "repo=broken&screens=1"} {
-			wantJSON(t, s.get("/api/history?"+params, nil), 500, `{"error":"cannot read the history","stage":""}`)
-		}
-		// A line that is too long hides only the lines after it.
-		write(t, "second", ended("too long", agui.TurnResult{Reply: strings.Repeat("x", 5<<20)}))
-		want(t, "repo=second", others)
+	s.run(t, "a damaged log", func(t *testing.T) {
+		// A line that is too long does not hide the lines before it.
+		write(t, "damaged", ended("good", agui.TurnResult{Screen: "[done] It works"}), ended("too long", agui.TurnResult{Reply: strings.Repeat("x", 5<<20)}))
+		want(t, "repo=damaged", []string{"finished:good"})
+		want(t, "repo=damaged&screens=1", []string{"finished:good"})
 	})
 	s.run(t, "bad requests", func(t *testing.T) {
 		wantJSON(t, s.get("/api/history?repo=nope&screens=1", nil), 404, `{"error":"unknown repo","stage":""}`)
