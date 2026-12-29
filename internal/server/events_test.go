@@ -1128,10 +1128,11 @@ func TestTTSQueueNoCutWhenHeadIsEmpty(t *testing.T) {
 	}
 }
 
-// TestVoiceWithLineBreaks: a voice block on two lines is one line in the log in
-// both modes, and a plain turn still makes a pause of the line break.
+// TestVoiceWithLineBreaks: a voice block with a line break and a double blank is one line in the log in
+// both modes, and a plain turn still makes a pause of the line break. A stream
+// turn makes none (Task 5 review, B1).
 func TestVoiceWithLineBreaks(t *testing.T) {
-	const reply = "<spoken>\nTwo tests fail\nThe names are on screen.\n</spoken><screen>[failed] 2 tests</screen>"
+	const reply = "<spoken>\nTwo  tests fail\nThe names are on screen.\n</spoken><screen>[failed] 2 tests</screen>"
 	const oneLine = "Two tests fail The names are on screen."
 	recording := streamSaying(t, reply, map[string]any{"type": "result", "subtype": "success", "result": reply, "session_id": "s"})
 	t.Setenv("FAKE_CLAUDE_STREAM_FILE", recording)

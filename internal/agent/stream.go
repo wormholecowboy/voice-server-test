@@ -28,7 +28,7 @@ const MaxToolText = 2048
 // came before the final message.
 type StreamResult struct {
 	Result
-	// Spoken is every sentence sent to speak, in order.
+	// Spoken is every sentence sent to speak, in order and on one line.
 	Spoken string
 	// SpokenFallback is set when the final message had no <spoken> block
 	// and FallbackSpoken was spoken instead.
@@ -224,7 +224,7 @@ func (p *streamParser) finish() StreamResult {
 		SessionCostUSD: r.TotalCostUSD,
 		Usage:          r.Usage.usage(),
 	}
-	res.Spoken = strings.Join(p.spoken, " ")
+	res.Spoken = OneLine(strings.Join(p.spoken, " "))
 	res.SpokenFallback = ans.SpokenFallback
 	res.Screen, res.ScreenFallback = ans.Screen, ans.ScreenFallback
 	res.ScreenSpoken, res.FinalTexts = OneLine(ans.Spoken), final

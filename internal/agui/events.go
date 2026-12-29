@@ -111,7 +111,7 @@ type TurnResult struct {
 	// ClientID is the id the app sent with the turn, so it can find this
 	// line in history when the phone lost the answer.
 	ClientID string `json:"clientId,omitempty"`
-	// Spoken is the text sent to TTS; Segments counts the audio clips;
+	// Spoken is the voice text on one line; Segments counts the audio clips;
 	// SpokenFallback is set when the answer had no <spoken> block.
 	Spoken         string   `json:"spoken"`
 	Segments       int      `json:"segments"`

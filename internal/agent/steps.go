@@ -104,6 +104,7 @@ func cutText(rest []byte) string {
 	}
 }
 
+// OneLine returns text with each run of blanks and line breaks as one blank.
 func OneLine(text string) string { return strings.Join(strings.Fields(text), " ") }
 
 // shorten returns text with at most limit characters, the last one an
