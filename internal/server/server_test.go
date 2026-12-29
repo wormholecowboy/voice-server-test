@@ -336,7 +336,7 @@ func (failSpeaker) Speak(context.Context, string, string) (float64, error) {
 func TestTTSFailureKeepsReplyAndSession(t *testing.T) {
 	e := newEnv(t, failSpeaker{})
 	code, m := post(t, e, map[string]string{"repo": "ernie", "text": "hi"}, nil)
-	if code != 200 || m["reply"] == "" || m["audioUrl"] != "" || !strings.Contains(m["note"].(string), "no audio") {
+	if code != 200 || m["reply"] == "" || m["audioUrl"] != "" || m["screenAudio"] != nil || !strings.Contains(m["note"].(string), "no audio") {
 		t.Fatalf("code %d %v", code, m)
 	}
 	if s, _ := turnlog.LastSession(e.cfg.DataDir, "ernie"); s != "sess-fake-1" {

@@ -661,8 +661,11 @@ func (r *recSpeaker) Speak(_ context.Context, text, out string) (float64, error)
 	if r.rateOf != nil {
 		rate = r.rateOf(call)
 	}
-	return 0.1, writeWAV(out, rate, 4800)
+	return 0.1, writeWAV(out, rate, recBytes)
 }
+
+// recBytes is how many bytes of samples a clip of recSpeaker has.
+const recBytes = 4800
 
 func (r *recSpeaker) calls() []string {
 	r.mu.Lock()
@@ -720,18 +723,29 @@ func manySentencesEnding(t *testing.T, result map[string]any) string {
 // sent a word at a time, ending with the result line.
 func streamSaying(t *testing.T, spoken string, result map[string]any) string {
 	t.Helper()
+	return streamOf(t, [][]string{{spoken}}, result)
+}
+
+// streamOf writes a fake claude stream of whole messages, each a list of text
+// blocks, sent a word at a time, ending with the result line.
+func streamOf(t *testing.T, messages [][]string, result map[string]any) string {
+	t.Helper()
 	var lines []string
 	add := func(v any) { b, _ := json.Marshal(v); lines = append(lines, string(b)) }
 	se := func(ev map[string]any) {
 		add(map[string]any{"type": "stream_event", "event": ev, "parent_tool_use_id": nil})
 	}
-	se(map[string]any{"type": "message_start", "message": map[string]any{"content": []any{}}})
-	se(map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
-	for _, w := range strings.SplitAfter(spoken, " ") {
-		se(map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": w}})
+	for _, texts := range messages {
+		se(map[string]any{"type": "message_start", "message": map[string]any{"content": []any{}}})
+		for i, text := range texts {
+			se(map[string]any{"type": "content_block_start", "index": i, "content_block": map[string]any{"type": "text", "text": ""}})
+			for _, w := range strings.SplitAfter(text, " ") {
+				se(map[string]any{"type": "content_block_delta", "index": i, "delta": map[string]any{"type": "text_delta", "text": w}})
+			}
+			se(map[string]any{"type": "content_block_stop", "index": i})
+		}
+		se(map[string]any{"type": "message_stop"})
 	}
-	se(map[string]any{"type": "content_block_stop", "index": 0})
-	se(map[string]any{"type": "message_stop"})
 	add(result)
 	p := filepath.Join(t.TempDir(), "many.jsonl")
 	os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
@@ -779,7 +793,7 @@ func TestStreamSegmentsRemovedAfterKeep(t *testing.T) {
 	_, m := postStream(t, e, map[string]string{"repo": "ernie", "text": "x"}, nil, nil)
 	runID := m["runId"].(string)
 	readSSE(t, eventsURL(e, runID), nil)
-	segs, _ := filepath.Glob(filepath.Join(e.cfg.DataDir, "audio", runID+"_*.wav"))
+	segs, _ := filepath.Glob(filepath.Join(e.cfg.DataDir, "audio", runID+"_[0-9]*.wav"))
 	if len(segs) < 2 {
 		t.Fatalf("segments %v", segs)
 	}
@@ -872,17 +886,27 @@ func TestPrepareCleansStaleSegments(t *testing.T) {
 	data := t.TempDir()
 	Prepare(data)
 	dir := filepath.Join(data, "audio")
-	for _, n := range []string{"t_20261212T101010_abcd.wav", "t_20261212T101010_abcd_0.wav", "t_20261212T101010_abcd_1.wav", "t_20261212T111111_beef_0.wav"} {
-		os.WriteFile(filepath.Join(dir, n), nil, 0o600)
+	for _, n := range []string{"t_20261212T101010_abcd.wav", "t_20261212T101010_abcd_0.wav", "t_20261212T101010_abcd_1.wav",
+		"t_20261212T101010_abcd_screen.wav", "t_20261212T101010_abcd_screen.wav.tmp", "t_20261212T111111_beef_0.wav", "mine.tmp"} {
+		if err := writeWAV(filepath.Join(dir, n), 24000, 2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A power loss left this joined file empty.
+	for n, data := range map[string]string{"t_20261212T121212_cafe.wav": "", "t_20261212T121212_cafe_0.wav": "clip"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	Prepare(data)
-	left, _ := filepath.Glob(filepath.Join(dir, "*.wav"))
+	left, _ := filepath.Glob(filepath.Join(dir, "*"))
 	var names []string
 	for _, f := range left {
 		names = append(names, filepath.Base(f))
 	}
-	// Segments of a joined turn go; a segment with no joined file stays (a failed join).
-	if strings.Join(names, ",") != "t_20261212T101010_abcd.wav,t_20261212T111111_beef_0.wav" {
+	// Segments of a joined turn and a half-written file go. The Replay file stays, and
+	// so does a segment with no joined file (a failed join).
+	if strings.Join(names, " ") != "mine.tmp t_20261212T101010_abcd.wav t_20261212T101010_abcd_screen.wav t_20261212T111111_beef_0.wav t_20261212T121212_cafe.wav t_20261212T121212_cafe_0.wav" {
 		t.Errorf("left %v", names)
 	}
 }
@@ -1201,6 +1225,8 @@ func TestTTSQueueKeepsMessagesApart(t *testing.T) {
 		want     []string
 		messages []int
 	}{
+		// The plan's case. The first clip is one sentence anyway, so the next
+		// two cases are the ones that a mixed batch fails.
 		{"one line before a tool", []sentence{{0, "Let me look."}, {1, "Two tests fail."}, {1, "The names are on screen."}},
 			[]string{"Let me look.", "Two tests fail. The names are on screen."}, []int{0, 1}},
 		{"two lines before a tool", []sentence{{0, "Let me look."}, {0, "It is a big file."}, {1, "Two tests fail."}, {1, "The names are on screen."}},
@@ -1241,14 +1267,16 @@ func TestSaveScreenAudio(t *testing.T) {
 		want       string // the file name
 		samples    string // of the new file
 		wantErr    bool
+		blocked    bool // nothing can be written under the name of the new file
 	}{
-		{"the last message", []uint32{24000, 24000, 24000}, []int{1}, whole, own, "bbcc", false},
-		{"two texts of one message", []uint32{24000, 24000, 24000}, []int{0, 1}, whole, whole, "", false},
-		{"no clip of the last message", []uint32{24000, 24000, 24000}, []int{2}, whole, "", "", false},
-		{"only the first clip cannot be joined", []uint32{16000, 24000, 24000}, []int{1}, runID + "_0.wav", own, "bbcc", false},
-		{"no two clips can be joined", []uint32{8000, 16000, 24000}, []int{1}, runID + "_0.wav", own, "bb", true},
-		{"all clips, but they cannot be joined", []uint32{8000, 16000, 24000}, []int{0, 1}, runID + "_0.wav", own, "aa", true},
-		{"the clips are gone", []uint32{24000, 0, 0}, []int{1}, whole, "", "", true},
+		{"the last message", []uint32{24000, 24000, 24000}, []int{1}, whole, own, "bbcc", false, false},
+		{"two texts of one message", []uint32{24000, 24000, 24000}, []int{0, 1}, whole, whole, "", false, false},
+		{"no clip of the last message", []uint32{24000, 24000, 24000}, []int{2}, whole, "", "", false, false},
+		{"only the first clip cannot be joined", []uint32{16000, 24000, 24000}, []int{1}, runID + "_0.wav", own, "bbcc", false, false},
+		{"no two clips can be joined", []uint32{8000, 16000, 24000}, []int{1}, runID + "_0.wav", own, "bb", true, false},
+		{"all clips, but they cannot be joined", []uint32{8000, 16000, 24000}, []int{0, 1}, runID + "_0.wav", own, "aa", true, false},
+		{"the clips are gone", []uint32{24000, 0, 0}, []int{1}, whole, "", "", true, false},
+		{"nothing can be written", []uint32{24000, 24000, 24000}, []int{1}, whole, "", "", true, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t, &recSpeaker{})
@@ -1264,13 +1292,18 @@ func TestSaveScreenAudio(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if c.blocked {
+				if err := os.Mkdir(filepath.Join(dir, own), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			name, err := q.saveScreenAudio(c.finalTexts, c.turnAudio)
 			if name != c.want || (err != nil) != c.wantErr {
 				t.Errorf("got %q, %v; want %q, an error: %v", name, err, c.want, c.wantErr)
 			}
 			got, err := audio.ReadWAV(filepath.Join(dir, own))
 			if c.want != own {
-				if !errors.Is(err, os.ErrNotExist) {
+				if !errors.Is(err, os.ErrNotExist) && !c.blocked {
 					t.Errorf("%s was made: %v", own, err)
 				}
 			} else if err != nil || string(got.Data) != c.samples {
@@ -1278,6 +1311,12 @@ func TestSaveScreenAudio(t *testing.T) {
 			}
 			if half, _ := filepath.Glob(filepath.Join(dir, "*.tmp")); len(half) > 0 {
 				t.Errorf("left behind: %v", half)
+			}
+			// The app may still be playing the clips.
+			for i, rate := range c.rates {
+				if _, err := os.Stat(q.clips[i].path); rate > 0 && err != nil {
+					t.Errorf("clip %d is gone: %v", i, err)
+				}
 			}
 		})
 	}
@@ -1297,4 +1336,61 @@ func TestStreamScreenAudioAfterTTSFailure(t *testing.T) {
 	if r == nil || r.Audio != runID+".wav" || r.ScreenAudio != "" || r.ScreenSpoken == "" || !strings.HasPrefix(r.Note, "audio cut short") {
 		t.Errorf("result %+v", r)
 	}
+}
+
+// Kokoro makes the first clip of the final message and fails on the next one:
+// Replay gets the clip that was made, without the line before it.
+func TestStreamScreenAudioCutShort(t *testing.T) {
+	first, second := "<spoken>Let me look.</spoken>", "<spoken>Two of forty tests fail. Their names are on screen.</spoken>"
+	e := streamEnv(t, &failOnce{failAt: 2}, "claude-stream-text.jsonl")
+	t.Setenv("FAKE_CLAUDE_STREAM_FILE", streamOf(t, [][]string{{first}, {second}}, map[string]any{"type": "result", "subtype": "success", "result": second, "session_id": "s"}))
+	t.Setenv("FAKE_CLAUDE_STREAM_DELAY", "0.05") // one sentence for each clip
+	r := streamResult(t, e)
+	if r.Segments != 2 || r.ScreenAudio == "" || r.ScreenAudio == r.Audio || !strings.HasPrefix(r.Note, "audio cut short") || strings.Contains(r.Note, "Replay") {
+		t.Fatalf("result %+v", r)
+	}
+	if wav, err := audio.ReadWAV(filepath.Join(e.cfg.DataDir, "audio", r.ScreenAudio)); err != nil || len(wav.Data) != recBytes {
+		t.Errorf("%s has %d bytes of samples, %v; want one clip", r.ScreenAudio, len(wav.Data), err)
+	}
+}
+
+// The final message comes in two texts, each with a voice block: Replay has both.
+func TestStreamScreenAudioOfTwoTexts(t *testing.T) {
+	e := streamEnv(t, &recSpeaker{}, "claude-stream-text.jsonl")
+	last := "<spoken>The names are on screen.</spoken><screen>[failed] 2 tests</screen>"
+	t.Setenv("FAKE_CLAUDE_STREAM_FILE", streamOf(t, [][]string{{"<spoken>Let me look.</spoken>"}, {"<spoken>Two tests fail.</spoken>", last}},
+		map[string]any{"type": "result", "subtype": "success", "result": last, "session_id": "s"}))
+	r := streamResult(t, e)
+	if r.Segments != 3 || r.ScreenSpoken != "Two tests fail. The names are on screen." {
+		t.Fatalf("result %+v", r)
+	}
+	if wav, err := audio.ReadWAV(filepath.Join(e.cfg.DataDir, "audio", r.ScreenAudio)); err != nil || len(wav.Data) != 2*recBytes {
+		t.Errorf("%q has %d bytes of samples, %v; want two clips", r.ScreenAudio, len(wav.Data), err)
+	}
+}
+
+// The Replay file cannot be written: the turn ends well, and its note says so.
+func TestStreamScreenAudioNotWritten(t *testing.T) {
+	e := streamEnv(t, &recSpeaker{}, "claude-stream-screen-tool.jsonl")
+	ts := e.s.reg.add()
+	if err := os.Mkdir(filepath.Join(e.cfg.DataDir, "audio", ts.id+"_screen.wav"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repo, _ := e.cfg.Repo("ernie")
+	resp, _, err := e.s.runTurn(context.Background(), repo, turnInput{repo: repo.ID, text: "x", stream: true}, ts.id, ts, func() {})
+	if err != nil || resp.ScreenAudio != "" || resp.AudioURL != "/audio/"+ts.id+".wav" || resp.Note != "no audio for Replay" {
+		t.Errorf("answer %+v, %v", resp, err)
+	}
+}
+
+// streamResult runs a stream turn and returns the result in its last event.
+func streamResult(t *testing.T, e *env) agui.TurnResult {
+	t.Helper()
+	_, m := postStream(t, e, map[string]string{"repo": "ernie", "text": "x"}, nil, nil)
+	runID, _ := m["runId"].(string)
+	_, frames, _ := readSSE(t, eventsURL(e, runID), nil)
+	if len(frames) == 0 || frames[len(frames)-1].ev.Result == nil {
+		t.Fatalf("events %v", types(frames))
+	}
+	return *frames[len(frames)-1].ev.Result
 }

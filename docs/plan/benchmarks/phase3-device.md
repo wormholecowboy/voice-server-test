@@ -18,8 +18,8 @@ Nothing here has met a real claude, Kokoro or iPhone yet. The parser and the aud
 
 **Kokoro and playback:**
 
-1. **First sentence alone, then batches (P19).** The first spoken sentence goes to Kokoro by itself; after that, whatever sentences are complete when Kokoro is free go as one clip. This assumes one short sentence takes well under a second on the M1 and that each call has little fixed overhead. If a short sentence takes over about 1.5 s, first audio is late however the queue works.
-2. **Every clip has the same WAV format** (24 kHz, mono, 16-bit PCM as the sidecar writes it), so the clips can be joined into `<runId>.wav` for history (P18). If two clips differ, the join fails: the turn's note says "only the first part of the audio is kept", and the history Play button plays only the first clip.
+1. **First sentence alone, then batches (P19).** The first spoken sentence goes to Kokoro by itself; after that, whatever sentences of the same text message are complete when Kokoro is free go as one clip. This assumes one short sentence takes well under a second on the M1 and that each call has little fixed overhead. If a short sentence takes over about 1.5 s, first audio is late however the queue works.
+2. **Every clip has the same WAV format** (24 kHz, mono, 16-bit PCM as the sidecar writes it), so the clips can be joined into `<runId>.wav` for history (P18). If two clips differ, the join fails: the turn's note says "only the first part of the audio is kept", and the history Play button plays only the first clip. The Replay file (`<runId>_screen.wav`, the final message only) follows the same rule, with the note "Replay has only the first part of the voice".
 3. **The sidecar does one request at a time.** The queue never sends two at once, so a slow clip delays the next one but never mixes them.
 4. **iOS starts the next clip quickly** on the same `<audio>` element after `ended`, without a new tap. The clips are fetched as soon as they are announced, so only iOS's own start-up gap remains.
 

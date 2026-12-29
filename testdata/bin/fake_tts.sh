@@ -8,7 +8,7 @@
 #   FAKE_TTS_FAIL        if set, answer every request with ok:false and this error
 #   FAKE_TTS_DELAY       if set, seconds to sleep before each answer
 #   FAKE_TTS_SAY_TEXT    if set, the samples are the text itself, then silence, so a test can
-#                        read from a wav which clips are in it
+#                        read from a wav which clips are in it (use no quotes in the text)
 #   FAKE_TTS_NEW_RATES   if set, each clip has another sample rate, so no two clips can be joined
 if [ "$1" = "--version" ]; then
   echo "uv 0.0.0-fake"

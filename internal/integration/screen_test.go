@@ -307,9 +307,10 @@ func TestScreenAudio(t *testing.T) {
 		}
 		return clips
 	}
+	delay := "0.02" // between the lines of a stream
 	turn := func(t *testing.T, s *instance, mode, recording string, audioFile []byte) *agui.TurnResult {
 		t.Helper()
-		s.setClaude(map[string]string{"STREAM_FILE": recording, "STREAM_DELAY": "0.02", "RESULT_FILE": recording})
+		s.setClaude(map[string]string{"STREAM_FILE": recording, "STREAM_DELAY": delay, "RESULT_FILE": recording})
 		fields := question
 		if audioFile != nil {
 			fields = map[string]string{"repo": "ernie"}
@@ -400,12 +401,13 @@ func TestScreenAudio(t *testing.T) {
 	})
 
 	// No two clips can be joined. The first clip of the answer must stay, also
-	// after a restart, which deletes old segments.
+	// after a restart. The delay gives each sentence a clip of its own.
+	delay = "0.1"
 	s = newServer(t, opts{tts: []string{"FAKE_TTS_SAY_TEXT=1", "FAKE_TTS_NEW_RATES=1"}})
 	s.start()
 	s.run(t, "failed join", func(t *testing.T) {
 		result := turn(t, s, "stream", withTool, nil)
-		if result.Segments != 3 || !strings.Contains(result.Note, "Replay does not have the whole voice") {
+		if result.Segments != 3 || !strings.Contains(result.Note, "Replay has only the first part of the voice") {
 			t.Errorf("result %+v", result)
 		}
 		s.signal(syscall.SIGTERM)

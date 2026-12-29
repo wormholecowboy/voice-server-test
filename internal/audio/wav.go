@@ -109,7 +109,8 @@ func CopyFile(out, in string) error {
 	return nil
 }
 
-// writeWhole writes b to out so that out is never half a file.
+// writeWhole writes b to out so that a crash or a full disk never leaves half
+// a file there. It does not sync, so a power loss still can.
 func writeWhole(out string, b []byte) error {
 	tmp := out + ".tmp"
 	err := os.WriteFile(tmp, b, 0o600)

@@ -92,8 +92,9 @@ func New(cfg *config.Config, speaker Speaker) *Server {
 }
 
 // Prepare creates the data folders, sets the data folder to 0700, deletes
-// the server's own leftovers in tmp/, and deletes reply audio older than
-// AudioMaxAge and stream segments whose joined file exists.
+// the server's own leftovers in tmp/ and half-written files in audio/, and
+// deletes reply audio older than AudioMaxAge and stream segments whose joined
+// file exists.
 func Prepare(dataDir string) error {
 	for _, d := range []string{"logs", "audio", "tmp"} {
 		if err := os.MkdirAll(filepath.Join(dataDir, d), 0o700); err != nil {
@@ -110,6 +111,13 @@ func Prepare(dataDir string) error {
 	tmp, _ := filepath.Glob(filepath.Join(dataDir, "tmp", "*"))
 	for _, f := range tmp {
 		if isServerTmpName(filepath.Base(f)) {
+			os.Remove(f)
+		}
+	}
+	// A crash in the middle of a write leaves <name>.wav.tmp (audio.JoinWAV).
+	half, _ := filepath.Glob(filepath.Join(dataDir, "audio", "*.tmp"))
+	for _, f := range half {
+		if audioName.MatchString(strings.TrimSuffix(filepath.Base(f), ".tmp")) {
 			os.Remove(f)
 		}
 	}
@@ -736,7 +744,11 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 		name, err := q.saveScreenAudio(finalTexts, audioFile)
 		if err != nil {
 			log.Printf("server: %s %s: screen audio: %v", repo.ID, runID, err)
-			resp.Note = joinNote(resp.Note, "Replay does not have the whole voice")
+			what := "Replay has only the first part of the voice"
+			if name == "" {
+				what = "no audio for Replay"
+			}
+			resp.Note = joinNote(resp.Note, what)
 		}
 		result.ScreenAudio = name
 	}
