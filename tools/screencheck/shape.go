@@ -48,8 +48,10 @@ func shapeOf(result agui.TurnResult) shape {
 	}
 	// Reply holds the text of earlier messages too. A <spoken> there does no harm
 	// to an answer that has both blocks, but the text of a second screen is lost.
-	hasTag := strings.Contains(result.Reply, "<spoken>") || strings.Contains(result.Reply, "<screen>")
-	got.hasStrayTag = hasTag && !(got.hasSpoken && got.hasScreen) || secondScreen.MatchString(result.Reply)
+	reply := notATag.ReplaceAllString(result.Reply, "")
+	isHalf := !got.hasSpoken || !got.hasScreen
+	got.hasStrayTag = strings.Contains(reply, "<screen>") || isHalf && strings.Contains(reply, "<spoken>")
+	got.hasEndTag = strings.Contains(notATag.ReplaceAllString(result.Screen, ""), "</screen>")
 	_, _, got.hasStatus = agent.StatusLine(result.Screen)
 
 	var onScreen []wording
@@ -58,7 +60,7 @@ func shapeOf(result agui.TurnResult) shape {
 			onScreen = append(onScreen, wordingOf(sentence))
 		}
 	}
-	section, sectionLevel := "", 0
+	section := ""
 	lines, isClosed := proseLines(result.Screen)
 	got.hasOpenCode = !isClosed
 	isRow := agent.TableRows(lines)
@@ -66,14 +68,17 @@ func shapeOf(result agui.TurnResult) shape {
 		line = strings.TrimSpace(line)
 		inQuestion := strings.HasPrefix(section, "question")
 		if mark := heading.FindString(line); mark != "" {
-			title, level := line[len(mark):], strings.Count(mark, "#")
-			if isPart := inQuestion && level > sectionLevel; !isPart { // "### Q1" is a part of "## Question"
-				section, sectionLevel = plainWords(title), level
-			}
+			title := line[len(mark):]
 			see(title)
+			if inQuestion && handle.MatchString(title) { // "### Q1" is a part of "## Question"
+				if strings.Contains(title, "?") {
+					got.questions++
+				}
+				continue
+			}
+			section = plainWords(title)
 			continue
 		}
-		got.hasEndTag = got.hasEndTag || strings.Contains(inlineCode.ReplaceAllString(line, ""), "</screen>")
 		texts := []string{line}
 		isItem := listItem.MatchString(line)
 		switch {
@@ -132,11 +137,13 @@ func (s shape) problems() []string {
 }
 
 var (
-	heading      = regexp.MustCompile(`^#{1,6}\s+`)
-	bullet       = regexp.MustCompile(`^(?:[-*+]|•)\s+`)
-	listItem     = regexp.MustCompile(`^(?:[-*+•]|\d+[.)])\s+`)
-	inlineCode   = regexp.MustCompile("`[^`]*`")
-	secondScreen = regexp.MustCompile(`(?m)^\s*<screen>`)
+	heading  = regexp.MustCompile(`^#{1,6}\s+`)
+	bullet   = regexp.MustCompile(`^(?:[-*+]|•)\s+`)
+	listItem = regexp.MustCompile(`^(?:[-*+•]|\d+[.)])\s+`)
+	handle   = regexp.MustCompile(`^\W*Q\d`)
+	// notATag is a tag that the text only names: in code, or as a word of a
+	// sentence, as in "the app reads <screen> as a tag".
+	notATag = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`|[a-z] <(?:spoken|screen)> [a-z]")
 )
 
 // proseLines are the lines of a screen outside its code blocks, with an empty
@@ -181,30 +188,22 @@ func sentencesOf(markdown string) []string {
 // "Bug: " or "Q1 (Important): ".
 var label = regexp.MustCompile(`^[^:]{1,40}:\s+`)
 
-// general is a label that says nothing about the sentence after it. "On the
-// laptop: " does: the same words after "On the mini: " are another fact.
-var general = regexp.MustCompile(`(?i)^\W*(?:q\d|one|bug|problem|cause|fix|note|result|decision|question)\b`)
-
 // wording is what a sentence says, to compare it.
 type wording struct {
 	full, bare string // plain words, with and without the label; the same when there is none
-	isGeneral  bool   // the label is a general one
 }
 
 func wordingOf(sentence string) wording {
 	w := wording{full: plainWords(sentence)}
-	w.bare = w.full
-	if start := label.FindString(sentence); start != "" {
-		w.bare, w.isGeneral = plainWords(sentence[len(start):]), general.MatchString(start)
-	}
+	w.bare = plainWords(sentence[len(label.FindString(sentence)):])
 	return w
 }
 
-// repeats reports whether both sentences say the same.
+// repeats reports whether both sentences say the same. Two different labels
+// make two facts: "On the laptop: …" and "On the mini: …".
 func (w wording) repeats(other wording) bool {
 	same := func(a, b string) bool { return a == b && len(strings.Fields(a)) >= minRepeat }
-	return same(w.full, other.full) || same(w.full, other.bare) || same(w.bare, other.full) ||
-		same(w.bare, other.bare) && (w.isGeneral || other.isGeneral)
+	return same(w.full, other.full) || same(w.full, other.bare) || same(w.bare, other.full)
 }
 
 // plainWords is a sentence without case, marks and punctuation, to compare it.

@@ -66,11 +66,14 @@ func TestProblems(t *testing.T) {
 		{"choices and code are no bullets", voice + "<screen>[info] x\n## Questions\n" + strings.Repeat("1. a\n", 9) + "  ```\n" + strings.Repeat("- a\n", 9) + "  ```\n-5 degrees\n</screen>", nil},
 		{"numbered facts", voice + "<screen>[info] x\n## Facts\n" + strings.Repeat("1. a\n", 9) + "</screen>", []string{"9 bullets, at most 8"}},
 		{"choices under a heading of their own", voice + "<screen>[info] x\n" + bullets(6) + "## Question\n### Q1 (Important): Which database?\n1. a\n2. b\n3. c\n</screen>", nil},
+		{"facts under a deeper heading", voice + "<screen>[info] x\n## Question\nQ1: a?\n### Facts\n" + strings.Repeat("1. a\n", 9) + "</screen>", []string{"9 bullets, at most 8"}},
 		{"facts after the question", voice + "<screen>[info] x\n### Question\n1. a\n## Facts\n" + strings.Repeat("1. a\n", 9) + "</screen>", []string{"9 bullets, at most 8"}},
 		{"bullets under the question", voice + "<screen>[info] x\n## Question\n" + bullets(9) + "</screen>", []string{"9 bullets, at most 8"}},
 		{"code on one line", voice + "<screen>[info] x\n```make test```\n" + bullets(9) + "</screen>", []string{"9 bullets, at most 8", "a </screen> is on the screen"}},
-		{"code that never closes", voice + "<screen>[info] x\n```\nmake test\n" + bullets(9) + "</screen>", []string{"a code block on the screen never closes"}},
+		{"code that never closes", voice + "<screen>[info] x\n```\nmake test\n" + bullets(9) + "</screen>", []string{"a </screen> is on the screen", "a code block on the screen never closes"}},
 		{"code on one line that hides the end", voice + "<screen>[info] x\n```make test```\n- a\n</screen>\nMore text.", []string{"a </screen> is on the screen"}},
+		{"text right after code that hides the end", voice + "<screen>[info] x\n```make test```</screen>\nMore text.", []string{"a </screen> is on the screen"}},
+		{"an end tag after a heading", voice + "<screen>[info] x\n```make test```\n## Next</screen>\nMore.", []string{"a </screen> is on the screen"}},
 		{"a named end tag", voice + "<screen>[info] x\n- The parser stops at `</screen>` here.</screen>", nil},
 		{"a table on the first line", voice + "<screen>| a | b | c | d | e |\n|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 |</screen>", []string{"no Status", "5 table columns, at most 4"}},
 		{"code between two tables", voice + "<screen>[info] x\n| a | b |\n|---|---|\n| 1 | 2 |\n```\nx\n```\n| a | b | c | d | e |\n|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 |</screen>", []string{"5 table columns, at most 4"}},
@@ -85,13 +88,10 @@ func TestProblems(t *testing.T) {
 		{"only a part of a sentence", voice + "<screen>[failed] Two tests fail in wav.go</screen>", nil},
 		{"after a handle", "<spoken>I need one decision. Which database should I use?</spoken><screen>[needs-you] One choice\n\n## Question\n**Q1 (Important):** Which database should I use?\n1. SQLite\n2. Postgres</screen>",
 			[]string{`voice and screen both say "Which database should I use?"`}},
-		{"after a label", "<spoken>One thing: the parser drops the last line.</spoken><screen>[info] x\n- ✓ **Bug:** The parser drops the last line.</screen>",
-			[]string{`voice and screen both say "One thing: the parser drops the last line."`}},
+		{"behind the same label", "<spoken>On the mini: all the tests pass.</spoken><screen>[info] x\n- ✓ **On the mini:** all the tests pass.</screen>", []string{`voice and screen both say "On the mini: all`}},
 		{"behind two labels of its own", "<spoken>On the laptop: all the tests pass.</spoken><screen>[info] x\n- ✓ On the mini: all the tests pass.</screen>", nil},
 		{"behind a label on the screen only", "<spoken>All the tests pass.</spoken><screen>[info] x\n- ✓ On the mini: all the tests pass.</screen>", []string{`voice and screen both say "All the tests pass."`}},
 		{"behind a label in the voice only", "<spoken>On the mini: all the tests pass.</spoken><screen>[info] x\n- ✓ All the tests pass.</screen>", []string{`voice and screen both say "On the mini: all`}},
-		{"behind a general label in the voice", "<spoken>One thing: all the tests pass.</spoken><screen>[info] x\n- In wav.go: all the tests pass.</screen>", []string{`voice and screen both say "One thing: all`}},
-		{"behind a general label on the screen", "<spoken>On the mini: all the tests pass.</spoken><screen>[info] x\n- Result: all the tests pass.</screen>", []string{`voice and screen both say "On the mini: all`}},
 		{"behind a file name", "<spoken>All the tests pass.</spoken><screen>[info] x\n- `wav.go`: all the tests pass.</screen>", []string{`voice and screen both say "All the tests pass."`}},
 		{"a long start is no label", "<spoken>All the tests pass.</spoken><screen>[info] x\n- What I saw when I ran them on the old mini: all the tests pass.</screen>", nil},
 		{"a longer label", "<spoken>All the tests pass.</spoken><screen>[info] x\n- On the old laptop: all the tests pass.</screen>", []string{`voice and screen both say "All the tests pass."`}},
@@ -105,6 +105,10 @@ func TestProblems(t *testing.T) {
 		{"text between the blocks", voice + "Here is more.\n<screen>[info] x</screen>", []string{"no <screen>", "a block does not count"}},
 		{"text and a screen on one line", voice + "Here is more. <screen>[info] x</screen>", []string{"no <screen>", "a block does not count"}},
 		{"a second screen", voice + "<screen>[failed] 2 of 40</screen><screen>## Facts\n- a</screen>", []string{"a block does not count"}},
+		{"both blocks twice", voice + "<screen>[failed] 2 of 40</screen>" + strings.TrimSpace(voice) + "<screen>[info] x</screen>", []string{"a block does not count"}},
+		{"two voices and no screen", voice + "More. " + voice, []string{"no <screen>", "a block does not count"}},
+		{"a second screen after text", voice + "<screen>[failed] 2 of 40</screen>\nMore. <screen>[info] x</screen>", []string{"a block does not count"}},
+		{"a screen tag in code", voice + "<screen>[failed] 2 of 40</screen>The prompt has this:\n```\n<screen>\n```\nand `<screen>` too.", nil},
 		{"a screen tag in the other text", voice + "<screen>[failed] 2 of 40</screen>The app reads <screen> as a tag.", nil},
 		{"no words for the voice", "<screen>[done]</screen>", []string{"no <spoken>"}},
 		{"only a screen tag, after text", "Here it is.\n<screen>[info] x</screen>", []string{"no <spoken>", "no <screen>", "a block does not count"}},
@@ -136,7 +140,7 @@ func TestInformation(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
 	}
-	got = shapeOf(answerOf(voice + "<screen>[needs-you] x\nReally?\n## **Questions:**\nQ1: A or B?\nQ2: C or D?\n1. E?\n## Next\nOne.\n\nTwo.\n</screen>"))
+	got = shapeOf(answerOf(voice + "<screen>[needs-you] x\nReally?\n## **Questions:**\nQ1: A or B?\n### Q2: C or D?\n1. E?\n### Q3 (Minor)\n## Next\nOne.\n\nTwo.\n</screen>"))
 	if got.questions != 2 || got.nextLines != 2 {
 		t.Errorf("two questions and two lines: %+v", got)
 	}
@@ -217,8 +221,8 @@ func TestCheck(t *testing.T) {
 		messy := "<spoken>One thing is broken. The names are on screen. Which one first? Tell me now please.</spoken><screen>Tests\n\n" +
 			"| a | b | c | d | e | f |\n|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | One thing is broken |\n" + strings.Repeat("- x\n", 9) +
 			"## Question\nQ1: Which one first?\nOr both?\nOr none?\n## Next\n" + strings.Repeat("Go.\n", 5) + "</screen>\nMore   text."
-		got := report(t, messy, "Here it is.\n"+good)
-		wantText(t, got, "\n1 BAD yes NO 9 6 2 ok | 16 4 3 5 yes\n", "\n2 BAD NO - 0 0 0 BAD | ", "BAD: 9 bullets", "BAD: 6 table columns",
+		got := report(t, messy, "Here it is.\n"+good, voice+"<screen>[info] x\n```make```\n</screen>", voice+"<screen>[info] x\n```\nmake")
+		wantText(t, got, "\n1 BAD yes NO 9 6 2 ok | 16 4 3 5 yes\n", "\n2 BAD NO - 0 0 0 BAD | ", "\n3 BAD yes yes 0 0 0 BAD | ", "\n4 BAD yes yes 0 0 0 BAD | ", "BAD: 9 bullets", "BAD: 6 table columns",
 			`BAD: voice and screen both say "One thing is broken."`, "\nOutside the blocks: More text.\n", "\nNote: no audio: x\n", " (Mar 4 15:06)\n")
 	})
 	t.Run("eight good ones", func(t *testing.T) {

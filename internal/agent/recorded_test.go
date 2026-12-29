@@ -100,8 +100,9 @@ func recordedLines(recorded []byte, each func(number int, l streamLine)) {
 // review C1). A message that came with no stream events has nothing to compare.
 func idProblems(recorded []byte) []string {
 	var problems []string
-	streaming, isOpen, compared := "", false, 0
+	streaming, isOpen, compared, hasResult := "", false, 0, false
 	recordedLines(recorded, func(number int, l streamLine) {
+		hasResult = hasResult || l.Type == "result"
 		var ev apiEvent
 		if json.Unmarshal(l.Event, &ev) == nil {
 			switch ev.Type {
@@ -123,7 +124,7 @@ func idProblems(recorded []byte) []string {
 			problems = append(problems, fmt.Sprintf("line %d: the copy of a message has the id %q, but %q was streaming", number, m.ID, streaming))
 		}
 	})
-	if compared == 0 {
+	if compared == 0 && hasResult { // a turn that was stopped can end before the first copy
 		problems = append(problems, "no message with a copy: the ids could not be compared")
 	}
 	return problems
@@ -131,7 +132,8 @@ func idProblems(recorded []byte) []string {
 
 // textLooks names the voice blocks that can sound wrong: with a line break in
 // them (Task 5 review B1), or cut by the hard stop (D2). It also names a block
-// that does not count, so its text is only in the debug tab.
+// that does not count, so its text is on a screen of the server's or only in the
+// debug tab, and a tag that the voice names.
 func textLooks(recorded []byte) []string {
 	var looks []string
 	recordedLines(recorded, func(_ int, l streamLine) {
@@ -151,8 +153,11 @@ func textLooks(recorded []byte) []string {
 			if rest := strings.TrimSpace(parts.Rest); rest != "" {
 				looks = append(looks, fmt.Sprintf("the server stopped the voice, and this went to the screen: %q", rest))
 			}
+			if blockTag.MatchString(codeText.ReplaceAllString(parts.Spoken, "")) {
+				looks = append(looks, fmt.Sprintf("the voice has a tag in it, listen to what it reads there: %q", strings.TrimSpace(parts.Spoken)))
+			}
 			if other := strings.TrimSpace(parts.Other); hasTag(other) {
-				looks = append(looks, fmt.Sprintf("a block does not count, and this is only in the debug tab: %q", other))
+				looks = append(looks, fmt.Sprintf("a block does not count, look where the app shows this: %q", other))
 			}
 		}
 	})
@@ -181,9 +186,12 @@ func TestRecordingChecks(t *testing.T) {
 		{"no id", strings.Replace(good, `"type":"assistant","message":{"id":"msg_3"`, `"type":"assistant","message":{"id":""`, 1), `"", but "msg_3"`, ""},
 		{"a subagent in between", strings.Replace(good, `{"type":"assistant"`, copyOf(`"toolu_9"`, "msg_9", "<spoken>a\nb</spoken>")+`{"type":"assistant"`, 1), "", ""},
 		{"a message with no stream events", good + copyOf("null", "msg_9", "<spoken>All is well.</spoken>"), "", ""},
-		{"nothing to compare", copyOf("null", "msg_9", "<spoken>All is well.</spoken>"), "could not be compared", ""},
+		{"stopped early", copyOf("null", "msg_9", "<spoken>All is well.</spoken>"), "", ""},
+		{"a tag in the voice", good + copyOf("null", "msg_9", "<spoken>The names are on screen <screen> two tests fail.</spoken>"), "", "the voice has a tag in it"},
+		{"a tag in code in the voice", good + copyOf("null", "msg_9", "<spoken>The app reads `<screen>` as a tag.</spoken>"), "", ""},
+		{"nothing to compare", copyOf("null", "msg_9", "<spoken>All is well.</spoken>") + `{"type":"result"}`, "could not be compared", ""},
 		{"a line break", good + copyOf("null", "msg_9", "<spoken>\nTwo tests fail\nThe names are on screen.\n</spoken>"), "", `line break, listen for a missing pause: "Two tests fail\nThe`},
-		{"a second screen", good + copyOf("null", "msg_9", "<spoken>Two tests fail.</spoken><screen>[failed] 2 of 40</screen><screen>- a</screen>"), "", `only in the debug tab: "<screen>- a</screen>"`},
+		{"a second screen", good + copyOf("null", "msg_9", "<spoken>Two tests fail.</spoken><screen>[failed] 2 of 40</screen><screen>- a</screen>"), "", `does not count, look where the app shows this: "<screen>- a</screen>"`},
 		{"other text", good + copyOf("null", "msg_9", "Let me look."), "", ""},
 		{"a voice that was cut", good + copyOf("null", "msg_9", "<spoken>Two tests fail. [failed] 2 of 40</spoken>"), "", `this went to the screen: "[failed] 2 of 40"`},
 	} {

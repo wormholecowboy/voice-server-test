@@ -94,7 +94,9 @@ func checkNoTags(t *testing.T, c *capture, res StreamResult) {
 
 // notATag is a tag that the text only names: in code, or as a word of a
 // sentence, as in "the app reads <screen> as a tag".
-var notATag = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`|[a-z] <(?:spoken|screen)> [a-z]")
+var notATag = regexp.MustCompile(codeText.String() + "|[a-z] <(?:spoken|screen)> [a-z]")
+
+var codeText = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`")
 
 // hasTag reports whether a block tag is left in text.
 func hasTag(text string) bool { return blockTag.MatchString(notATag.ReplaceAllString(text, "")) }
@@ -111,6 +113,8 @@ func TestHasTag(t *testing.T) {
 		"```\n<screen>\n```\n- a</screen>":        true,
 		"A ` alone, then\n</screen> `":            true,
 		"The app reads <screen> as a tag.":        false,
+		"The app reads <spoken> as a tag.":        false,
+		"The app reads </screen> as a tag.":       true,
 	} {
 		if got := hasTag(text); got != want {
 			t.Errorf("%q: %v", text, got)

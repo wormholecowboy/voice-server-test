@@ -300,12 +300,12 @@ done
 
 - `ok` for each file is good.
 - `FAIL` is expected only for a turn that you stopped, or that ended with an error in the app. For any other `FAIL`, send Claude the file with that name and `.txt` after it. It holds the answer.
-- `PROBLEM` means that real Claude does something that the server does not expect. Send that line to Claude, also for a turn that you stopped.
-- `LOOK` names a text that you must check. For a line break in the voice, or a part that the server moved to the screen: did you hear a missing pause or an early stop there? A block that does not count is missing in the app.
+- `PROBLEM` means that real Claude does something that the server does not expect. Send that line to Claude.
+- `LOOK` names a text that you must check. For a line break in the voice, or a part that the server moved to the screen: did you hear a missing pause or an early stop there? For a block that does not count: step 4c shows if its text is on the screen or only in the `Outside the blocks:` line.
 
 ### 4e. Finish
 
-Stop the server with Control-C. Send Claude the table and the verdict of 4c, each `FAIL`, `PROBLEM` and `LOOK` line, and what you heard. The folder `~/.voice-server-gate-a` holds your questions, the answers and the audio. Keep it until the result is in the table below, then delete it.
+Stop the server with Control-C. Send Claude the table, the `BAD:` lines and the verdict of 4c, each `FAIL`, `PROBLEM` and `LOOK` line, and what you heard. The folder `~/.voice-server-gate-a` holds your questions, the answers and the audio. Keep it until the result is in the table below, then delete it.
 
 | Check | Result | Notes |
 |---|---|---|

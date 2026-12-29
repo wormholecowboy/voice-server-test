@@ -212,6 +212,7 @@ func TestScriptProblem(t *testing.T) {
 		{"after the end", []frame{start, clip, end, start, clip, end, clip, last}, "voice.audio came after"},
 		{"a catch-up on time", []frame{claude, caughtUp, start, clip, end, start, clip, clip, end, last}, ""},
 		{"a late catch-up", []frame{claude, start, caughtUp, clip, end, start, clip, clip, end, last}, "voice.caughtUp came after"},
+		{"a catch-up first", []frame{caughtUp, start, clip, end, start, clip, clip, end, last}, "voice.caughtUp came after"},
 		{"no end", []frame{start, clip, end, start, clip, clip, end}, "recorded 3 clips"},
 		{"two clips", []frame{start, clip, end, start, clip, end, last}, "recorded 2 clips"},
 	} {

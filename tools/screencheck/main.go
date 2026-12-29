@@ -72,7 +72,7 @@ func check(out io.Writer, dataDir, repo string) error {
 		}
 		printAnswer(out, i+1, ev, problems)
 		fmt.Fprintf(table, "%d\t%s\t%s\t%s\t%d\t%d\t%d\t%s\t|\t%d\t%d\t%d\t%d\t%s\n", i+1, verdict,
-			yesNo(got.hasSpoken && got.hasScreen), status, got.bullets, got.columns, len(got.repeated), okBad(!got.hasStrayTag),
+			yesNo(got.hasSpoken && got.hasScreen), status, got.bullets, got.columns, len(got.repeated), okBad(!got.hasStrayTag && !got.hasEndTag && !got.hasOpenCode),
 			got.words, got.sentences, got.questions, got.nextLines, yesNo(result.ScreenAudio != ""))
 	}
 	table.Flush()
