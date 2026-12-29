@@ -261,7 +261,7 @@ func TestScreenTurns(t *testing.T) {
 
 	// The tool for Gate A reads the log that the server wrote.
 	s.run(t, "the shape check", func(t *testing.T) {
-		if len(logged) != 7 {
+		if len(logged) == 0 {
 			t.Skip("needs the turns of the other subtests")
 		}
 		cmd := exec.Command(goTool(), "run", "./tools/screencheck", s.dataDir, repo)
@@ -270,7 +270,7 @@ func TestScreenTurns(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v\n%s", err, report)
 		}
-		for _, part := range []string{"SHAPE: NOT DONE. 2 of 4 are good", "1 failed turn(s)", "Voice before a tool: Let me run the tests first.\n",
+		for _, part := range []string{"SHAPE: NOT DONE. 2 of 4 are good", "1 failed turn(s)", "Said before the answer: Let me run the tests first.\n",
 			"\n    | [failed] 2 of 40 tests fail\n", "BAD: no <screen> block\n"} {
 			if !strings.Contains(string(report), part) {
 				t.Errorf("no %q in\n%s", part, report)

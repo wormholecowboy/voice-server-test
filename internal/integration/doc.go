@@ -5,8 +5,8 @@
 //
 //	go test -tags integration -count=1 ./internal/integration/
 //
-// TestGolden records the server's responses for one plain and one stream
-// turn into tools/webtest/golden/, which tools/webtest/run.mjs feeds into
+// TestGolden records the server's responses for one plain and two stream
+// turns into tools/webtest/golden/, which tools/webtest/run.mjs feeds into
 // web/app.js. Refresh them after a deliberate format change with:
 //
 //	go test -tags integration -count=1 ./internal/integration/ -run TestGolden -update

@@ -1247,8 +1247,8 @@ await t('P17 ?stream=0 stores off and uses the plain POST, ?stream=1 turns it ba
 });
 
 // ---------- golden: the real server's recorded responses ----------
-// tools/webtest/golden/ holds what the real binary sent for one plain and one
-// stream turn (internal/integration TestGolden, which also fails when the
+// tools/webtest/golden/ holds what the real binary sent for one plain and two
+// stream turns (internal/integration TestGolden, which also fails when the
 // server's format drifts from these files). Here they go into the app as
 // recorded, byte for byte: XHR bodies, fetch bodies, SSE data lines and ids.
 const G = {

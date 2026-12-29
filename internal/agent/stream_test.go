@@ -3,17 +3,15 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wormholecowboy/voice-server-test/internal/agui"
-	"github.com/wormholecowboy/voice-server-test/internal/speech"
 	"github.com/wormholecowboy/voice-server-test/internal/stage"
 )
 
@@ -88,11 +86,13 @@ func checkNoTags(t *testing.T, c *capture, res StreamResult) {
 		}
 	}
 	for _, text := range texts {
-		if blockTag.MatchString(text) {
+		if blockTag.MatchString(codeText.ReplaceAllString(text, "")) {
 			t.Errorf("a tag is left in %q", text)
 		}
 	}
 }
+
+var codeText = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`")
 
 // checkPairs checks AG-UI's rules: every START has one END with the same
 // id after it, content, screen text and args sit between them, no delta is
@@ -523,107 +523,6 @@ func TestStreamErrorResult(t *testing.T) {
 	res, err := AskStream(context.Background(), o, "t_1", c.emit, c.speak)
 	if err == nil || !reflect.DeepEqual(res.Steps, []string{"Using Read"}) || res.FirstLineMS < 1 || res.FirstSpokenMS < 1 {
 		t.Errorf("no result line: err %v, steps %q, first line %d ms, first spoken %d ms", err, res.Steps, res.FirstLineMS, res.FirstSpokenMS)
-	}
-}
-
-// TestRecordedStream reads a stream recorded from a real claude (see
-// docs/plan/benchmarks/phase3-device.md) and prints what the parser made
-// of it. It runs only when VOICE_STREAM_FILE is set:
-//
-//	VOICE_STREAM_FILE=/tmp/real-stream.jsonl go test ./internal/agent/ -run TestRecordedStream -v
-func TestRecordedStream(t *testing.T) {
-	file := os.Getenv("VOICE_STREAM_FILE")
-	if file == "" {
-		t.Skip("VOICE_STREAM_FILE not set")
-	}
-	if !filepath.IsAbs(file) {
-		file = filepath.Join("../..", file) // relative to the checkout, not this package
-	}
-	abs, err := filepath.Abs(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(abs); err != nil {
-		t.Fatal(err)
-	}
-	o, _ := streamOpts(t, abs)
-	c := &capture{}
-	res, err := AskStream(context.Background(), o, "t_rec", c.emit, c.speak)
-	if err != nil {
-		t.Fatalf("AskStream: %v", err)
-	}
-	for i, e := range c.evs {
-		b, _ := json.Marshal(e)
-		t.Logf("%3d %s", i, b)
-	}
-	checkPairs(t, c.evs)
-	for i, s := range c.said {
-		t.Logf("spoken %d (message %d): %q", i, c.saidIn[i], s)
-	}
-	t.Logf("reply %q", res.Reply)
-	t.Logf("screen (built by the server: %v)\n%s", res.ScreenFallback, res.Screen)
-	t.Logf("steps %q", res.Steps)
-	t.Logf("session %q, cost %.4f, fallback %v, tools %v", res.SessionID, res.SessionCostUSD, res.SpokenFallback, res.ToolCalls)
-	if res.SessionID == "" || res.ScreenSpoken == "" {
-		t.Error("no session id or no answer: the result line was not found or not read")
-	}
-	checkNoTags(t, c, res)
-	if len(c.said) == 0 {
-		t.Error("nothing was spoken")
-	}
-	recorded, err := os.ReadFile(abs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, problem := range idProblems(recorded) {
-		t.Errorf("PROBLEM: %s (Task 4 review C1)", problem)
-	}
-	if last := res.FinalTexts[len(res.FinalTexts)-1]; !slices.ContainsFunc(c.evs, func(ev agui.Event) bool {
-		return ev.Type == agui.TextMessageStart && ev.MessageID == fmt.Sprintf("t_rec_m%d", last)
-	}) {
-		t.Error("PROBLEM: the result line repeats no text of the stream, so Replay is off (Task 6 review A1)")
-	}
-	var result output
-	json.Unmarshal(LastJSONLine(recorded), &result)
-	if spoken := strings.TrimSpace(speech.SplitReply(result.Result, false).Spoken); strings.Contains(spoken, "\n") {
-		t.Logf("LOOK: the voice has a line break. Listen for a missing pause there (Task 5 review B1): %q", spoken)
-	}
-}
-
-// idProblems checks a recorded stream for what the parser relies on when a
-// message breaks off: a whole assistant message has the id of the message that
-// was streaming (Task 4 review C1).
-func idProblems(recorded []byte) []string {
-	var problems []string
-	streaming := ""
-	for n, text := range strings.Split(string(recorded), "\n") {
-		var l streamLine
-		if json.Unmarshal([]byte(text), &l) != nil || !isNull(l.ParentToolUseID) {
-			continue
-		}
-		var ev apiEvent
-		var m message
-		if json.Unmarshal(l.Event, &ev) == nil && ev.Type == "message_start" && ev.Message != nil {
-			streaming = ev.Message.ID
-		}
-		if l.Type == "assistant" && json.Unmarshal(l.Message, &m) == nil && (m.ID == "" || m.ID != streaming) {
-			problems = append(problems, fmt.Sprintf("line %d: the assistant message has the id %q, but %q was streaming", n+1, m.ID, streaming))
-		}
-	}
-	return problems
-}
-
-func TestIDProblems(t *testing.T) {
-	recorded, err := os.ReadFile(testdata("claude-stream-screen-tool.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := idProblems(recorded); len(got) > 0 {
-		t.Errorf("a good recording: %q", got)
-	}
-	other := strings.Replace(string(recorded), `"type":"assistant","message":{"id":"msg_3"`, `"type":"assistant","message":{"id":"msg_4"`, 1)
-	if got := idProblems([]byte(other)); len(got) != 1 || !strings.Contains(got[0], `"msg_4", but "msg_3"`) {
-		t.Errorf("one id changed: %q", got)
 	}
 }
 

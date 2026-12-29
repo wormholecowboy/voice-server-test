@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wormholecowboy/voice-server-test/internal/agent"
 	"github.com/wormholecowboy/voice-server-test/internal/agui"
@@ -60,16 +63,31 @@ func TestProblems(t *testing.T) {
 		{"8 bullets", voice + "<screen>[failed] 2 of 40\n" + bullets(8) + "</screen>", nil},
 		{"9 bullets", voice + "<screen>[failed] 2 of 40\n" + bullets(9) + "</screen>", []string{"9 bullets, at most 8"}},
 		{"bullets of all kinds", voice + "<screen>[info] x\n" + strings.Repeat("* a\n+ b\n  - c\n• d\n", 3) + "</screen>", []string{"12 bullets"}},
-		{"numbered lines and code are no bullets", voice + "<screen>[info] x\n" + strings.Repeat("1. a\n", 9) + "```\n" + strings.Repeat("- a\n", 9) + "```\n-5 degrees\n</screen>", nil},
+		{"choices and code are no bullets", voice + "<screen>[info] x\n## Questions\n" + strings.Repeat("1. a\n", 9) + "  ```\n" + strings.Repeat("- a\n", 9) + "  ```\n-5 degrees\n</screen>", nil},
+		{"numbered facts", voice + "<screen>[info] x\n## Facts\n" + strings.Repeat("1. a\n", 9) + "</screen>", []string{"9 bullets, at most 8"}},
+		{"code on one line", voice + "<screen>[info] x\n```make test```\n" + bullets(9) + "</screen>", []string{"9 bullets, at most 8"}},
+		{"code that never closes", voice + "<screen>[info] x\n```\nmake test\n" + bullets(9) + "</screen>", []string{"a code block on the screen never closes"}},
 		{"4 columns", voice + "<screen>[info] x\n\n| a | b | c | d |\n|---|---|---|---|\n| 1 | 2 | 3 | 4 |</screen>", nil},
 		{"5 columns", voice + "<screen>[info] x\n\na | b | c | d | e\n--- | --- | --- | --- | ---\n1 | 2 | 3 | 4 | 5</screen>", []string{"5 table columns, at most 4"}},
-		{"an escaped pipe", voice + "<screen>[info] x\n\n| a | b | c | d |\n|---|---|---|---|\n| 1 | 2 | 3 | 4 \\| 5 |</screen>", nil},
+		{"a wide table before a narrow one", voice + "<screen>[info] x\n\n| a | b | c | d | e |\n|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 |\n\n| a | b |\n|---|---|\n| 1 | 2 |</screen>", []string{"5 table columns, at most 4"}},
+		{"a pipe in code", voice + "<screen>[info] x\n\n| a | b | c |\n|---|---|---|\n| 1 | `ls | sort | uniq` | 3 |</screen>", nil},
+		{"an escaped pipe", voice + "<screen>[info] x\n\n| a | b | c | d \\| e |\n|---|---|---|---|\n| 1 | 2 | 3 | 4 |</screen>", nil},
 		{"the same sentence in the status", voice + "<screen>[failed] Two tests fail</screen>", []string{`voice and screen both say "Two tests fail."`}},
 		{"in a bullet, with marks", voice + "<screen>[info] x\n- ✗ **The names** are on `screen`. More.</screen>", []string{`voice and screen both say "The names are on screen."`}},
 		{"in a table", voice + "<screen>[info] x\n\n| a | b |\n|---|---|\n| 1 | two tests fail! |</screen>", []string{`voice and screen both say "Two tests fail."`}},
 		{"only a part of a sentence", voice + "<screen>[failed] Two tests fail in wav.go</screen>", nil},
+		{"after a handle", "<spoken>I need one decision. Which database should I use?</spoken><screen>[needs-you] One choice\n\n## Question\n**Q1 (Important):** Which database should I use?\n1. SQLite\n2. Postgres</screen>",
+			[]string{`voice and screen both say "Which database should I use?"`}},
+		{"after a label", "<spoken>One thing: the parser drops the last line.</spoken><screen>[info] x\n- ✓ **Bug:** The parser drops the last line.</screen>",
+			[]string{`voice and screen both say "One thing: the parser drops the last line."`}},
+		{"in a heading", voice + "<screen>[info] x\n## Two tests fail\n- a</screen>", []string{`voice and screen both say "Two tests fail."`}},
+		{"second on its line, with a link", voice + "<screen>[info] x\n- Look. [The names](http://a.b) are on screen, 2 of them.\n- Look here. The [names](http://a.b) are on screen.</screen>", []string{`voice and screen both say "The names are on screen."`}},
+		{"other numbers", "<spoken>There are 2 broken tests.</spoken><screen>[info] There are 3 broken tests.</screen>", nil},
+		{"two words", "<spoken>It works. Look at the screen for the rest.</spoken><screen>[done] It works.</screen>", nil},
 		{"a very short sentence", "<spoken>Yes. It works now, look at the screen.</spoken><screen>[done] Yes.</screen>", nil},
 		{"text before the first tag", "Here it is.\n" + voice + "<screen>[info] x</screen>", []string{"no <spoken>", "no <screen>", "text before"}},
+		{"no words for the voice", "<screen>[done]</screen>", []string{"no <spoken>"}},
+		{"only a screen tag, after text", "Here it is.\n<screen>[info] x</screen>", []string{"no <spoken>", "no <screen>", "text before"}},
 		{"the wrong order", "<screen>[info] x</screen>\n" + voice, []string{"no <spoken>", "text before"}},
 	} {
 		got := shapeOf(answerOf(c.raw)).problems()
@@ -83,13 +101,22 @@ func TestProblems(t *testing.T) {
 	}
 }
 
+// The other text of a stream turn holds the messages before a tool too.
+func TestTagInAnEarlierMessage(t *testing.T) {
+	answer := answerOf(voice + "<screen>[failed] 2 of 40</screen>")
+	answer.Reply = "Let me look.\n\n<spoken>I am reading the parser.</spoken>"
+	if got := shapeOf(answer).problems(); len(got) > 0 {
+		t.Errorf("a good answer: %q", got)
+	}
+}
+
 func TestInformation(t *testing.T) {
 	got := shapeOf(answerOf(realQuestion))
 	want := shape{hasSpoken: true, hasScreen: true, hasStatus: true, bullets: 3, words: 39, sentences: 4, questions: 1, nextLines: 1}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
 	}
-	got = shapeOf(answerOf(voice + "<screen>[needs-you] x\n## Question\nQ1: A or B?\nQ2: C or D?\n## Next\nOne.\n\nTwo.\n</screen>"))
+	got = shapeOf(answerOf(voice + "<screen>[needs-you] x\nReally?\n## **Questions:**\nQ1: A or B?\nQ2: C or D?\n1. E?\n## Next\nOne.\n\nTwo.\n</screen>"))
 	if got.questions != 2 || got.nextLines != 2 {
 		t.Errorf("two questions and two lines: %+v", got)
 	}
@@ -119,6 +146,7 @@ func TestCheck(t *testing.T) {
 			}
 			result := answerOf(raw)
 			result.Transcript = fmt.Sprintf("Question %d", i+1)
+			result.Note = "no audio: x"
 			result.Spoken = "Let me look. " + result.Spoken
 			if raw == bad {
 				result.ScreenAudio = ""
@@ -156,12 +184,21 @@ func TestCheck(t *testing.T) {
 
 	t.Run("nine good ones", func(t *testing.T) {
 		got := report(t, append(repeat(9, good), bad)...)
-		wantText(t, got, "SHAPE: PASS. 9 of 10 are good.", "== 1. Question 1 (", "== 10. Question 10 (", "BAD: no <screen> block",
-			"| words sentences questions next replay\n1 good yes yes 0 0 0 ok | 8 2 0 0 yes\n", "\n10 BAD NO yes 0 0 0 ok | 5 1 0 0 NO\n",
-			"Voice before a tool: Let me look.\nVoice: Two tests fail. The names are on screen.\n    | [failed] 2 of 40\n")
+		wantText(t, got, "SHAPE: PASS. 9 of 10 are good, and the check needs 9.", "== 1. Question 1 (", "== 10. Question 10 (", "BAD: no <screen> block",
+			"| words sentences questions next replay\n1 good yes yes 0 0 0 ok | 8 2 0 0 yes\n", "\n10 BAD NO - 0 0 0 ok | 5 1 0 0 NO\n",
+			"Said before the answer: Let me look.\nVoice: Two tests fail. The names are on screen.\n    | [failed] 2 of 40\n")
 		if strings.Contains(got, "left out") || strings.Contains(got, "Port 8080") || strings.Contains(got, "didn't catch") {
 			t.Errorf("other lines in the report:\n%s", got)
 		}
+	})
+	// Each column has a number of its own, and each line of a report shows.
+	t.Run("one full row", func(t *testing.T) {
+		messy := "<spoken>One thing is broken. The names are on screen. Which one first? Tell me now please.</spoken><screen>Tests\n\n" +
+			"| a | b | c | d | e | f |\n|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | One thing is broken |\n" + strings.Repeat("- x\n", 9) +
+			"## Question\nQ1: Which one first?\nOr both?\nOr none?\n## Next\n" + strings.Repeat("Go.\n", 5) + "</screen>\nMore   text."
+		got := report(t, messy, "Here it is.\n"+good)
+		wantText(t, got, "\n1 BAD yes NO 9 6 2 ok | 16 4 3 5 yes\n", "\n2 BAD NO - 0 0 0 BAD | ", "BAD: 9 bullets", "BAD: 6 table columns",
+			`BAD: voice and screen both say "One thing is broken."`, "\nOutside the blocks: More text.\n", "\nNote: no audio: x\n", "("+time.Now().Format("Jan 2")+" ")
 	})
 	t.Run("eight good ones", func(t *testing.T) {
 		wantText(t, report(t, append(repeat(8, good), bad, bad)...), "SHAPE: NOT PASSED. 8 of 10 are good")
@@ -171,15 +208,15 @@ func TestCheck(t *testing.T) {
 	})
 	t.Run("only the last ten", func(t *testing.T) {
 		got := report(t, append(append(repeat(3, bad), "old", "failed"), repeat(10, good)...)...)
-		wantText(t, got, "SHAPE: PASS. 10 of 10 are good.", "== 1. Question 6 (")
+		wantText(t, got, "SHAPE: PASS. 10 of 10 are good, and", "== 1. Question 6 (")
 		if strings.Contains(got, "left out") {
 			t.Errorf("older lines count:\n%s", got)
 		}
 	})
 	t.Run("nothing to check", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := check(&strings.Builder{}, dir, "ernie"); err == nil {
-			t.Error("no error for a log that does not exist")
+		if err := check(&strings.Builder{}, dir, "ernie"); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a log that does not exist: %v", err)
 		}
 		if err := turnlog.ResetSession(dir, "ernie"); err != nil {
 			t.Fatal(err)

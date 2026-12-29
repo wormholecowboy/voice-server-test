@@ -20,7 +20,8 @@ import (
 
 // The golden files are what the real server sent for one plain and two
 // stream turns, with volatile fields made fixed. tools/webtest/run.mjs feeds
-// them into web/app.js; TestGolden records them again and compares, so a
+// them into web/app.js (the files of the second stream turn, screen.sse,
+// screen-accepted.json and history-screens.json, from two-channels Task 11 on); TestGolden records them again and compares, so a
 // format change on either side fails a test until they are refreshed:
 //
 //	go test -tags integration -count=1 ./internal/integration/ -run TestGolden -update
@@ -156,12 +157,19 @@ func recordGolden(t *testing.T) map[string][]byte {
 // is not the scripted one (a machine too slow for the timing above).
 func checkScripted(t *testing.T, frames []frame) {
 	t.Helper()
+	if problem := scriptProblem(frames); problem != "" {
+		t.Fatal(problem)
+	}
+}
+
+// scriptProblem says how the frames differ from the script, "" when they do not.
+func scriptProblem(frames []frame) string {
 	ts := types(frames)
 	clips := 0
 	shown := false // the current message has sent a text delta or screen text, or has ended
 	for i, f := range frames {
 		if f.caughtUp() && (i == 0 || ts[i-1] != "STEP_STARTED:claude") {
-			t.Fatalf("voice.caughtUp came after %v, not right after STEP_STARTED claude: the recording ran slower than scripted", ts[:i])
+			return fmt.Sprintf("voice.caughtUp came after %v, not right after STEP_STARTED claude: the recording ran slower than scripted", ts[:i])
 		}
 		switch f.ev.Type {
 		case agui.TextMessageStart:
@@ -176,12 +184,36 @@ func checkScripted(t *testing.T, frames []frame) {
 			// text or its screen starts, or before its end when it has none. A clip later
 			// than that is a slow Kokoro fake.
 			if shown {
-				t.Fatalf("voice.audio came after its message's text or end, at %v: the recording ran slower than scripted", ts[:i+1])
+				return fmt.Sprintf("voice.audio came after its message's text, screen or end, at %v: the recording ran slower than scripted", ts[:i+1])
 			}
 		}
 	}
 	if clips != 3 || len(frames) == 0 || frames[len(frames)-1].ev.Type != agui.RunFinished {
-		t.Fatalf("recorded %d clips (want 3), events %v", clips, ts)
+		return fmt.Sprintf("recorded %d clips (want 3), events %v", clips, ts)
+	}
+	return ""
+}
+
+// TestScriptProblem moves a clip behind the text that comes after it, as a slow
+// Kokoro does.
+func TestScriptProblem(t *testing.T) {
+	event := func(typ, name string) frame { return frame{ev: agui.Event{Type: typ, Name: name}} }
+	start, end, clip := event(agui.TextMessageStart, ""), event(agui.TextMessageEnd, ""), event(agui.Custom, agui.Audio)
+	content, screen, last := event(agui.TextMessageContent, ""), event(agui.Custom, agui.Screen), event(agui.RunFinished, "")
+	for _, c := range []struct {
+		name   string
+		frames []frame
+		want   string // the start of the problem
+	}{
+		{"on time", []frame{start, clip, end, start, clip, clip, screen, content, end, last}, ""},
+		{"after the text", []frame{start, clip, end, start, clip, content, clip, end, last}, "voice.audio came after"},
+		{"after the screen", []frame{start, clip, end, start, clip, screen, clip, end, last}, "voice.audio came after"},
+		{"after the end", []frame{start, clip, end, start, clip, end, clip, last}, "voice.audio came after"},
+		{"two clips", []frame{start, clip, end, start, clip, end, last}, "recorded 2 clips"},
+	} {
+		if got := scriptProblem(c.frames); (got == "") != (c.want == "") || !strings.HasPrefix(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 

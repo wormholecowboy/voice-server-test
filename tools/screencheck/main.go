@@ -66,15 +66,19 @@ func check(out io.Writer, dataDir, repo string) error {
 		} else {
 			good++
 		}
+		status := yesNo(got.hasStatus)
+		if !got.hasScreen {
+			status = "-" // the server wrote it
+		}
 		printAnswer(out, i+1, ev, problems)
 		fmt.Fprintf(table, "%d\t%s\t%s\t%s\t%d\t%d\t%d\t%s\t|\t%d\t%d\t%d\t%d\t%s\n", i+1, verdict,
-			yesNo(got.hasSpoken && got.hasScreen), yesNo(got.hasStatus), got.bullets, got.columns, len(got.repeated), okBad(!got.hasStrayTag),
+			yesNo(got.hasSpoken && got.hasScreen), status, got.bullets, got.columns, len(got.repeated), okBad(!got.hasStrayTag),
 			got.words, got.sentences, got.questions, got.nextLines, yesNo(result.ScreenAudio != ""))
 	}
 	table.Flush()
 	fmt.Fprintf(out, "== Table (the columns after | have no rule: 1-3 sentences and under 60 words, 1 question and 1 next line at most)\n%s\n", rows.String())
 	if failed > 0 {
-		fmt.Fprintf(out, "%d failed turn(s) between them are left out.\n", failed)
+		fmt.Fprintf(out, "%d failed turn(s) are left out.\n", failed)
 	}
 	if old > 0 {
 		fmt.Fprintf(out, "%d old answer(s) with no screen in the log are left out.\n", old)
@@ -85,7 +89,7 @@ func check(out io.Writer, dataDir, repo string) error {
 	case good < wantGood:
 		fmt.Fprintf(out, "SHAPE: NOT PASSED. %d of %d are good, and the check needs %d.\n", good, len(answers), wantGood)
 	default:
-		fmt.Fprintf(out, "SHAPE: PASS. %d of %d are good.\n", good, len(answers))
+		fmt.Fprintf(out, "SHAPE: PASS. %d of %d are good, and the check needs %d.\n", good, len(answers), wantGood)
 	}
 	return nil
 }
@@ -117,7 +121,7 @@ func printAnswer(out io.Writer, number int, ev agui.Event, problems []string) {
 		fmt.Fprintf(out, "BAD: %s\n", problem)
 	}
 	if before := strings.TrimSpace(strings.TrimSuffix(result.Spoken, result.ScreenSpoken)); before != "" {
-		fmt.Fprintf(out, "Voice before a tool: %s\n", before)
+		fmt.Fprintf(out, "Said before the answer: %s\n", before)
 	}
 	fmt.Fprintf(out, "Voice: %s\n", result.ScreenSpoken)
 	for _, line := range strings.Split(result.Screen, "\n") {

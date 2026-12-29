@@ -217,7 +217,7 @@ Before, run 2 (date, time, `claude --version`):
 
 This check shows if real Claude keeps to the two parts, the voice and the screen, on your own prompts. Stage B (the new app) starts only when it passes. Plan on about 10 turns of normal use. They use your Claude plan.
 
-**Where:** the laptop is best, because Gate 0 ran there. If you use the mini, do section 3 first. Then run `claude --version` there. If it is older than 2.1.352, run the probe of section 2 there too.
+**Where:** the laptop is best, because Gate 0 ran there. If you use the mini, do these first, in this order: section 1 (it makes the `stage-a` folder), section 3, and `claude --version`. If the version is older than 2.1.352, also run the probe of section 2 there.
 
 **What to expect:** the app of this build is the old one. You hear the answer, but the app shows no answer text. That is correct for now. You read the screens in step 4c.
 
@@ -226,30 +226,34 @@ This check shows if real Claude keeps to the two parts, the voice and the screen
 ### 4a. Build and start
 
 ```bash
-cd ~/things/myc/voice-server-test/stage-a
-git fetch origin claude/two-channels-stage-a-j5kkrh
-git checkout --detach FETCH_HEAD
-uv sync --project tts
-go build -o voiceserver ./cmd/voiceserver
+cd ~/things/myc/voice-server-test/stage-a &&
+git fetch origin claude/two-channels-stage-a-j5kkrh &&
+git checkout --detach FETCH_HEAD &&
+uv sync --project tts &&
+go build -o voiceserver ./cmd/voiceserver &&
+echo BUILT
 lsof -nP -iTCP:8095 -sTCP:LISTEN
 ```
 
-The last command must print nothing. If it prints a line, use another port in the next block and in the address below.
+It must print `BUILT`, and nothing after it. If `lsof` prints a line, use another port in the next block and in the address below.
 
 ```bash
+unalias claude 2>/dev/null
 GATE=~/.voice-server-gate-a
 mkdir -p "$GATE" && chmod 700 "$GATE"
 REAL=$(jq -r '.tools.claude // "claude"' ~/.voice-server/config.json)
 export REAL_CLAUDE=$(command -v "${REAL/#\~/$HOME}")
 export VOICE_RECORD_DIR=$GATE/streams
 jq --arg data "$GATE" --arg claude "$PWD/scripts/record-claude.sh" \
-  '.listen = "127.0.0.1:8095" | .data_dir = $data | .tools.claude = $claude' \
+  '.listen = "127.0.0.1:8095" | .data_dir = $data | .tools.claude = $claude | .allowed_logins = []' \
   ~/.voice-server/config.json > "$GATE/config.json"
 "$REAL_CLAUDE" --version
 ./voiceserver serve -config "$GATE/config.json"
 ```
 
-The server records what Claude prints, so that step 4d can check it. Leave this window open.
+The line before the server's own lines must be the version of Claude Code. If it is an error, stop with Control-C and send Claude that line.
+
+The server records what Claude prints, so that step 4d can check it. It takes requests only from this machine. Leave this window open.
 
 ### 4b. Ask 10 questions
 
@@ -260,7 +264,7 @@ Open `http://127.0.0.1:8095` in Chrome and allow the microphone. Pick a repo and
 - 1 where Claude must ask you something.
 - 1 small edit.
 
-Listen for these points, and write down the number of the prompt:
+Listen for these points, and write down which question it was:
 
 - A pause is missing between two sentences, or the voice stops too early.
 - The voice reads a code word, a file path or a mark such as ✓.
@@ -276,30 +280,32 @@ cd ~/things/myc/voice-server-test/stage-a
 go run ./tools/screencheck ~/.voice-server-gate-a REPO | tee ~/.voice-server-gate-a/shape.txt
 ```
 
-It prints the last 10 answers, a table and a verdict: `SHAPE: PASS` needs 9 good answers of 10. If you asked in two repos, only the turns of one repo count. Then read each `Voice:` line against the screen under it:
+It prints the last 10 answers, a table and a verdict: `SHAPE: PASS` needs 9 good answers of 10. Each answer has your question on top. If you asked in two repos, only the turns of one repo count. Then read each `Voice:` line against the screen under it:
 
 - Does the voice give the main point and what you must do, and not the whole screen (R4)?
 - Does it point to the screen by a section or a handle when there is more to see (R5)?
-- Does a `Voice before a tool:` line have code or a file path in it?
+- Does a `Said before the answer:` line have code or a file path in it?
+- Is there text in an `Outside the blocks:` line that you needed? The app shows it only in the debug tab.
 
-The columns after `|` in the table have no rule. `replay` must be `yes` for each answer that you heard.
+The columns after `|` in the table have no rule. `replay` must be `yes` for each answer that you heard. The table cannot show that a voice was too long: the server cuts it after 6 sentences. Step 4d shows that.
 
 ### 4d. Check the recordings
 
 ```bash
 for f in ~/.voice-server-gate-a/streams/*.jsonl; do
   VOICE_STREAM_FILE="$f" go test -count=1 ./internal/agent/ -run TestRecordedStream -v > "$f.txt" 2>&1 && echo "ok    $f" || echo "FAIL  $f"
-  grep -hE "PROBLEM|LOOK" "$f.txt"
+  grep -hE "recorded_test.go:[0-9]+: (PROBLEM|LOOK): " "$f.txt"
 done
 ```
 
-- `ok` for each file is good. A turn that you stopped, or that failed, gives `FAIL`.
+- `ok` for each file is good.
+- `FAIL` is expected only for a turn that you stopped, or that ended with an error in the app. For any other `FAIL`, send Claude the `.txt` file that it names. It holds your question and the answer.
 - `PROBLEM` means that real Claude does something that the server does not expect. Send that line to Claude.
-- `LOOK` names an answer with a line break in the voice. Did you hear a missing pause or an early stop there?
+- `LOOK` names a voice that can sound wrong: a line break in it, or a part that the server moved to the screen. Did you hear a missing pause or an early stop there?
 
 ### 4e. Finish
 
-Stop the server with Control-C. Send Claude the table and the verdict of 4c, each `PROBLEM` and `LOOK` line, and what you heard. The folder `~/.voice-server-gate-a` holds your questions, the answers and the audio. Keep it until the result is in the table below, then delete it.
+Stop the server with Control-C. Send Claude the table and the verdict of 4c, each `FAIL`, `PROBLEM` and `LOOK` line, and what you heard. The folder `~/.voice-server-gate-a` holds your questions, the answers and the audio. Keep it until the result is in the table below, then delete it.
 
 | Check | Result | Notes |
 |---|---|---|
@@ -312,6 +318,6 @@ Stop the server with Control-C. Send Claude the table and the verdict of 4c, eac
 | Each answer that was heard has Replay audio (Task 6 review A1) | | |
 | What Kokoro says for ✓ (Task 4 review) | | |
 
-**If the shape does not pass:** change the prompt, run the probe of section 2 again, and repeat this check. If replies still break, JSON replies (`--json-schema`) are the backup (D2 of the plan).
+**If the shape does not pass:** Claude changes the prompt, and you run the probe of section 2 and this check again. Rename the folder `~/.voice-server-gate-a` first, so that the old answers do not count. If replies still break, JSON replies (`--json-schema`) are the backup (D2 of the plan).
 
 Task 20 adds its steps and tables below.

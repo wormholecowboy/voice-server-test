@@ -71,7 +71,7 @@ This checks the parser against real output, which nothing here could do. `script
    ```bash
    VOICE_STREAM_FILE=$HOME/.voice-server/streams/<file>.jsonl go test ./internal/agent/ -run TestRecordedStream -v
    ```
-   It prints every event the parser made, what it would speak, the reply and the session. It fails if no `result` line was read, if spoken tags are left in the reply, or if nothing would be spoken. The stopped run is expected to fail with "claude printed no result line" if the real claude prints none after a SIGINT; note whether it printed one.
+   It prints every event the parser made (`recorded_test.go`), what it would speak, the reply and the session. It fails if no `result` line was read, if spoken tags are left in the reply, or if nothing would be spoken. The stopped run is expected to fail with "claude printed no result line" if the real claude prints none after a SIGINT; note whether it printed one.
 5. Look at the printed events for doubled text (assumption 1), a tool call left open (2), and any subagent tool calls showing (5).
 6. If they look right, scrub them (replace your home path with `/repo`, the session ids with `sess-fake-1`) and replace `testdata/claude-stream-text.jsonl` and `testdata/claude-stream-tool.jsonl` with them, then run `go test ./...`. If anything looks wrong, send them to Claude as described above.
 
