@@ -82,6 +82,7 @@
 - [log] `GET /api/history?repo=<id>&screens=1` gives only the lines that the main tab shows (turnlog.IsScreen: no follow-up, no "no speech", no reset; failed turns count), newest first, at most 50.
 - [test] Gate A tool: `go run ./tools/screencheck <data_dir> <repo id>` reads the log, prints the last 10 answers, a table and SHAPE: PASS or NOT PASSED (9 of 10). `TestRecordedStream` on a real recording prints PROBLEM and LOOK lines for the open points of the Task 4-6 reviews.
 - [test] Golden files of a two-block turn: screen.sse, screen-accepted.json, history-screens.json. The app tests use them from Task 11 on.
+- [review] Two-channels Task 8 code review (A1-A11, B1-B10, C1-C8, E1-E7, F1-F5, G1-G4, tests T, U, V, X, Y, Z) → docs/plan/reviews/two-channels-task-8-code-review.md
 - [review] Two-channels Task 7 code review (A1-A2, B1, T1-T11, U1-U3, V1) → docs/plan/reviews/two-channels-task-7-code-review.md
 - [review] Two-channels Task 6 code review (A1-A9, B1-B3, T1-T10, U1-U3) → docs/plan/reviews/two-channels-task-6-code-review.md
 - [review] Two-channels Task 5 code review (A1-A4, B1-B4, T1-T3, U1) → docs/plan/reviews/two-channels-task-5-code-review.md

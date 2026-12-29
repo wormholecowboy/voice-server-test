@@ -70,7 +70,8 @@ func shapeOf(result agui.TurnResult) shape {
 		if mark := heading.FindString(line); mark != "" {
 			title := line[len(mark):]
 			see(title)
-			if handle.MatchString(title) { // "### Q1" is a part of "## Question", or stands in its place
+			// "### Q1" is a part of "## Question", and "## Q1: Which one?" stands in its place.
+			if handle.MatchString(title) && (inQuestion || strings.Contains(title, "?")) {
 				section = "question"
 				if strings.Contains(title, "?") {
 					got.questions++
@@ -137,6 +138,8 @@ func (s shape) problems() []string {
 	return found
 }
 
+const tagName = `<(?:spoken|screen)>`
+
 var (
 	heading  = regexp.MustCompile(`^#{1,6}\s+`)
 	bullet   = regexp.MustCompile(`^(?:[-*+]|•)\s+`)
@@ -144,7 +147,7 @@ var (
 	handle   = regexp.MustCompile(`^\W*Q\d`)
 	// notATag is a tag that the text only names: in code, or as a word of a
 	// sentence, as in "the app reads <screen> as a tag".
-	notATag = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`|[\\s(\"'*]<(?:spoken|screen)>(?:[)\"'*.,;:!?]| [a-z])")
+	notATag = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`|" + `\*` + tagName + `\*|"` + tagName + `"|[\s(\[](?:` + tagName + `/)?` + tagName + `(?:[)\].,;:!?/]| [a-z]|\z)`)
 )
 
 // proseLines are the lines of a screen outside its code blocks, with an empty

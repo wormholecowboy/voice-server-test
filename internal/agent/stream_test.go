@@ -94,7 +94,9 @@ func checkNoTags(t *testing.T, c *capture, res StreamResult) {
 
 // notATag is a tag that the text only names: in code, or as a word of a
 // sentence, as in "the app reads <screen> as a tag".
-var notATag = regexp.MustCompile(codeText.String() + "|[a-z] <(?:spoken|screen)> [a-z]")
+var notATag = regexp.MustCompile(codeText.String() + `|\*` + tagName + `\*|"` + tagName + `"|[\s(\[](?:` + tagName + `/)?` + tagName + `(?:[)\].,;:!?/]| [a-z]|\z)`)
+
+const tagName = `<(?:spoken|screen)>` // the rule is the same in tools/screencheck
 
 var codeText = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`")
 
@@ -115,6 +117,9 @@ func TestHasTag(t *testing.T) {
 		"The app reads <screen> as a tag.":        false,
 		"The app reads <spoken> as a tag.":        false,
 		"The app reads </screen> as a tag.":       true,
+		"I fixed how the app reads <screen>.":     false,
+		"It reads <spoken>/<screen> tags.":        false,
+		"More.\n<screen>**Facts** are lost":       true,
 	} {
 		if got := hasTag(text); got != want {
 			t.Errorf("%q: %v", text, got)
