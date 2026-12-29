@@ -128,10 +128,36 @@ func LastSession(dataDir, repo string) (string, error) {
 // RUN_ERROR and this repo's voice.sessionReset lines (the app shows a
 // "New conversation" divider for each).
 func Recent(dataDir, repo string, n int) ([]agui.Event, error) {
+	return newest(dataDir, repo, n, func(ev agui.Event) bool {
+		return ev.Type == agui.RunFinished || ev.Type == agui.RunError || ev.ResetThread() == repo
+	})
+}
+
+// Screens returns up to n lines that the main tab shows as a screen (see
+// IsScreen), newest first.
+func Screens(dataDir, repo string, n int) ([]agui.Event, error) {
+	return newest(dataDir, repo, n, IsScreen)
+}
+
+// IsScreen reports whether the main tab shows ev as a screen: a turn that ran
+// Claude, or one that failed, but not a follow-up. A finished turn from before
+// screens existed counts too; the app shows its text.
+func IsScreen(ev agui.Event) bool {
+	switch ev.Type {
+	case agui.RunFinished:
+		return ev.Result != nil && !ev.Result.FollowUp && !ev.NoSpeech()
+	case agui.RunError:
+		return ev.Metadata == nil || !ev.Metadata.FollowUp
+	}
+	return false
+}
+
+// newest returns up to n log lines that match, newest first.
+func newest(dataDir, repo string, n int, match func(agui.Event) bool) ([]agui.Event, error) {
 	evs, err := read(dataDir, repo)
 	out := []agui.Event{}
 	for i := len(evs) - 1; i >= 0 && len(out) < n; i-- {
-		if t := evs[i].Type; t == agui.RunFinished || t == agui.RunError || evs[i].ResetThread() == repo {
+		if match(evs[i]) {
 			out = append(out, evs[i])
 		}
 	}

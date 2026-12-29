@@ -287,6 +287,12 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// maxScreens is how far back the main tab goes.
+const maxScreens = 50
+
+// handleHistory sends a repo's log lines, newest first: ?n= of them (50 when
+// absent, at most 500). With ?screens=1 it sends only the lines that are a
+// screen, at most maxScreens, so other lines cannot push screens out.
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("repo")
 	if _, ok := s.cfg.Repo(id); !ok {
@@ -302,7 +308,11 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		}
 		n = min(n, 500)
 	}
-	evs, err := turnlog.Recent(s.cfg.DataDir, id, n)
+	list := turnlog.Recent
+	if r.URL.Query().Get("screens") == "1" {
+		list, n = turnlog.Screens, min(n, maxScreens)
+	}
+	evs, err := list(s.cfg.DataDir, id, n)
 	if err != nil {
 		log.Printf("server: history %s: %v", id, err)
 	}
