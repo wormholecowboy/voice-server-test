@@ -26,11 +26,6 @@ func TestRecordedStream(t *testing.T) {
 	if file == "" {
 		t.Skip("VOICE_STREAM_FILE not set")
 	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Log("PROBLEM: this recording fails the test; the other lines here say why")
-		}
-	})
 	if !filepath.IsAbs(file) {
 		file = filepath.Join("../..", file) // relative to the checkout, not this package
 	}
@@ -43,10 +38,11 @@ func TestRecordedStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	// First, because a turn that broke off is the one that needs the ids.
-	for _, problem := range idProblems(recorded) {
+	problems, looks := readRecording(recorded)
+	for _, problem := range problems {
 		t.Errorf("PROBLEM: %s (Task 4 review C1)", problem)
 	}
-	for _, look := range voiceLooks(recorded) {
+	for _, look := range looks {
 		t.Logf("LOOK: %s", look)
 	}
 	o, _ := streamOpts(t, abs)
@@ -82,6 +78,11 @@ func TestRecordedStream(t *testing.T) {
 // hasReplay reports whether a sentence of the final message was spoken.
 func hasReplay(c *capture, res StreamResult) bool {
 	return slices.ContainsFunc(c.saidIn, func(message int) bool { return slices.Contains(res.FinalTexts, message) })
+}
+
+// readRecording checks what a recording alone can tell.
+func readRecording(recorded []byte) (problems, looks []string) {
+	return idProblems(recorded), textLooks(recorded)
 }
 
 // recordedLines calls each with every line of a recording that is not from a subagent.
@@ -128,9 +129,10 @@ func idProblems(recorded []byte) []string {
 	return problems
 }
 
-// voiceLooks names the voice blocks that can sound wrong: with a line break in
-// them (Task 5 review B1), or cut by the hard stop (D2).
-func voiceLooks(recorded []byte) []string {
+// textLooks names the voice blocks that can sound wrong: with a line break in
+// them (Task 5 review B1), or cut by the hard stop (D2). It also names a block
+// that does not count, so its text is only in the debug tab.
+func textLooks(recorded []byte) []string {
 	var looks []string
 	recordedLines(recorded, func(_ int, l streamLine) {
 		var m message
@@ -148,6 +150,9 @@ func voiceLooks(recorded []byte) []string {
 			}
 			if rest := strings.TrimSpace(parts.Rest); rest != "" {
 				looks = append(looks, fmt.Sprintf("the server stopped the voice, and this went to the screen: %q", rest))
+			}
+			if other := strings.TrimSpace(parts.Other); hasTag(other) {
+				looks = append(looks, fmt.Sprintf("a block does not count, and this is only in the debug tab: %q", other))
 			}
 		}
 	})
@@ -178,6 +183,8 @@ func TestRecordingChecks(t *testing.T) {
 		{"a message with no stream events", good + copyOf("null", "msg_9", "<spoken>All is well.</spoken>"), "", ""},
 		{"nothing to compare", copyOf("null", "msg_9", "<spoken>All is well.</spoken>"), "could not be compared", ""},
 		{"a line break", good + copyOf("null", "msg_9", "<spoken>\nTwo tests fail\nThe names are on screen.\n</spoken>"), "", `line break, listen for a missing pause: "Two tests fail\nThe`},
+		{"a second screen", good + copyOf("null", "msg_9", "<spoken>Two tests fail.</spoken><screen>[failed] 2 of 40</screen><screen>- a</screen>"), "", `only in the debug tab: "<screen>- a</screen>"`},
+		{"other text", good + copyOf("null", "msg_9", "Let me look."), "", ""},
 		{"a voice that was cut", good + copyOf("null", "msg_9", "<spoken>Two tests fail. [failed] 2 of 40</spoken>"), "", `this went to the screen: "[failed] 2 of 40"`},
 	} {
 		wantOne := func(what string, got []string, part string) {
@@ -186,8 +193,9 @@ func TestRecordingChecks(t *testing.T) {
 				t.Errorf("%s: %s %q, want %q", c.name, what, got, part)
 			}
 		}
-		wantOne("problems", idProblems([]byte(c.recorded)), c.problem)
-		wantOne("looks", voiceLooks([]byte(c.recorded)), c.look)
+		problems, looks := readRecording([]byte(c.recorded))
+		wantOne("problems", problems, c.problem)
+		wantOne("looks", looks, c.look)
 	}
 
 	said := &capture{saidIn: []int{0, 2}}

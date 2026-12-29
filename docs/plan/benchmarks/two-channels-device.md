@@ -287,7 +287,7 @@ It prints the last 10 answers, a table and a verdict: `SHAPE: PASS` needs 9 good
 - Does a `Said before the answer:` line have code or a file path in it?
 - Is there text in an `Outside the blocks:` line that you needed? The app shows it only in the debug tab.
 
-The columns after `|` in the table have no rule. `replay` must be `yes` for each answer that you heard. The table cannot show that a voice was too long: the server cuts it after 6 sentences. Step 4d shows that.
+The columns after `|` in the table have no rule. `replay` must be `yes` for each answer that you heard. The table shows at most 6 sentences for a voice, because the server cuts the rest. Step 4d shows what it cut.
 
 ### 4d. Check the recordings
 
@@ -299,9 +299,9 @@ done
 ```
 
 - `ok` for each file is good.
-- `FAIL` is expected only for a turn that you stopped, or that ended with an error in the app. For any other `FAIL`, send Claude the `.txt` file that it names. It holds your question and the answer.
-- `PROBLEM` means that real Claude does something that the server does not expect. Send that line to Claude.
-- `LOOK` names a voice that can sound wrong: a line break in it, or a part that the server moved to the screen. Did you hear a missing pause or an early stop there?
+- `FAIL` is expected only for a turn that you stopped, or that ended with an error in the app. For any other `FAIL`, send Claude the file with that name and `.txt` after it. It holds the answer.
+- `PROBLEM` means that real Claude does something that the server does not expect. Send that line to Claude, also for a turn that you stopped.
+- `LOOK` names a text that you must check. For a line break in the voice, or a part that the server moved to the screen: did you hear a missing pause or an early stop there? A block that does not count is missing in the app.
 
 ### 4e. Finish
 

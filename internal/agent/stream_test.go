@@ -86,13 +86,37 @@ func checkNoTags(t *testing.T, c *capture, res StreamResult) {
 		}
 	}
 	for _, text := range texts {
-		if blockTag.MatchString(codeText.ReplaceAllString(text, "")) {
+		if hasTag(text) {
 			t.Errorf("a tag is left in %q", text)
 		}
 	}
 }
 
-var codeText = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`")
+// notATag is a tag that the text only names: in code, or as a word of a
+// sentence, as in "the app reads <screen> as a tag".
+var notATag = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`|[a-z] <(?:spoken|screen)> [a-z]")
+
+// hasTag reports whether a block tag is left in text.
+func hasTag(text string) bool { return blockTag.MatchString(notATag.ReplaceAllString(text, "")) }
+
+func TestHasTag(t *testing.T) {
+	for text, want := range map[string]bool{
+		"Two tests fail.":                         false,
+		"Two tests fail.</spoken>":                true,
+		"[info] x\n<screen>\n- a":                 true,
+		"The names are here. <screen> [failed] x": true,
+		"The names are here <screen> [failed] x":  true,
+		"The parser stops at `</screen>` here":    false,
+		"```\n<screen>\n```\n- a":                 false,
+		"```\n<screen>\n```\n- a</screen>":        true,
+		"A ` alone, then\n</screen> `":            true,
+		"The app reads <screen> as a tag.":        false,
+	} {
+		if got := hasTag(text); got != want {
+			t.Errorf("%q: %v", text, got)
+		}
+	}
+}
 
 // checkPairs checks AG-UI's rules: every START has one END with the same
 // id after it, content, screen text and args sit between them, no delta is

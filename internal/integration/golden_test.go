@@ -200,6 +200,7 @@ func TestScriptProblem(t *testing.T) {
 	event := func(typ, name string) frame { return frame{ev: agui.Event{Type: typ, Name: name}} }
 	start, end, clip := event(agui.TextMessageStart, ""), event(agui.TextMessageEnd, ""), event(agui.Custom, agui.Audio)
 	content, screen, last := event(agui.TextMessageContent, ""), event(agui.Custom, agui.Screen), event(agui.RunFinished, "")
+	caughtUp, claude := event(agui.Custom, agui.CaughtUp), frame{ev: agui.Event{Type: agui.StepStarted, StepName: "claude"}}
 	for _, c := range []struct {
 		name   string
 		frames []frame
@@ -209,6 +210,9 @@ func TestScriptProblem(t *testing.T) {
 		{"after the text", []frame{start, clip, end, start, clip, content, clip, end, last}, "voice.audio came after"},
 		{"after the screen", []frame{start, clip, end, start, clip, screen, clip, end, last}, "voice.audio came after"},
 		{"after the end", []frame{start, clip, end, start, clip, end, clip, last}, "voice.audio came after"},
+		{"a catch-up on time", []frame{claude, caughtUp, start, clip, end, start, clip, clip, end, last}, ""},
+		{"a late catch-up", []frame{claude, start, caughtUp, clip, end, start, clip, clip, end, last}, "voice.caughtUp came after"},
+		{"no end", []frame{start, clip, end, start, clip, clip, end}, "recorded 3 clips"},
 		{"two clips", []frame{start, clip, end, start, clip, end, last}, "recorded 2 clips"},
 	} {
 		if got := scriptProblem(c.frames); (got == "") != (c.want == "") || !strings.HasPrefix(got, c.want) {

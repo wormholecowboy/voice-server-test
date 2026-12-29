@@ -30,7 +30,8 @@ type shape struct {
 	hasStatus            bool // the first line of the screen is a Status line
 	bullets, columns     int
 	repeated             []string // sentences of the voice that the screen has too
-	hasStrayTag          bool     // a block is missing because its tag did not count
+	hasStrayTag          bool     // the tag of a block did not count
+	hasEndTag            bool     // the screen went on past its </screen>
 	hasOpenCode          bool     // a code block that never closes, so it holds the rest of the screen
 
 	words, sentences int // of the voice
@@ -45,34 +46,36 @@ func shapeOf(result agui.TurnResult) shape {
 		hasScreen: !result.ScreenFallback,
 		words:     len(strings.Fields(result.ScreenSpoken)),
 	}
-	// Reply holds the text of earlier messages too. A tag there does no harm to
-	// an answer that has both blocks.
+	// Reply holds the text of earlier messages too. A <spoken> there does no harm
+	// to an answer that has both blocks, but the text of a second screen is lost.
 	hasTag := strings.Contains(result.Reply, "<spoken>") || strings.Contains(result.Reply, "<screen>")
-	got.hasStrayTag = hasTag && !(got.hasSpoken && got.hasScreen)
+	got.hasStrayTag = hasTag && !(got.hasSpoken && got.hasScreen) || secondScreen.MatchString(result.Reply)
 	_, _, got.hasStatus = agent.StatusLine(result.Screen)
 
-	onScreen := map[string]bool{}
+	var onScreen []wording
 	see := func(text string) {
 		for _, sentence := range sentencesOf(text) {
-			for _, words := range wordings(sentence) {
-				onScreen[words] = true
-			}
+			onScreen = append(onScreen, wordingOf(sentence))
 		}
 	}
-	section := ""
+	section, sectionLevel := "", 0
 	lines, isClosed := proseLines(result.Screen)
 	got.hasOpenCode = !isClosed
 	isRow := agent.TableRows(lines)
 	for i, line := range lines {
 		line = strings.TrimSpace(line)
-		if title := heading.FindString(line); title != "" {
-			section = plainWords(line[len(title):])
-			see(line[len(title):])
+		inQuestion := strings.HasPrefix(section, "question")
+		if mark := heading.FindString(line); mark != "" {
+			title, level := line[len(mark):], strings.Count(mark, "#")
+			if isPart := inQuestion && level > sectionLevel; !isPart { // "### Q1" is a part of "## Question"
+				section, sectionLevel = plainWords(title), level
+			}
+			see(title)
 			continue
 		}
+		got.hasEndTag = got.hasEndTag || strings.Contains(inlineCode.ReplaceAllString(line, ""), "</screen>")
 		texts := []string{line}
 		isItem := listItem.MatchString(line)
-		inQuestion := strings.HasPrefix(section, "question")
 		switch {
 		case isRow[i]:
 			texts = cells(line)
@@ -99,10 +102,7 @@ func shapeOf(result agui.TurnResult) shape {
 		got.sentences++
 		// The server makes a missing block from the other one.
 		isClaudes := got.hasSpoken && got.hasScreen
-		isRepeat := slices.ContainsFunc(wordings(sentence), func(words string) bool {
-			return onScreen[words] && len(strings.Fields(words)) >= minRepeat
-		})
-		if isClaudes && isRepeat {
+		if isClaudes && slices.ContainsFunc(onScreen, wordingOf(sentence).repeats) {
 			got.repeated = append(got.repeated, sentence)
 		}
 	}
@@ -125,19 +125,23 @@ func (s shape) problems() []string {
 	for _, sentence := range s.repeated {
 		add(true, "voice and screen both say %q", sentence)
 	}
-	add(s.hasStrayTag, "text before the first tag, or the blocks in the wrong order")
+	add(s.hasStrayTag, "a block does not count: text before it or between the blocks, the wrong order, or a second screen")
+	add(s.hasEndTag, "a </screen> is on the screen, with the text after it")
 	add(s.hasOpenCode, "a code block on the screen never closes")
 	return found
 }
 
 var (
-	heading  = regexp.MustCompile(`^#{1,6}\s+`)
-	bullet   = regexp.MustCompile(`^(?:[-*+]|•)\s+`)
-	listItem = regexp.MustCompile(`^(?:[-*+•]|\d+[.)])\s+`)
+	heading      = regexp.MustCompile(`^#{1,6}\s+`)
+	bullet       = regexp.MustCompile(`^(?:[-*+]|•)\s+`)
+	listItem     = regexp.MustCompile(`^(?:[-*+•]|\d+[.)])\s+`)
+	inlineCode   = regexp.MustCompile("`[^`]*`")
+	secondScreen = regexp.MustCompile(`(?m)^\s*<screen>`)
 )
 
-// proseLines are the lines of a screen outside its code blocks. isClosed is
-// false when the last code block does not end.
+// proseLines are the lines of a screen outside its code blocks, with an empty
+// line for each line of code. isClosed is false when the last code block does
+// not end.
 func proseLines(screen string) (lines []string, isClosed bool) {
 	inFence := false
 	for _, line := range strings.Split(screen, "\n") {
@@ -146,9 +150,10 @@ func proseLines(screen string) (lines []string, isClosed bool) {
 		if isFence && !isOneLine {
 			inFence = !inFence
 		}
-		if !isFence && !inFence {
-			lines = append(lines, line)
+		if isFence || inFence {
+			line = ""
 		}
+		lines = append(lines, line)
 	}
 	return lines, !inFence
 }
@@ -174,15 +179,32 @@ func sentencesOf(markdown string) []string {
 
 // label is the short text before a colon at the start of a sentence, such as
 // "Bug: " or "Q1 (Important): ".
-var label = regexp.MustCompile(`^[^:.?!]{1,40}:\s+`)
+var label = regexp.MustCompile(`^[^:]{1,40}:\s+`)
 
-// wordings are the plain words of a sentence, with and without its label.
-func wordings(sentence string) []string {
-	all := []string{plainWords(sentence)}
+// general is a label that says nothing about the sentence after it. "On the
+// laptop: " does: the same words after "On the mini: " are another fact.
+var general = regexp.MustCompile(`(?i)^\W*(?:q\d|one|bug|problem|cause|fix|note|result|decision|question)\b`)
+
+// wording is what a sentence says, to compare it.
+type wording struct {
+	full, bare string // plain words, with and without the label; the same when there is none
+	isGeneral  bool   // the label is a general one
+}
+
+func wordingOf(sentence string) wording {
+	w := wording{full: plainWords(sentence)}
+	w.bare = w.full
 	if start := label.FindString(sentence); start != "" {
-		all = append(all, plainWords(sentence[len(start):]))
+		w.bare, w.isGeneral = plainWords(sentence[len(start):]), general.MatchString(start)
 	}
-	return all
+	return w
+}
+
+// repeats reports whether both sentences say the same.
+func (w wording) repeats(other wording) bool {
+	same := func(a, b string) bool { return a == b && len(strings.Fields(a)) >= minRepeat }
+	return same(w.full, other.full) || same(w.full, other.bare) || same(w.bare, other.full) ||
+		same(w.bare, other.bare) && (w.isGeneral || other.isGeneral)
 }
 
 // plainWords is a sentence without case, marks and punctuation, to compare it.

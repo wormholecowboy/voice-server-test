@@ -264,6 +264,9 @@ func TestScreenTurns(t *testing.T) {
 		if len(logged) == 0 {
 			t.Skip("needs the turns of the other subtests")
 		}
+		if len(logged) != 7 {
+			t.Fatalf("%d turns are in the log: this needs all 7 turns of the other subtests", len(logged))
+		}
 		cmd := exec.Command(goTool(), "run", "./tools/screencheck", s.dataDir, repo)
 		cmd.Dir = repoRoot
 		report, err := cmd.CombinedOutput()
