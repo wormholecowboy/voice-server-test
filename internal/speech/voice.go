@@ -11,14 +11,19 @@ import (
 // lost its tag.
 const maxVoiceSentences = 6
 
+// maxVoiceLines is the same limit for lines with no end mark, such as
+// "Port: 8080". A wrapped sentence can have many lines, so it is higher.
+const maxVoiceLines = 12
+
 // maxWordTail is how much of a long word is kept to see if it ends a sentence.
 const maxWordTail = 64
 
 // StatusTokens are the only texts that can start a screen's Status line.
 var StatusTokens = []string{"[done]", "[needs-you]", "[failed]", "[info]"}
 
-// blockMarks start a Markdown block with no space needed after them.
-var blockMarks = []string{"|", "```", "•"}
+// blockMarks start a Markdown block, or a screen's fact with its claim tag,
+// with no space needed after them.
+var blockMarks = []string{"|", "```", "•", "✓", "✗"}
 
 // voicePlace follows a voice block, byte by byte: the line, the sentence and
 // how many sentences are over. The zero value is the start of a block.
@@ -35,6 +40,7 @@ type voicePlace struct {
 	ended      bool // the message is over: nothing comes after the text
 	word       string
 	sentences  int
+	lines      int // with text on them, the current one not counted
 }
 
 func (v *voicePlace) next(b byte) {
@@ -69,6 +75,8 @@ func (v *voicePlace) next(b byte) {
 	}
 	if isBlankLine {
 		v.wrapped = false
+	} else {
+		v.lines++
 	}
 	v.newLine, v.inLine, v.inSentence, v.maybeOver = true, false, false, false
 	v.inCode, v.inQuote = false, false
@@ -122,7 +130,8 @@ func (v *voicePlace) readVoice(text string, followUp bool) verdict {
 	if v.isOver(text[0]) {
 		sentences, isStart = sentences+1, true
 	}
-	if isStart && sentences >= maxVoiceSentences && !followUp {
+	isTooLong := isStart && sentences >= maxVoiceSentences || v.lines >= maxVoiceLines
+	if isTooLong && !followUp {
 		return voiceStops
 	}
 	if isStart || endsSentence(v.word) {
@@ -166,7 +175,8 @@ func (v *voicePlace) readTag(text string) verdict {
 // like a sentence or a Markdown block, but a blank before it counts only when
 // no sentence is open.
 func (v *voicePlace) namesTag(after string) verdict {
-	if found := v.inMarks(after); found != screenOpens {
+	isStart := !v.inSentence || v.maybeOver || endsSentence(v.word)
+	if found := v.inMarks(after, isStart); found != screenOpens {
 		return found
 	}
 	text := strings.TrimLeft(after, " \t")
@@ -177,7 +187,6 @@ func (v *voicePlace) namesTag(after string) verdict {
 		return screenOpens
 	}
 	found, touches := startsStatus(text), len(text) == len(after)
-	isStart := !v.inSentence || v.maybeOver || endsSentence(v.word)
 	if found == voiceText && (touches || isStart) {
 		found = startsBlock(text, false)
 	}
@@ -207,12 +216,21 @@ func (v *voicePlace) namesTag(after string) verdict {
 }
 
 // joiners join a word to the tag before it, or end the sentence after it.
-const joiners = ".,;:!?)]}/-<'’”"
+const joiners = ".,;:!?…)]}/-<'’”"
 
 // inMarks returns voiceText when a tag with this text after it stands inside
-// code or quotes: a mark is open before the tag, and its pair comes on the same
-// line. It returns screenOpens when it does not.
-func (v *voicePlace) inMarks(after string) verdict {
+// code or quotes: the marks touch it on both sides, or a mark is open before it
+// in the same sentence and its pair comes on the same line. It returns
+// screenOpens when the tag does not.
+func (v *voicePlace) inMarks(after string, isStart bool) verdict {
+	for _, mark := range []string{"`", `"`} {
+		if strings.HasSuffix(v.word, mark) && strings.HasPrefix(after, mark) {
+			return voiceText
+		}
+	}
+	if isStart {
+		return screenOpens
+	}
 	line, _, lineEnds := strings.Cut(after, "\n")
 	line, _, blockEnds := strings.Cut(line, spokenCloseTag)
 	if v.inCode && strings.Contains(line, "`") || v.inQuote && strings.Contains(line, `"`) {
@@ -266,11 +284,14 @@ func afterStatus(text string) (rest string, known bool) {
 	if rest, isClosed := strings.CutPrefix(rest, "**"); isClosed {
 		return strings.TrimPrefix(rest, ":"), rest != ""
 	}
-	// The bold text goes on after the token.
 	rest = strings.TrimLeft(rest, " \t")
 	if rest == "" {
 		return "", false
 	}
+	if strings.IndexByte("<*\r\n", rest[0]) >= 0 {
+		return rest, true
+	}
+	// The bold text goes on after the token.
 	return "**" + rest, true
 }
 

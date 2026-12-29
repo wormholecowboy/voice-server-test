@@ -1023,5 +1023,149 @@
     "spoken": "<screen>/<spoken> are the tags.",
     "screen": "",
     "other": ""
+  },
+  {
+    "name": "facts with a claim tag stop the voice",
+    "raw": "<spoken>Two fail.\n✗ TestA fails\n✓ TestC passes</spoken>",
+    "spoken": "Two fail.\n",
+    "screen": "",
+    "rest": "✗ TestA fails\n✓ TestC passes",
+    "other": ""
+  },
+  {
+    "name": "twelve lines with no end mark",
+    "raw": "<spoken>Key 1: value\nKey 2: value\nKey 3: value\nKey 4: value\nKey 5: value\nKey 6: value\nKey 7: value\nKey 8: value\nKey 9: value\nKey 10: value\nKey 11: value\nKey 12: value\n</spoken><screen>[done] ok</screen>",
+    "spoken": "Key 1: value\nKey 2: value\nKey 3: value\nKey 4: value\nKey 5: value\nKey 6: value\nKey 7: value\nKey 8: value\nKey 9: value\nKey 10: value\nKey 11: value\nKey 12: value\n",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "the thirteenth line is not",
+    "raw": "<spoken>Key 1: value\nKey 2: value\nKey 3: value\nKey 4: value\nKey 5: value\nKey 6: value\nKey 7: value\nKey 8: value\nKey 9: value\nKey 10: value\nKey 11: value\nKey 12: value\nKey 13: value</spoken>",
+    "spoken": "Key 1: value\nKey 2: value\nKey 3: value\nKey 4: value\nKey 5: value\nKey 6: value\nKey 7: value\nKey 8: value\nKey 9: value\nKey 10: value\nKey 11: value\nKey 12: value\n",
+    "screen": "",
+    "rest": "Key 13: value",
+    "other": ""
+  },
+  {
+    "name": "blank lines after end marks do not count",
+    "raw": "<spoken>One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.</spoken><screen>[done] ok</screen>",
+    "spoken": "One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "a tag in quotes after a stray quote",
+    "raw": "<spoken>The 5\" pipe uses the \"<screen>\" tag now.</spoken><screen>[done] ok</screen>",
+    "spoken": "The 5\" pipe uses the \"<screen>\" tag now.",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "a tag in two backticks",
+    "raw": "<spoken>Wrap it in ``<screen>`` now.</spoken><screen>[done] ok</screen>",
+    "spoken": "Wrap it in ``<screen>`` now.",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "a tag in quotes with a status in it",
+    "raw": "<spoken>It says \"<screen>[done] Built</screen>\" now.</spoken><screen>[done] ok</screen>",
+    "spoken": "It says \"<screen>[done] Built</screen>\" now.",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "a stray quote before a real screen with quotes",
+    "raw": "<spoken>The 5\" pipe fails. <screen>[failed] \"x\" is missing\n\n## Facts\n- a</screen>",
+    "spoken": "The 5\" pipe fails. ",
+    "screen": "[failed] \"x\" is missing\n\n## Facts\n- a",
+    "other": ""
+  },
+  {
+    "name": "a stray backtick on an earlier line does not reach the tag",
+    "raw": "<spoken>A ` b\nfails now <screen>[failed] `x`</screen>",
+    "spoken": "A ` b\nfails now ",
+    "screen": "[failed] `x`",
+    "other": ""
+  },
+  {
+    "name": "a status that touches the tag in an open sentence",
+    "raw": "<spoken>Two fail <screen>[failed] 2 tests</screen>",
+    "spoken": "Two fail ",
+    "screen": "[failed] 2 tests",
+    "other": ""
+  },
+  {
+    "name": "a heading that touches the tag in an open sentence",
+    "raw": "<spoken>Two fail <screen>## Facts\n- a</screen>",
+    "spoken": "Two fail ",
+    "screen": "## Facts\n- a",
+    "other": ""
+  },
+  {
+    "name": "a list that touches the tag in an open sentence",
+    "raw": "<spoken>Two fail <screen>- one</screen>",
+    "spoken": "Two fail ",
+    "screen": "- one",
+    "other": ""
+  },
+  {
+    "name": "a status in bold at the start, and nothing after it",
+    "raw": "<spoken>**[done]</spoken><screen>[done] Built it</screen>",
+    "spoken": "",
+    "screen": "[done] Built it",
+    "other": ""
+  },
+  {
+    "name": "a status in bold at the start, and a line break",
+    "raw": "<spoken>**[done]\nBuilt it.**</spoken>",
+    "spoken": "\nBuilt it.**",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a status at the start with a dash",
+    "raw": "<spoken>[done] - Built it.</spoken>",
+    "spoken": " - Built it.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a list after a status at the start",
+    "raw": "<spoken>[done]\n- one</spoken>",
+    "spoken": "\n",
+    "screen": "",
+    "rest": "- one",
+    "other": ""
+  },
+  {
+    "name": "only a status after a blank in an open voice",
+    "raw": "<spoken> **[done]",
+    "spoken": "",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a part of a status in an open voice",
+    "raw": "<spoken>[don",
+    "spoken": "[don",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a question with a small letter after it ends a sentence",
+    "raw": "<spoken>One. Two. Three. Four. Five. Is it main.go? yes.</spoken>",
+    "spoken": "One. Two. Three. Four. Five. Is it main.go? ",
+    "screen": "",
+    "rest": "yes.",
+    "other": ""
+  },
+  {
+    "name": "a stray quote on an earlier line, and an open sentence",
+    "raw": "<spoken>A 5\" pipe\nfails now <screen>[failed] \"x\"</screen>",
+    "spoken": "A 5\" pipe\nfails now ",
+    "screen": "[failed] \"x\"",
+    "other": ""
   }
 ]

@@ -224,7 +224,8 @@ func (r *Reply) readBlock(out *strings.Builder, at func(text string) verdict) bo
 			if !known {
 				return false
 			}
-			r.held = after
+			// What follows on this line starts no block, as in "[done] - Built it".
+			r.held, r.voice.inLine = after, true
 			continue
 		}
 		// Up to and with the byte that was looked at.

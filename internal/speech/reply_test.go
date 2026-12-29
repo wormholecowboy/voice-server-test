@@ -66,6 +66,21 @@ func TestReplyCases(t *testing.T) {
 	}
 }
 
+// At a sentence start, a mark that joins the next word to the tag means that the
+// sentence names the tag.
+func TestReplyTagAtASentenceStart(t *testing.T) {
+	for _, mark := range []string{".", ",", ";", ":", "!", "?", "…", ")", "]", "}", "/", "-", "<", "'", "’", "”", `"`} {
+		voice := "Done. <screen>" + mark + "x is a tag."
+		if mark == `"` {
+			voice = `Done. "<screen>" is a tag.`
+		}
+		want := Parts{Spoken: voice, Screen: "[done] ok"}
+		if got := SplitReply("<spoken>"+voice+"</spoken>\n<screen>[done] ok</screen>", false); got != want {
+			t.Errorf("%s\n got  %q\n want %q", mark, got, want)
+		}
+	}
+}
+
 // Each write gives out everything that can no longer become a tag, so the
 // voice starts early and the screen fills line by line.
 func TestReplyReleasesAtOnce(t *testing.T) {
@@ -95,6 +110,15 @@ func TestReplyReleasesAtOnce(t *testing.T) {
 			{"a] Two.\n", Parts{Spoken: "[a] Two.\n"}},
 			{"- ", Parts{Rest: "- "}},
 			{"three", Parts{Rest: "three"}},
+		}, Parts{}},
+		{"an open quote before a screen waits for the line end", []step{
+			{"<spoken>The 5\" pipe <screen>[done] x", Parts{Spoken: "The 5\" pipe "}},
+			{" y", Parts{}},
+			{"\nz", Parts{Screen: "[done] x y\nz"}},
+		}, Parts{}},
+		{"an open quote before a named tag waits for the end tag", []step{
+			{"<spoken>The 5\" <screen> fails", Parts{Spoken: "The 5\" "}},
+			{" now</spoken>", Parts{Spoken: "<screen> fails now"}},
 		}, Parts{}},
 		{"screen lines", []step{
 			{"<spoken>A.</spoken>\n<screen>[done] Built\n- on", Parts{Spoken: "A.", Screen: "[done] Built\n- on"}},

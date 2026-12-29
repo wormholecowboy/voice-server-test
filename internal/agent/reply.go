@@ -69,7 +69,8 @@ func statusOnTop(text string) (moved string, ok bool) {
 	lines := strings.Split(text, "\n")
 	inFence := false
 	for i, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+		isFence := strings.HasPrefix(strings.TrimSpace(line), "```") && strings.Count(line, "```") == 1
+		if isFence {
 			inFence = !inFence
 		}
 		if _, _, isStatus := StatusLine(line); isStatus && !inFence {
