@@ -1133,3 +1133,55 @@ func TestPrepareDeletesOnlyServerTmpNames(t *testing.T) {
 		t.Errorf("data folder mode %o, want 700", got)
 	}
 }
+
+// TestFollowUpTurnHasNoScreen runs a follow-up in both modes. The turn is
+// marked, and it leaves nothing that the main tab could show or replay. No
+// form field asks for one yet, so the test starts the turn itself.
+func TestFollowUpTurnHasNoScreen(t *testing.T) {
+	recording := streamFile("claude-stream-screen.jsonl")
+	t.Setenv("FAKE_CLAUDE_STREAM_FILE", recording)
+	t.Setenv("FAKE_CLAUDE_STREAM_DELAY", "0")
+	t.Setenv("FAKE_CLAUDE_RESULT_FILE", recording)
+	e := newEnv(t, nil)
+	repo, _ := e.cfg.Repo("ernie")
+	run := func(stream bool) (turnResponse, agui.Event) {
+		t.Helper()
+		in := turnInput{repo: repo.ID, text: "Which port?", followUp: true, stream: stream}
+		var ts *turnStream
+		runID := "t_20260101T000000_000a"
+		if stream {
+			ts = e.s.reg.add()
+			runID = ts.id
+		}
+		resp, _, _ := e.s.runTurn(context.Background(), repo, in, runID, ts, func() {})
+		evs, err := turnlog.Recent(e.cfg.DataDir, repo.ID, 1)
+		if err != nil || len(evs) != 1 || evs[0].RunID != runID && evs[0].Metadata == nil {
+			t.Fatalf("log %+v %v", evs, err)
+		}
+		return resp, evs[0]
+	}
+	for _, stream := range []bool{false, true} {
+		resp, ev := run(stream)
+		r := ev.Result
+		if r == nil || !r.FollowUp || r.Screen != "" || r.ScreenFallback || r.ScreenSpoken != "" || r.ScreenAudio != "" {
+			t.Errorf("stream %v: result %+v", stream, r)
+			continue
+		}
+		if r.Spoken != "The server listens on port 8080. The details are on screen." || !strings.Contains(r.Reply, "[info] It listens on port 8080") {
+			t.Errorf("stream %v: spoken %q, reply %q", stream, r.Spoken, r.Reply)
+		}
+		if !resp.FollowUp || resp.Screen != "" || resp.Spoken != r.Spoken {
+			t.Errorf("stream %v: answer %+v", stream, resp)
+		}
+	}
+	if b, _ := os.ReadFile(e.argsFn); strings.Count(string(b), "STDIN:[follow-up]\n") != 2 {
+		t.Errorf("claude was not told that the turns are follow-ups:\n%s", b)
+	}
+
+	t.Setenv("FAKE_CLAUDE_MODE", "error")
+	for _, stream := range []bool{false, true} {
+		if _, ev := run(stream); ev.Type != agui.RunError || ev.Metadata == nil || !ev.Metadata.FollowUp {
+			t.Errorf("stream %v: failed follow-up %+v %+v", stream, ev, ev.Metadata)
+		}
+	}
+}

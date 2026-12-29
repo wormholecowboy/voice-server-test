@@ -331,6 +331,13 @@ type turnResponse struct {
 	AudioURL   string       `json:"audioUrl"`
 	MS         agui.Timings `json:"ms"`
 	Note       string       `json:"note,omitempty"`
+	// Screen, Spoken, ScreenAudio (a file name) and FollowUp are as in
+	// agui.TurnResult. The app makes its screen and its history row of a plain
+	// turn from this answer, so what it reads from a log line must be here too.
+	Screen      string `json:"screen,omitempty"`
+	Spoken      string `json:"spoken"`
+	ScreenAudio string `json:"screenAudio,omitempty"`
+	FollowUp    bool   `json:"followUp,omitempty"`
 	// MaxVolumeDB is the memo's loudest point; the app warns when it is
 	// digital silence (a muted or virtual mic). Absent for a text turn.
 	MaxVolumeDB *float64 `json:"maxVolumeDb,omitempty"`
@@ -352,6 +359,7 @@ type turnInput struct {
 	audioPath string // upload saved in tmp/, "" for a text turn
 	clientID  string // optional id from the app, written into the log line
 	stream    bool   // ?stream=1: answer 202 at once, events over SSE
+	followUp  bool   // a voice-only question; no form field sets it yet (two-channels Task 13)
 }
 
 // handleTurn runs a turn. By default it waits and answers with the whole
@@ -528,6 +536,9 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 		emit = ts.publish
 	}
 	resp := turnResponse{RunID: runID, Transcript: in.text}
+	// result is the log line's result. Claude's answer fills it below, and what
+	// a failed turn has of it goes to the metadata.
+	result := agui.TurnResult{ClientID: in.clientID, FollowUp: in.followUp}
 	var ms agui.Timings
 	var maxVol *float64
 	var q *ttsQueue
@@ -553,7 +564,8 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 		}
 		ms.Total = time.Since(start).Milliseconds()
 		ev := agui.Event{Type: agui.RunError, Timestamp: agui.Now(), Message: err.Error(), Code: stage.Of(err),
-			Metadata: &agui.ErrorMetadata{ThreadID: repo.ID, RunID: runID, Transcript: resp.Transcript, MS: ms, MaxVolumeDB: maxVol, ClientID: in.clientID}}
+			Metadata: &agui.ErrorMetadata{ThreadID: repo.ID, RunID: runID, Transcript: resp.Transcript, MS: ms, MaxVolumeDB: maxVol, ClientID: in.clientID,
+				Steps: result.Steps, FollowUp: in.followUp}}
 		if lerr := turnlog.Append(s.cfg.DataDir, repo.ID, ev); lerr != nil {
 			log.Printf("server: %s %s: log failed turn: %v", repo.ID, runID, lerr)
 		}
@@ -614,13 +626,11 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 	}
 
 	var res agent.Result
-	var spoken string
-	var fallback bool
-	var toolCalls []string
 	switch {
 	case noSpeech:
+		// Claude did not run, so there is no screen.
 		res = agent.Result{Reply: NoSpeechReply, Note: agui.NoteNoSpeech}
-		spoken = NoSpeechReply
+		result.Spoken = NoSpeechReply
 		if q != nil {
 			id := runID + "_m0"
 			emit(agui.Event{Type: agui.TextMessageStart, MessageID: id, Role: "assistant"})
@@ -636,7 +646,7 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 		pm, tools := s.cfg.EffectiveClaude(repo)
 		opts := agent.Opts{
 			ClaudePath: s.cfg.Tools.Claude, RepoDir: repo.Path, Prompt: resp.Transcript,
-			SessionID: session, PermissionMode: pm, AllowedTools: tools,
+			FollowUp: in.followUp, SessionID: session, PermissionMode: pm, AllowedTools: tools,
 			Timeout: time.Duration(s.cfg.Claude.TimeoutSeconds) * time.Second,
 		}
 		if q != nil {
@@ -648,12 +658,15 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 				return err
 			})
 			// Kept for a failed or timed-out turn too: its RUN_ERROR
-			// metadata.ms shows how far Claude got.
+			// metadata shows how far Claude got.
+			result.Steps = sr.Steps
 			ms.ClaudeFirstLine, ms.ClaudeFirstText, ms.ClaudeFirstSpoken = sr.FirstLineMS, sr.FirstTextMS, sr.FirstSpokenMS
 			if err != nil {
 				return fail(http.StatusBadGateway, err)
 			}
-			res, spoken, fallback, toolCalls = sr.Result, sr.Spoken, sr.SpokenFallback, sr.ToolCalls
+			res = sr.Result
+			result.Spoken, result.SpokenFallback, result.ToolCalls = sr.Spoken, sr.SpokenFallback, sr.ToolCalls
+			result.Screen, result.ScreenFallback, result.ScreenSpoken = sr.Screen, sr.ScreenFallback, sr.ScreenSpoken
 		} else {
 			if err := timed("claude", &ms.Claude, func() (err error) {
 				res, err = agent.Ask(ctx, opts)
@@ -662,11 +675,17 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 				return fail(http.StatusBadGateway, err)
 			}
 			ans := agent.SplitReply(res.Reply, opts.FollowUp)
-			res.Reply, spoken, fallback = ans.Other, ans.Spoken, ans.SpokenFallback
+			res.Reply = ans.Other
+			result.Spoken, result.SpokenFallback = ans.Spoken, ans.SpokenFallback
+			result.Screen, result.ScreenFallback, result.ScreenSpoken = ans.Screen, ans.ScreenFallback, ans.Spoken
+		}
+		if in.followUp {
+			result.ScreenSpoken = "" // Replay plays the screen's own voice
 		}
 	}
 	resp.Reply = res.Reply
 	resp.Note = res.Note
+	resp.Screen, resp.Spoken, resp.FollowUp = result.Screen, result.Spoken, result.FollowUp
 
 	audioFile, segments := runID+".wav", 0
 	audioPath := filepath.Join(s.cfg.DataDir, "audio", audioFile)
@@ -689,7 +708,7 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 			ts.keepFile(q.files[0])
 			resp.Note = joinNote(resp.Note, "only the first part of the audio is kept: "+err.Error())
 		}
-	} else if text := tts.SpeechText(spoken); text == "" {
+	} else if text := tts.SpeechText(result.Spoken); text == "" {
 		audioFile = ""
 	} else if err := timed("tts", &ms.TTS, func() error {
 		_, err := s.tts.Speak(ctx, text, audioPath)
@@ -714,10 +733,11 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 	if res.Usage != nil {
 		usage = agui.TokenUsageList{*res.Usage}
 	}
-	ev := agui.Event{Type: agui.RunFinished, Timestamp: agui.Now(), ThreadID: repo.ID, RunID: runID, Usage: usage,
-		Result: &agui.TurnResult{SessionID: res.SessionID, Transcript: resp.Transcript, Reply: res.Reply,
-			Audio: audioFile, MS: ms, SessionCostUSD: res.SessionCostUSD, Note: resp.Note, MaxVolumeDB: maxVol,
-			ClientID: in.clientID, Spoken: spoken, Segments: segments, SpokenFallback: fallback, ToolCalls: toolCalls}}
+	result.SessionID, result.SessionCostUSD = res.SessionID, res.SessionCostUSD
+	result.Transcript, result.Reply, result.Note = resp.Transcript, res.Reply, resp.Note
+	result.Audio, result.Segments = audioFile, segments
+	result.MS, result.MaxVolumeDB = ms, maxVol
+	ev := agui.Event{Type: agui.RunFinished, Timestamp: agui.Now(), ThreadID: repo.ID, RunID: runID, Usage: usage, Result: &result}
 	if err := turnlog.Append(s.cfg.DataDir, repo.ID, ev); err != nil {
 		// Without the log line the next turn cannot resume this session.
 		log.Printf("server: %s %s: %v", repo.ID, runID, err)

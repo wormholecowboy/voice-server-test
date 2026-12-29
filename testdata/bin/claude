@@ -16,6 +16,8 @@
 #   FAKE_CLAUDE_SLEEP      seconds to sleep before answering
 #   FAKE_CLAUDE_HOOK_LINE  if set, printed on stdout before the JSON (like a chatty repo hook)
 #   FAKE_CLAUDE_RESULT     reply text (default "Fake reply about **the repo**."; no quotes)
+#   FAKE_CLAUDE_RESULT_FILE  a recorded stream; its last line, the result, is the answer. So a
+#                          plain turn can give the same two blocks as a stream turn
 # With --output-format stream-json it prints a recorded stream instead of the one json line:
 #   FAKE_CLAUDE_STREAM_FILE   lines to print (default testdata/claude-stream-text.jsonl)
 #   FAKE_CLAUDE_STREAM_DELAY  seconds between lines (default 0.05)
@@ -84,6 +86,10 @@ if [ -n "$stream" ]; then
     echo "No conversation found with session ID: $resume" >&2
     exit 1
   fi
+  exit 0
+fi
+if [ -n "$FAKE_CLAUDE_RESULT_FILE" ]; then
+  tail -n 1 "$FAKE_CLAUDE_RESULT_FILE"
   exit 0
 fi
 echo '{"type":"result","subtype":"success","is_error":false,"result":"'"${FAKE_CLAUDE_RESULT:-Fake reply about **the repo**.}"'","session_id":"'"${FAKE_CLAUDE_SESSION:-sess-fake-1}"'","total_cost_usd":0.03,"usage":{"input_tokens":120,"output_tokens":30,"cache_read_input_tokens":1000,"cache_creation_input_tokens":50}}'

@@ -56,7 +56,7 @@ for q in "${QUESTIONS[@]}"; do
   i=$((i+1))
   memo "q$i" "$q"
   curl -s "${AUTH[@]+"${AUTH[@]}"}" --form-string repo="$REPO" -F audio=@"$WORK/q$i.m4a" "$URL/api/turn" >"$WORK/r$i.json"
-  jq -c --arg q "$q" '{q:$q, heard:.transcript, reply:(.reply // .error), note, ms}' "$WORK/r$i.json"
+  jq -c --arg q "$q" '{q:$q, heard:.transcript, reply:(.screen // .reply // .error), note, ms}' "$WORK/r$i.json"
   jq -c '.ms // empty' "$WORK/r$i.json" >> "$WORK/ms.jsonl"
 done
 
