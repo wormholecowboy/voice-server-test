@@ -437,7 +437,7 @@
     "name": "a message that ends after an open screen tag",
     "raw": "<spoken>Done. <screen> ",
     "spoken": "Done. ",
-    "screen": "",
+    "screen": " ",
     "other": ""
   },
   {
@@ -457,11 +457,10 @@
     "other": ""
   },
   {
-    "name": "a status at the start of the voice",
+    "name": "a status at the start of the voice is left out",
     "raw": "<spoken>[done] Built it.</spoken>\n<screen>\n[done] Built\n</screen>",
-    "spoken": "",
+    "spoken": " Built it.",
     "screen": "\n[done] Built\n",
-    "rest": "[done] Built it.",
     "other": ""
   },
   {
@@ -480,7 +479,7 @@
     "other": ""
   },
   {
-    "name": "a screen tag after the hard stop",
+    "name": "a bare screen end after the hard stop",
     "raw": "<spoken>Two:\n1. one, see `<screen>` and </screen>, 2\n<screen>[info] Two</screen>",
     "spoken": "Two:\n",
     "screen": "",
@@ -488,7 +487,7 @@
     "other": ", 2\n<screen>[info] Two</screen>"
   },
   {
-    "name": "headings, tables and code stop the voice",
+    "name": "a heading stops the voice",
     "raw": "<spoken>One.\n### Facts</spoken>",
     "spoken": "One.\n",
     "screen": "",
@@ -579,5 +578,223 @@
     "screen": "\nThree.",
     "rest": "[done] Two.\n",
     "other": ""
+  },
+  {
+    "name": "a screen after the hard stop, with tags in code before it",
+    "raw": "<spoken>Two:\n1. one, see `<screen>` and `</screen>`, 2\n<screen>[info] Two</screen>",
+    "spoken": "Two:\n",
+    "screen": "[info] Two",
+    "rest": "1. one, see `<screen>` and `</screen>`, 2\n",
+    "other": ""
+  },
+  {
+    "name": "a status in bold at the start of the voice is left out",
+    "raw": "<spoken>**[done]** Built it.</spoken>",
+    "spoken": " Built it.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a screen tag that touches a mark or a letter is spoken",
+    "raw": "<spoken>It reads <screen>/<spoken>, **<screen>**, \"<screen>\" and <screen>-tags. The <screen></screen> pair and <screen>s too.</spoken>",
+    "spoken": "It reads <screen>/<spoken>, **<screen>**, \"<screen>\" and <screen>-tags. The <screen></screen> pair and <screen>s too.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a screen tag in an open sentence is spoken, before a capital too",
+    "raw": "<spoken>The app reads <screen> As a tag.</spoken>",
+    "spoken": "The app reads <screen> As a tag.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a screen with a blank before its text, after a sentence",
+    "raw": "<spoken>Done. <screen> All good</screen>",
+    "spoken": "Done. ",
+    "screen": " All good",
+    "other": ""
+  },
+  {
+    "name": "a screen with a blank before its text, on a new line",
+    "raw": "<spoken>Done\n<screen> all good now</screen>",
+    "spoken": "Done\n",
+    "screen": " all good now",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with code",
+    "raw": "<spoken>Done. <screen>`a.go` fails</screen>",
+    "spoken": "Done. ",
+    "screen": "`a.go` fails",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with a carriage return",
+    "raw": "<spoken>Two fail <screen>\r\n[failed] 2</screen>",
+    "spoken": "Two fail ",
+    "screen": "\r\n[failed] 2",
+    "other": ""
+  },
+  {
+    "name": "dots that end no sentence do not count",
+    "raw": "<spoken>It runs at 9 a.m. on Monday. See No. 3 there. Ask Dr. Smith. Four. Five. Six.</spoken>",
+    "spoken": "It runs at 9 a.m. on Monday. See No. 3 there. Ask Dr. Smith. Four. Five. Six.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a long word can end a sentence",
+    "raw": "<spoken>One. Two. Three. Four. Five. Xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx. Seven.</spoken>",
+    "spoken": "One. Two. Three. Four. Five. Xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx. ",
+    "screen": "",
+    "rest": "Seven.",
+    "other": ""
+  },
+  {
+    "name": "a number that a wrapped line starts with",
+    "raw": "<spoken>The tests that fail are\n12. That is all.</spoken>",
+    "spoken": "The tests that fail are\n12. That is all.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a numbered line after a whole sentence",
+    "raw": "<spoken>One.\n2. two</spoken>",
+    "spoken": "One.\n",
+    "screen": "",
+    "rest": "2. two",
+    "other": ""
+  },
+  {
+    "name": "a numbered list after a line with no end mark",
+    "raw": "<spoken>The tests that fail\n1. one</spoken>",
+    "spoken": "The tests that fail\n",
+    "screen": "",
+    "rest": "1. one",
+    "other": ""
+  },
+  {
+    "name": "a bullet character stops the voice",
+    "raw": "<spoken>Two fail:\n• one</spoken>",
+    "spoken": "Two fail:\n",
+    "screen": "",
+    "rest": "• one",
+    "other": ""
+  },
+  {
+    "name": "a status that touches the sentence stops the voice",
+    "raw": "<spoken>Two fail.[failed] 2 tests</spoken>",
+    "spoken": "Two fail.",
+    "screen": "",
+    "rest": "[failed] 2 tests",
+    "other": ""
+  },
+  {
+    "name": "a status in bold stops the voice",
+    "raw": "<spoken>Two fail. **[failed]** 2 tests</spoken>",
+    "spoken": "Two fail. ",
+    "screen": "",
+    "rest": "**[failed]** 2 tests",
+    "other": ""
+  },
+  {
+    "name": "bold text after a sentence is spoken",
+    "raw": "<spoken>Two fail. **Both** are in audio.</spoken>",
+    "spoken": "Two fail. **Both** are in audio.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a list with two digits stops the voice",
+    "raw": "<spoken>One:\n10. ten</spoken>",
+    "spoken": "One:\n",
+    "screen": "",
+    "rest": "10. ten",
+    "other": ""
+  },
+  {
+    "name": "a list with brackets stops the voice",
+    "raw": "<spoken>One:\n1) one</spoken>",
+    "spoken": "One:\n",
+    "screen": "",
+    "rest": "1) one",
+    "other": ""
+  },
+  {
+    "name": "a list with plus signs stops the voice",
+    "raw": "<spoken>One:\n+ one</spoken>",
+    "spoken": "One:\n",
+    "screen": "",
+    "rest": "+ one",
+    "other": ""
+  },
+  {
+    "name": "the smallest heading stops the voice",
+    "raw": "<spoken>One:\n###### six</spoken>",
+    "spoken": "One:\n",
+    "screen": "",
+    "rest": "###### six",
+    "other": ""
+  },
+  {
+    "name": "more lines that only look like blocks",
+    "raw": "<spoken>One:\n####### seven\n100. x\n-x\n+1 more</spoken>",
+    "spoken": "One:\n####### seven\n100. x\n-x\n+1 more",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "the message ends in a screen end after the hard stop",
+    "raw": "<spoken>Two:\n- a </scr",
+    "spoken": "Two:\n",
+    "screen": "",
+    "rest": "- a </scr",
+    "other": ""
+  },
+  {
+    "name": "the message ends right after a screen tag after the hard stop",
+    "raw": "<spoken>Two:\n- a\n<screen>",
+    "spoken": "Two:\n",
+    "screen": "",
+    "rest": "- a\n",
+    "other": ""
+  },
+  {
+    "name": "bold text after a status at the start is kept",
+    "raw": "<spoken>[done]**It** works.</spoken>",
+    "spoken": "**It** works.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a numbered line after a blank line",
+    "raw": "<spoken>The tests that fail\n\n2. two</spoken>",
+    "spoken": "The tests that fail\n\n",
+    "screen": "",
+    "rest": "2. two",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with a tag mark",
+    "raw": "<spoken>Done.<screen>✓ one</screen>",
+    "spoken": "Done.",
+    "screen": "✓ one",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with a digit",
+    "raw": "<spoken>Two fail <screen>2 tests</screen>",
+    "spoken": "Two fail ",
+    "screen": "2 tests",
+    "other": ""
+  },
+  {
+    "name": "a screen after an open fence after the hard stop",
+    "raw": "<spoken>Run:\n```\ngo test\n<screen>[info] Run</screen> More.",
+    "spoken": "Run:\n",
+    "screen": "[info] Run",
+    "rest": "```\ngo test\n",
+    "other": "More."
   }
 ]

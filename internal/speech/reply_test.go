@@ -162,4 +162,9 @@ func TestReplyInSpoken(t *testing.T) {
 	if unclosed.InSpoken() {
 		t.Error("InSpoken is true after Close")
 	}
+	var stopped Reply
+	stopped.Write("<spoken>Two:\n- one")
+	if stopped.InSpoken() {
+		t.Error("InSpoken is true after the hard stop")
+	}
 }

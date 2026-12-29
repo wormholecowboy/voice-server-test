@@ -19,7 +19,7 @@ const (
 )
 
 // Parts is a reply, or the next piece of one, cut by where it goes. The tags
-// that cut it are in none of the three.
+// that cut it are in none of them.
 type Parts struct {
 	Spoken string // for the voice
 	Screen string // Markdown for the main tab
@@ -59,7 +59,8 @@ const (
 //     and at <screen>, but not at a <screen> that is a word of the sentence
 //     (namesTag). It also ends before a status token where a sentence can start,
 //     before a heading, list, table or code block, and after maxVoiceSentences.
-//     What still stands in the block after such a stop is Rest.
+//     What still stands in the block after such a stop is Rest. A status token
+//     before any voice text is left out, and the voice goes on.
 //   - The screen ends at the first </screen> outside code (screenEnd), or at
 //     the end of the message.
 type Reply struct {
@@ -74,7 +75,7 @@ type Reply struct {
 }
 
 // Write takes the next chunk and returns the text whose part is now known.
-// It holds back only what can still become a tag.
+// It holds back only what can still become a tag or end the voice.
 func (r *Reply) Write(chunk string) Parts {
 	var spoken, screen, rest, other strings.Builder
 	r.held += chunk
@@ -105,9 +106,9 @@ func (r *Reply) Close() Parts {
 	r.held, r.state = "", inOther
 	switch state {
 	case inSpoken, inRest:
-		// A <screen> with nothing after it opened an empty screen.
-		if strings.HasPrefix(strings.TrimLeft(rest, blank), screenOpenTag) {
-			return Parts{}
+		// The message ends before it is clear that this opens the screen.
+		if after, opened := strings.CutPrefix(strings.TrimLeft(rest, blank), screenOpenTag); opened {
+			return Parts{Screen: after}
 		}
 		if state == inRest {
 			return Parts{Rest: rest}
@@ -163,10 +164,12 @@ func (r *Reply) readSpoken(spoken *strings.Builder) bool {
 	return r.readBlock(spoken, func(text string) verdict { return r.voice.readVoice(text, r.FollowUp) })
 }
 
-// readRest reads on to the tag that ends the voice block.
+// readRest reads on to the tag that ends the voice block. A </screen> in code
+// is text, as in a screen.
 func (r *Reply) readRest(rest *strings.Builder) bool {
 	return r.readBlock(rest, func(text string) verdict {
-		if strings.HasPrefix(text, screenCloseTag) {
+		inCode := r.code.inFence || r.code.inInline
+		if strings.HasPrefix(text, screenCloseTag) && !inCode {
 			return screenCloses
 		}
 		if strings.HasPrefix(screenCloseTag, text) {
@@ -206,10 +209,23 @@ func (r *Reply) readBlock(out *strings.Builder, at func(text string) verdict) bo
 		case voiceStops:
 			r.held, r.state = text, inRest
 			return true
+		case statusFirst:
+			_, after, _ := strings.Cut(text, "]")
+			if text[0] == '*' {
+				if len(after) < 2 && strings.HasPrefix("**", after) {
+					return false // the end of the bold token is still to come
+				}
+				after = strings.TrimPrefix(after, "**")
+			}
+			r.held = after
+			continue
 		}
 		// Up to and with the byte that was looked at.
 		for range len(r.held) - len(text) + 1 {
 			r.voice.next(r.held[0])
+			if r.state == inRest {
+				r.code.next(r.held[0])
+			}
 			out.WriteByte(r.held[0])
 			r.held = r.held[1:]
 		}
@@ -250,7 +266,7 @@ func (r *Reply) readOther(other *strings.Builder) {
 }
 
 func (r *Reply) openScreen(after string) {
-	r.held, r.state = after, inScreen
+	r.held, r.state, r.code = after, inScreen, codeSpans{}
 }
 
 // take removes the first n bytes of held and returns them.

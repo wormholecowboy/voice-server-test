@@ -877,6 +877,11 @@ func TestStreamLineBeforeTheTags(t *testing.T) {
 	}
 }
 
+// wholeMessage is a message, or a part of one, that comes with no stream events.
+func wholeMessage(id, text string) string {
+	return `{"type":"assistant","message":{"id":"` + id + `","content":[{"type":"text","text":` + quote(text) + `}]},"parent_tool_use_id":null}`
+}
+
 // The final message is the one that the result line repeats. When none does,
 // every message is an earlier one, and only a fallback sentence has the final index.
 func TestStreamWhichMessageIsFinal(t *testing.T) {
@@ -902,6 +907,15 @@ func TestStreamWhichMessageIsFinal(t *testing.T) {
 		{"the same text sent again after a break", append(append([]string{msgStart, textStart(0), textDelta(0, answer)}, messageLines(answer, "")...), resultLine(answer)),
 			1, "[info]\n" + answer, answer, []int{1}},
 		{"an empty result", append(messageLines(cue, "toolu_1"), resultLine("")),
+			1, "[info]", cue, nil},
+		{"an empty result after a cut message", []string{msgStart, textStart(0), textDelta(0, answer), resultLine("")},
+			0, "[info]\n" + answer, answer, []int{0}},
+		{"two messages with no id", []string{wholeMessage("", cue), wholeMessage("", answer), resultLine(answer)},
+			1, "[info]\n" + answer, cue + "\n\n" + answer, []int{1}},
+		{"a tool call in the message that the result repeats", append(messageLines(answer, "toolu_1"), resultLine(answer)),
+			0, "[info]\n" + answer, answer, []int{0}},
+		{"an empty result after a tool call that came whole", append(messageLines(cue, ""),
+			`{"type":"assistant","message":{"id":"m9","content":[{"type":"tool_use","id":"toolu_9","name":"Read","input":{}}]},"parent_tool_use_id":null}`, resultLine("")),
 			1, "[info]", cue, nil},
 	}
 	for _, tc := range cases {
@@ -931,32 +945,32 @@ func TestStreamAnswerIsTheWholeLastMessage(t *testing.T) {
 		}
 		return append(lines, msgStop)
 	}
-	whole := func(id, text string) string {
-		return `{"type":"assistant","message":{"id":"` + id + `","content":[{"type":"text","text":` + quote(text) + `}]},"parent_tool_use_id":null}`
-	}
 	cases := []struct {
 		name          string
 		answer        []string // the lines after a first message with a tool call
 		final         []int
 		screen, reply string
 		said          []string
+		saidIn        int
 	}{
 		{"an empty result line", append(message(voice+screen), resultLine("")),
-			[]int{1}, "[failed] 2 tests", "", []string{"Two of the tests fail right now."}},
+			[]int{1}, "[failed] 2 tests", "", []string{"Two of the tests fail right now."}, 1},
 		{"voice and screen apart", append(message(voice, screen), resultLine(screen)),
-			[]int{1, 2}, "[failed] 2 tests", "", []string{"Two of the tests fail right now."}},
+			[]int{1, 2}, "[failed] 2 tests", "", []string{"Two of the tests fail right now."}, 1},
 		{"voice and screen apart, an empty result line", append(message(voice, "\n", screen), resultLine("")),
-			[]int{1, 3}, "[failed] 2 tests", "", []string{"Two of the tests fail right now."}},
+			[]int{1, 3}, "[failed] 2 tests", "", []string{"Two of the tests fail right now."}, 1},
 		{"a last word after both", append(message(voice+screen, "Let me know."), resultLine("Let me know.")),
-			[]int{1, 2}, "[failed] 2 tests", "Let me know.", []string{"Two of the tests fail right now."}},
+			[]int{1, 2}, "[failed] 2 tests", "Let me know.", []string{"Two of the tests fail right now."}, 1},
 		{"no voice", append(message(screen, "Let me know."), resultLine("Let me know.")),
-			[]int{1, 2}, "[failed] 2 tests", "Let me know.", []string{"2 tests."}},
-		{"with no stream events", []string{whole("m7", voice), whole("m7", screen), resultLine(screen)},
-			[]int{1, 2}, "[failed] 2 tests", "", []string{"Two of the tests fail right now."}},
-		{"two messages with no stream events", []string{whole("m7", "Early."), whole("m8", screen), resultLine(screen)},
-			[]int{2}, "[failed] 2 tests", "Early.", []string{"2 tests."}},
+			[]int{1, 2}, "[failed] 2 tests", "Let me know.", []string{"2 tests."}, 2},
+		{"with no stream events", []string{wholeMessage("m7", voice), wholeMessage("m7", screen), resultLine(screen)},
+			[]int{1, 2}, "[failed] 2 tests", "", []string{"Two of the tests fail right now."}, 1},
+		{"the screen comes only as a copy", append(message(voice), wholeMessage("m", screen), resultLine(screen)),
+			[]int{1, 2}, "[failed] 2 tests", "", []string{"Two of the tests fail right now."}, 1},
+		{"two messages with no stream events", []string{wholeMessage("m7", "Early."), wholeMessage("m8", screen), resultLine(screen)},
+			[]int{2}, "[failed] 2 tests", "Early.", []string{"2 tests."}, 2},
 		{"an empty result line after a tool call", append(append(message("Early."), msgStart, toolStart(0, "toolu_9", "Read"), blockStop(0), msgStop), resultLine("")),
-			[]int{2}, "[info]", "Early.", nil},
+			[]int{2}, "[info]", "Early.", nil, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -973,6 +987,9 @@ func TestStreamAnswerIsTheWholeLastMessage(t *testing.T) {
 			if said := c.said[1:]; len(said) != len(tc.said) || len(said) > 0 && said[0] != tc.said[0] {
 				t.Errorf("said %q", said)
 			}
+			if len(c.saidIn) > 1 && c.saidIn[1] != tc.saidIn {
+				t.Errorf("said in %v", c.saidIn)
+			}
 			if want := strings.Join(tc.said, " "); res.ScreenSpoken != want {
 				t.Errorf("screenSpoken %q", res.ScreenSpoken)
 			}
@@ -981,7 +998,7 @@ func TestStreamAnswerIsTheWholeLastMessage(t *testing.T) {
 }
 
 // The voice stops where the screen starts, also when a tag is missing. The
-// rest is streamed as screen text, after Claude's own screen.
+// rest is streamed as screen text, after Claude's own screen in that text.
 func TestStreamHardStop(t *testing.T) {
 	cases := []struct {
 		name, final      string
@@ -1012,9 +1029,16 @@ func TestStreamHardStop(t *testing.T) {
 			}
 		})
 	}
-	// In a follow-up the rest is text for the debug tab.
+	// A follow-up has no screen for a rest, so all of a long voice is spoken.
+	long := "This is sentence one. This is sentence two. This is sentence three. This is sentence four. This is sentence five. This is sentence six. This is sentence seven.\n- And a list item here"
+	p, c := parseTurn(true, append(messageLines("<spoken>"+long+"</spoken>", ""), resultLine("<spoken>"+long+"</spoken>"))...)
+	if res := p.finish(); len(c.said) != 8 || res.ScreenSpoken != strings.Join(c.said, " ") || res.Reply != "" {
+		t.Errorf("long follow-up: said %q, reply %q", c.said, res.Reply)
+	}
+	// Only a status or a tag stops it. The rest is then text for the debug tab,
+	// live in the order it came, after the turn with Claude's order.
 	final := "<spoken>One thing is left here.\n[done] It is built</spoken> More."
-	p, c := parseTurn(true, append(messageLines(final, ""), resultLine(final))...)
+	p, c = parseTurn(true, append(messageLines(final, ""), resultLine(final))...)
 	res := p.finish()
 	if want := "[done] It is built\n\nMore."; res.Reply != want || res.Screen != "" || c.screen("t_x_m0") != "" {
 		t.Errorf("follow-up: reply %q, screen %q", res.Reply, res.Screen)

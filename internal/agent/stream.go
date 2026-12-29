@@ -485,7 +485,8 @@ func (p *streamParser) startCopy(id string) {
 	if p.inMessage {
 		return // a block of the streamed message that had no events
 	}
-	if id == "" || id != p.copyID {
+	isPartOfLast := id != "" && (id == p.copyID || id == p.messageID)
+	if !isPartOfLast {
 		p.apiMsgs++
 	}
 	p.copyID = id

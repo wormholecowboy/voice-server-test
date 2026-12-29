@@ -28,19 +28,21 @@ func SplitReply(raw string, followUp bool) Answer {
 
 // newAnswer fills in what the parts of the final message lack. The rest of a
 // voice block that went on too long goes under Claude's screen. With no screen
-// block, a rest that starts with a status is the screen, one that lost its tag.
-// A follow-up has no screen: a screen block in its answer counts as other text.
+// block, a rest with a status is the screen, one that lost its tag. A follow-up
+// has no screen: a screen block in its answer counts as other text.
 func newAnswer(parts speech.Parts, followUp bool) Answer {
 	ans := Answer{
 		Spoken: strings.TrimSpace(parts.Spoken),
 		Screen: strings.TrimSpace(parts.Screen),
 		Other:  strings.TrimSpace(parts.Other),
 	}
-	rest := strings.TrimSpace(parts.Rest)
-	_, _, restIsScreen := StatusLine(rest)
+	rest, hasStatus := statusOnTop(strings.TrimSpace(parts.Rest))
 	ans.ScreenFallback = ans.Screen == "" && !followUp
-	if ans.Screen != "" || restIsScreen || followUp {
+	switch {
+	case ans.Screen != "" || followUp:
 		ans.Screen, rest = joinTexts(ans.Screen, rest), ""
+	case hasStatus:
+		ans.Screen, rest = joinTexts(rest, dropBlockTags(ans.Other)), ""
 	}
 	// The voice comes first: it must read Claude's own screen, never a built one.
 	if ans.Spoken == "" {
@@ -58,6 +60,18 @@ func newAnswer(parts speech.Parts, followUp bool) Answer {
 		ans.Spoken = strings.Join(ans.fallback, " ")
 	}
 	return ans
+}
+
+// statusOnTop moves the lines before the first Status line of text under the
+// rest of it. ok is false when text has no such line.
+func statusOnTop(text string) (moved string, ok bool) {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if _, _, isStatus := StatusLine(line); isStatus {
+			return joinTexts(strings.Join(lines[i:], "\n"), strings.Join(lines[:i], "\n")), true
+		}
+	}
+	return text, false
 }
 
 // StatusLine reads a screen's Status line, its first line that is not blank.
