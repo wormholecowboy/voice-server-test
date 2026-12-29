@@ -301,7 +301,7 @@ done
 - `ok` for each file is good.
 - `FAIL` is expected only for a turn that you stopped, or that ended with an error in the app. For any other `FAIL`, send Claude the file with that name and `.txt` after it. It holds the answer.
 - `PROBLEM` means that real Claude does something that the server does not expect. Send that line to Claude.
-- `LOOK` names a text that you must check. For a line break in the voice, or a part that the server moved to the screen: did you hear a missing pause or an early stop there? For a block that does not count: step 4c shows if its text is on the screen or only in the `Outside the blocks:` line.
+- `LOOK` names a text that you must check. For a line break in the voice, or a part that the server moved to the screen: did you hear a missing pause or an early stop there? For a tag in the voice: did you hear the tag, or text of the screen? For a block that does not count: step 4c shows if its text is on the screen or only in the `Outside the blocks:` line.
 
 ### 4e. Finish
 

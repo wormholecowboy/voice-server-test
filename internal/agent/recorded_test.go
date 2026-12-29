@@ -100,9 +100,8 @@ func recordedLines(recorded []byte, each func(number int, l streamLine)) {
 // review C1). A message that came with no stream events has nothing to compare.
 func idProblems(recorded []byte) []string {
 	var problems []string
-	streaming, isOpen, compared, hasResult := "", false, 0, false
+	streaming, isOpen, compared, isWhole := "", false, 0, false
 	recordedLines(recorded, func(number int, l streamLine) {
-		hasResult = hasResult || l.Type == "result"
 		var ev apiEvent
 		if json.Unmarshal(l.Event, &ev) == nil {
 			switch ev.Type {
@@ -124,7 +123,19 @@ func idProblems(recorded []byte) []string {
 			problems = append(problems, fmt.Sprintf("line %d: the copy of a message has the id %q, but %q was streaming", number, m.ID, streaming))
 		}
 	})
-	if compared == 0 && hasResult { // a turn that was stopped can end before the first copy
+	// A turn that was stopped or failed can end before the first copy. Its result
+	// line is an error.
+	for _, line := range strings.Split(string(recorded), "\n") {
+		var result struct {
+			Type    string `json:"type"`
+			Subtype string `json:"subtype"`
+			IsError bool   `json:"is_error"`
+		}
+		if json.Unmarshal([]byte(line), &result) == nil && result.Type == "result" {
+			isWhole = result.Subtype == "success" && !result.IsError
+		}
+	}
+	if compared == 0 && isWhole {
 		problems = append(problems, "no message with a copy: the ids could not be compared")
 	}
 	return problems
@@ -187,9 +198,11 @@ func TestRecordingChecks(t *testing.T) {
 		{"a subagent in between", strings.Replace(good, `{"type":"assistant"`, copyOf(`"toolu_9"`, "msg_9", "<spoken>a\nb</spoken>")+`{"type":"assistant"`, 1), "", ""},
 		{"a message with no stream events", good + copyOf("null", "msg_9", "<spoken>All is well.</spoken>"), "", ""},
 		{"stopped early", copyOf("null", "msg_9", "<spoken>All is well.</spoken>"), "", ""},
+		{"stopped early, with a result line", copyOf("null", "msg_9", "<spoken>All is well.</spoken>") + `{"type":"result","subtype":"error_during_execution"}`, "", ""},
+		{"a usage limit", copyOf("null", "msg_9", "Usage limit reached") + `{"type":"result","subtype":"success","is_error":true}`, "", ""},
 		{"a tag in the voice", good + copyOf("null", "msg_9", "<spoken>The names are on screen <screen> two tests fail.</spoken>"), "", "the voice has a tag in it"},
 		{"a tag in code in the voice", good + copyOf("null", "msg_9", "<spoken>The app reads `<screen>` as a tag.</spoken>"), "", ""},
-		{"nothing to compare", copyOf("null", "msg_9", "<spoken>All is well.</spoken>") + `{"type":"result"}`, "could not be compared", ""},
+		{"nothing to compare", copyOf("null", "msg_9", "<spoken>All is well.</spoken>") + `{"type":"result","subtype":"success"}`, "could not be compared", ""},
 		{"a line break", good + copyOf("null", "msg_9", "<spoken>\nTwo tests fail\nThe names are on screen.\n</spoken>"), "", `line break, listen for a missing pause: "Two tests fail\nThe`},
 		{"a second screen", good + copyOf("null", "msg_9", "<spoken>Two tests fail.</spoken><screen>[failed] 2 of 40</screen><screen>- a</screen>"), "", `does not count, look where the app shows this: "<screen>- a</screen>"`},
 		{"other text", good + copyOf("null", "msg_9", "Let me look."), "", ""},

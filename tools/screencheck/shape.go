@@ -48,9 +48,9 @@ func shapeOf(result agui.TurnResult) shape {
 	}
 	// Reply holds the text of earlier messages too. A <spoken> there does no harm
 	// to an answer that has both blocks, but the text of a second screen is lost.
-	reply := notATag.ReplaceAllString(result.Reply, "")
 	isHalf := !got.hasSpoken || !got.hasScreen
-	got.hasStrayTag = strings.Contains(reply, "<screen>") || isHalf && strings.Contains(reply, "<spoken>")
+	hasTag := strings.Contains(result.Reply, "<spoken>") || strings.Contains(result.Reply, "<screen>")
+	got.hasStrayTag = isHalf && hasTag || strings.Contains(notATag.ReplaceAllString(result.Reply, ""), "<screen>")
 	got.hasEndTag = strings.Contains(notATag.ReplaceAllString(result.Screen, ""), "</screen>")
 	_, _, got.hasStatus = agent.StatusLine(result.Screen)
 
@@ -70,7 +70,8 @@ func shapeOf(result agui.TurnResult) shape {
 		if mark := heading.FindString(line); mark != "" {
 			title := line[len(mark):]
 			see(title)
-			if inQuestion && handle.MatchString(title) { // "### Q1" is a part of "## Question"
+			if handle.MatchString(title) { // "### Q1" is a part of "## Question", or stands in its place
+				section = "question"
 				if strings.Contains(title, "?") {
 					got.questions++
 				}
@@ -143,7 +144,7 @@ var (
 	handle   = regexp.MustCompile(`^\W*Q\d`)
 	// notATag is a tag that the text only names: in code, or as a word of a
 	// sentence, as in "the app reads <screen> as a tag".
-	notATag = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`|[a-z] <(?:spoken|screen)> [a-z]")
+	notATag = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`|[\\s(\"'*]<(?:spoken|screen)>(?:[)\"'*.,;:!?]| [a-z])")
 )
 
 // proseLines are the lines of a screen outside its code blocks, with an empty
