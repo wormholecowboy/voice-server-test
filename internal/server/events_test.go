@@ -640,7 +640,8 @@ func TestStreamLoginAndCrossSite(t *testing.T) {
 	}
 }
 
-// recSpeaker writes a 24 kHz mono wav per call and records the texts.
+// recSpeaker writes a 24 kHz mono wav per call, with the text as its samples,
+// and records the texts.
 // delay holds the first call, as a busy Kokoro would.
 type recSpeaker struct {
 	mu     sync.Mutex
@@ -661,11 +662,21 @@ func (r *recSpeaker) Speak(_ context.Context, text, out string) (float64, error)
 	if r.rateOf != nil {
 		rate = r.rateOf(call)
 	}
-	return 0.1, writeWAV(out, rate, recBytes)
+	samples := make([]byte, 4800)
+	copy(samples, text)
+	return 0.1, writeSamples(out, rate, samples)
 }
 
-// recBytes is how many bytes of samples a clip of recSpeaker has.
-const recBytes = 4800
+// recSaid is the text of the clips in a wav that recSpeaker made or that is
+// joined from its clips.
+func recSaid(t *testing.T, e *env, name string) string {
+	t.Helper()
+	wav, err := audio.ReadWAV(filepath.Join(e.cfg.DataDir, "audio", name))
+	if err != nil {
+		t.Error(err)
+	}
+	return strings.Join(strings.FieldsFunc(string(wav.Data), func(r rune) bool { return r == 0 }), " ")
+}
 
 func (r *recSpeaker) calls() []string {
 	r.mu.Lock()
@@ -892,9 +903,14 @@ func TestPrepareCleansStaleSegments(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// A power loss left this joined file empty.
-	for n, data := range map[string]string{"t_20261212T121212_cafe.wav": "", "t_20261212T121212_cafe_0.wav": "clip"} {
-		if err := os.WriteFile(filepath.Join(dir, n), []byte(data), 0o600); err != nil {
+	// A power loss left one joined file empty and cut the other.
+	for i, id := range []string{"t_20261212T121212_cafe", "t_20261212T131313_dead"} {
+		for _, n := range []string{id + ".wav", id + "_0.wav"} {
+			if err := writeWAV(filepath.Join(dir, n), 24000, 2000); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Truncate(filepath.Join(dir, id+".wav"), int64(i)*1000); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -906,7 +922,7 @@ func TestPrepareCleansStaleSegments(t *testing.T) {
 	}
 	// Segments of a joined turn and a half-written file go. The Replay file stays, and
 	// so does a segment with no joined file (a failed join).
-	if strings.Join(names, " ") != "mine.tmp t_20261212T101010_abcd.wav t_20261212T101010_abcd_screen.wav t_20261212T111111_beef_0.wav t_20261212T121212_cafe.wav t_20261212T121212_cafe_0.wav" {
+	if strings.Join(names, " ") != "mine.tmp t_20261212T101010_abcd.wav t_20261212T101010_abcd_screen.wav t_20261212T111111_beef_0.wav t_20261212T121212_cafe.wav t_20261212T121212_cafe_0.wav t_20261212T131313_dead.wav t_20261212T131313_dead_0.wav" {
 		t.Errorf("left %v", names)
 	}
 }
@@ -1349,8 +1365,8 @@ func TestStreamScreenAudioCutShort(t *testing.T) {
 	if r.Segments != 2 || r.ScreenAudio == "" || r.ScreenAudio == r.Audio || !strings.HasPrefix(r.Note, "audio cut short") || strings.Contains(r.Note, "Replay") {
 		t.Fatalf("result %+v", r)
 	}
-	if wav, err := audio.ReadWAV(filepath.Join(e.cfg.DataDir, "audio", r.ScreenAudio)); err != nil || len(wav.Data) != recBytes {
-		t.Errorf("%s has %d bytes of samples, %v; want one clip", r.ScreenAudio, len(wav.Data), err)
+	if got := recSaid(t, e, r.ScreenAudio); got != "Two of forty tests fail." {
+		t.Errorf("%s says %q", r.ScreenAudio, got)
 	}
 }
 
@@ -1364,8 +1380,8 @@ func TestStreamScreenAudioOfTwoTexts(t *testing.T) {
 	if r.Segments != 3 || r.ScreenSpoken != "Two tests fail. The names are on screen." {
 		t.Fatalf("result %+v", r)
 	}
-	if wav, err := audio.ReadWAV(filepath.Join(e.cfg.DataDir, "audio", r.ScreenAudio)); err != nil || len(wav.Data) != 2*recBytes {
-		t.Errorf("%q has %d bytes of samples, %v; want two clips", r.ScreenAudio, len(wav.Data), err)
+	if got := recSaid(t, e, r.ScreenAudio); got != r.ScreenSpoken {
+		t.Errorf("%s says %q", r.ScreenAudio, got)
 	}
 }
 
@@ -1380,6 +1396,9 @@ func TestStreamScreenAudioNotWritten(t *testing.T) {
 	resp, _, err := e.s.runTurn(context.Background(), repo, turnInput{repo: repo.ID, text: "x", stream: true}, ts.id, ts, func() {})
 	if err != nil || resp.ScreenAudio != "" || resp.AudioURL != "/audio/"+ts.id+".wav" || resp.Note != "no audio for Replay" {
 		t.Errorf("answer %+v, %v", resp, err)
+	}
+	if evs, _ := turnlog.Recent(e.cfg.DataDir, repo.ID, 1); len(evs) != 1 || evs[0].Result == nil || evs[0].Result.Note != resp.Note || evs[0].Result.ScreenAudio != "" {
+		t.Errorf("log %+v", evs)
 	}
 }
 

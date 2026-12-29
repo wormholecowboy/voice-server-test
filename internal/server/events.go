@@ -502,9 +502,8 @@ func (q *ttsQueue) saveScreenAudio(finalTexts []int, turnAudio string) (string, 
 }
 
 // cleanSegments deletes segment wavs left by a server that stopped before
-// its turns left the registry, when the joined wav is there and can be read (a
-// power loss can leave it empty). At startup no turn is running, so none of
-// them is in use.
+// its turns left the registry, when the joined wav is there and whole. At
+// startup no turn is running, so none of them is in use.
 func cleanSegments(dir string) {
 	files, _ := filepath.Glob(filepath.Join(dir, "t_*_*.wav"))
 	for _, f := range files {
@@ -512,7 +511,7 @@ func cleanSegments(dir string) {
 		if m == nil {
 			continue
 		}
-		if _, err := audio.ReadWAV(filepath.Join(dir, m[1]+".wav")); err == nil {
+		if audio.IsWhole(filepath.Join(dir, m[1]+".wav")) {
 			os.Remove(f)
 		}
 	}

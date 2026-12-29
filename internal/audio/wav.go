@@ -48,6 +48,13 @@ func ReadWAV(path string) (WAV, error) {
 	return w, nil
 }
 
+// IsWhole reports whether path is a wav file that JoinWAV wrote to its end. A
+// power loss can leave it empty or cut.
+func IsWhole(path string) bool {
+	b, err := os.ReadFile(path)
+	return err == nil && len(b) > 8 && string(b[:4]) == "RIFF" && int64(binary.LittleEndian.Uint32(b[4:8]))+8 == int64(len(b))
+}
+
 // JoinWAV writes the samples of inputs, in order, as one wav at out. Every
 // input must have the same format (Kokoro writes 24 kHz mono 16-bit), so
 // their data chunks join under one header.
