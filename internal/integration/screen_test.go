@@ -429,9 +429,9 @@ func TestScreenAudio(t *testing.T) {
 // the screens stand lines of every other kind, more of them than of screens.
 func TestScreensQuery(t *testing.T) {
 	t.Parallel()
-	s := newServer(t, opts{repos: []string{"ernie", "second"}})
+	s := newServer(t, opts{repos: []string{"ernie", "second", "broken"}})
 	s.start()
-	write := func(repo string, events ...agui.Event) {
+	write := func(t *testing.T, repo string, events ...agui.Event) {
 		t.Helper()
 		for _, ev := range events {
 			if err := turnlog.Append(s.dataDir, repo, ev); err != nil {
@@ -443,17 +443,20 @@ func TestScreensQuery(t *testing.T) {
 		result.ClientID, result.SessionID = clientID, "sess-1"
 		return agui.Event{Type: agui.RunFinished, ThreadID: "ernie", RunID: turnlog.NewTurnID(), Result: &result}
 	}
-	failed := func(clientID string, followUp bool) agui.Event {
-		return agui.Event{Type: agui.RunError, Message: "claude: timed out", Code: "claude",
+	failed := func(clientID, stage string, followUp bool) agui.Event {
+		return agui.Event{Type: agui.RunError, Message: "it broke", Code: stage,
 			Metadata: &agui.ErrorMetadata{ThreadID: "ernie", RunID: turnlog.NewTurnID(), ClientID: clientID, FollowUp: followUp}}
 	}
-	notScreens := []agui.Event{
-		agui.NewSessionReset("ernie"),
-		ended("silent", agui.TurnResult{Reply: "I didn't catch that. Try again?", Note: agui.NoteNoSpeech + "; no audio: x"}),
-		ended("follow-up", agui.TurnResult{Spoken: "Port 8080.", FollowUp: true}),
-		failed("failed follow-up", true),
+	notScreens := func(repo string) []agui.Event {
+		return []agui.Event{
+			agui.NewSessionReset(repo),
+			ended("silent", agui.TurnResult{Reply: "I didn't catch that. Try again?", Note: agui.NoteNoSpeech + "; no audio: x"}),
+			ended("follow-up", agui.TurnResult{Spoken: "Port 8080.", FollowUp: true}),
+			failed("failed follow-up", "claude", true),
+		}
 	}
-	const screens = 60
+	others := []string{"error:failed follow-up", "finished:follow-up", "finished:silent", agui.Custom} // newest first
+	const screens, repeats = 60, 3                                                                     // the newest 50 screens stand in 650 lines, more than any query reads
 	var newestFirst []string
 	for i := range screens {
 		id := strconv.Itoa(i)
@@ -463,11 +466,15 @@ func TestScreensQuery(t *testing.T) {
 		}{
 			{"finished:" + id, ended(id, agui.TurnResult{Spoken: "Done.", Screen: "[done] It works"})},
 			{"finished:" + id, ended(id, agui.TurnResult{Reply: "An answer from before screens existed."})},
-			{"error:" + id, failed(id, false)},
+			{"finished:" + id, ended(id, agui.TurnResult{Spoken: "Done.", Screen: "[info]\nDone.", ScreenFallback: true, Note: "no audio: x"})},
+			{"error:" + id, failed(id, "claude", false)},
+			{"error:" + id, failed(id, "stt", false)},
 		}
 		kind := kinds[i%len(kinds)]
-		write("ernie", kind.ev)
-		write("ernie", notScreens...)
+		write(t, "ernie", kind.ev)
+		for range repeats {
+			write(t, "ernie", notScreens("ernie")...)
+		}
 		newestFirst = append([]string{kind.line}, newestFirst...)
 	}
 	query := func(t *testing.T, query string) []string {
@@ -492,18 +499,29 @@ func TestScreensQuery(t *testing.T) {
 		want(t, "repo=ernie&screens=1&n=3", newestFirst[:3])
 	})
 	s.run(t, "all lines", func(t *testing.T) {
-		others := []string{"error:failed follow-up", "finished:follow-up", "finished:silent", agui.Custom}
-		for _, params := range []string{"repo=ernie&n=5", "repo=ernie&n=5&screens=0"} {
-			want(t, params, append(others, newestFirst[0]))
+		for _, params := range []string{"repo=ernie&n=13", "repo=ernie&n=13&screens=0"} {
+			want(t, params, append(append(append(slices.Clone(others), others...), others...), newestFirst[0]))
 		}
-		if got := query(t, "repo=ernie&n=500"); len(got) != screens*(1+len(notScreens)) {
+		if got := query(t, "repo=ernie&n=900"); len(got) != 500 {
 			t.Errorf("%d lines", len(got))
 		}
 	})
 	s.run(t, "no screens", func(t *testing.T) {
 		want(t, "repo=second&screens=1", []string{})
-		write("second", notScreens...)
+		write(t, "second", notScreens("second")...)
 		want(t, "repo=second&screens=1", []string{})
+		want(t, "repo=second", others)
+	})
+	s.run(t, "log that cannot be read", func(t *testing.T) {
+		if err := os.Mkdir(turnlog.Path(s.dataDir, "broken"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, params := range []string{"repo=broken", "repo=broken&screens=1"} {
+			wantJSON(t, s.get("/api/history?"+params, nil), 500, `{"error":"cannot read the history","stage":""}`)
+		}
+		// A line that is too long hides only the lines after it.
+		write(t, "second", ended("too long", agui.TurnResult{Reply: strings.Repeat("x", 5<<20)}))
+		want(t, "repo=second", others)
 	})
 	s.run(t, "bad requests", func(t *testing.T) {
 		wantJSON(t, s.get("/api/history?repo=nope&screens=1", nil), 404, `{"error":"unknown repo","stage":""}`)
@@ -511,20 +529,27 @@ func TestScreensQuery(t *testing.T) {
 	})
 	// The lines above are made by hand. These come from real turns.
 	s.run(t, "real turns", func(t *testing.T) {
-		turn := func(clientID string, claude map[string]string, text string, memo []byte) {
+		turn := func(clientID string, claude map[string]string, text string, memo []byte, status int) {
 			t.Helper()
 			s.setClaude(claude)
 			fields := map[string]string{"repo": "ernie", "clientId": clientID}
 			if text != "" {
 				fields["text"] = text
 			}
-			s.postTurn("", fields, memo, nil)
+			if r := s.postTurn("", fields, memo, nil); r.status != status {
+				t.Errorf("%s: %d %s", clientID, r.status, r.body)
+			}
 		}
-		turn("answer", map[string]string{"RESULT_FILE": testdata("claude-stream-screen.jsonl")}, "Which port?", nil)
-		turn("broken", map[string]string{"MODE": "error"}, "Which port?", nil)
+		turn("answer", map[string]string{"RESULT_FILE": testdata("claude-stream-screen.jsonl")}, "Which port?", nil, 200)
+		turn("broken", map[string]string{"MODE": "error"}, "Which port?", nil, 502)
 		writeScript(t, filepath.Join(s.dir, "bin", "ffmpeg"), "FAKE_FFMPEG_MAX_VOLUME=-60.0 exec "+shQuote(testdata("bin", "ffmpeg"))+" \"$@\"\n")
-		turn("quiet", nil, "", memo)
+		turn("quiet", nil, "", memo, 200)
 		want(t, "repo=ernie&n=3", []string{"finished:quiet", "error:broken", "finished:answer"})
 		want(t, "repo=ernie&screens=1&n=3", []string{"error:broken", "finished:answer", newestFirst[0]})
+		var evs []agui.Event
+		json.Unmarshal(s.get("/api/history?repo=ernie&screens=1&n=2", nil).body, &evs)
+		if len(evs) != 2 || evs[1].Result == nil || !strings.HasPrefix(evs[1].Result.Screen, "[info] It listens on port 8080\n") {
+			t.Errorf("the lines have lost their screen: %+v", evs)
+		}
 	})
 }

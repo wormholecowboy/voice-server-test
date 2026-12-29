@@ -293,3 +293,13 @@ func TestPhase1UsageObjectStillLoads(t *testing.T) {
 		t.Errorf("recent = %d lines", len(got))
 	}
 }
+
+// The server never writes such lines, but a damaged log can hold them.
+func TestIsScreenOfDamagedLines(t *testing.T) {
+	if IsScreen(agui.Event{Type: agui.RunFinished}) {
+		t.Error("a finished turn with no result has nothing to show")
+	}
+	if !IsScreen(agui.Event{Type: agui.RunError, Message: "it broke"}) {
+		t.Error("a failed turn with no metadata still has its message")
+	}
+}
