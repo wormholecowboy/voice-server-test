@@ -102,10 +102,20 @@ func (r *Reply) Write(chunk string) Parts {
 // Close ends the message and returns what was still held back. An open
 // block ends here.
 func (r *Reply) Close() Parts {
+	r.voice.ended = true
+	parts := r.Write("")
+	return parts.Plus(r.closeHeld())
+}
+
+// closeHeld returns what no text can decide any more.
+func (r *Reply) closeHeld() Parts {
 	rest, state := r.held, r.state
 	r.held, r.state = "", inOther
 	switch state {
 	case inSpoken, inRest:
+		if !r.voice.started && startsStatus(strings.TrimLeft(rest, blank)) == voiceStops {
+			return Parts{}
+		}
 		// The message ends before it is clear that this opens the screen.
 		if after, opened := strings.CutPrefix(strings.TrimLeft(rest, blank), screenOpenTag); opened {
 			return Parts{Screen: after}
@@ -164,8 +174,8 @@ func (r *Reply) readSpoken(spoken *strings.Builder) bool {
 	return r.readBlock(spoken, func(text string) verdict { return r.voice.readVoice(text, r.FollowUp) })
 }
 
-// readRest reads on to the tag that ends the voice block. A </screen> in code
-// is text, as in a screen.
+// readRest reads on to the tag that ends the voice block. A </screen> in code,
+// or after a backtick with no pair on its line, is text.
 func (r *Reply) readRest(rest *strings.Builder) bool {
 	return r.readBlock(rest, func(text string) verdict {
 		inCode := r.code.inFence || r.code.inInline
@@ -210,12 +220,9 @@ func (r *Reply) readBlock(out *strings.Builder, at func(text string) verdict) bo
 			r.held, r.state = text, inRest
 			return true
 		case statusFirst:
-			_, after, _ := strings.Cut(text, "]")
-			if text[0] == '*' {
-				if len(after) < 2 && strings.HasPrefix("**", after) {
-					return false // the end of the bold token is still to come
-				}
-				after = strings.TrimPrefix(after, "**")
+			after, known := afterStatus(text)
+			if !known {
+				return false
 			}
 			r.held = after
 			continue

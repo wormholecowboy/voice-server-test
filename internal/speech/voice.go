@@ -27,16 +27,26 @@ type voicePlace struct {
 	newLine    bool // only blanks since a line break in the block
 	inLine     bool // something other than blanks stands on this line
 	inSentence bool // a sentence has started and is not over for sure
-	maybeOver  bool // its end mark and a blank came: the next word decides
-	wrapped    bool // the line before this one stopped inside a sentence
+	maybeOver  bool // its end mark and a blank came
+	shortened  bool // that mark can belong to "p.m." or "No.": the next word decides
+	wrapped    bool // the last line that is not blank stopped inside a sentence
+	inCode     bool // an odd number of backticks stands on this line
+	inQuote    bool // the same for "
+	ended      bool // the message is over: nothing comes after the text
 	word       string
 	sentences  int
 }
 
 func (v *voicePlace) next(b byte) {
 	if strings.IndexByte(blank, b) < 0 {
-		if v.maybeOver && !goesOn(b) {
+		if v.isOver(b) {
 			v.sentences++
+		}
+		switch b {
+		case '`':
+			v.inCode = !v.inCode
+		case '"':
+			v.inQuote = !v.inQuote
 		}
 		v.started, v.newLine, v.inLine = true, false, true
 		v.inSentence, v.maybeOver = true, false
@@ -46,25 +56,36 @@ func (v *voicePlace) next(b byte) {
 		return
 	}
 	if v.word != "" {
-		v.maybeOver = endsSentence(v.word)
+		v.maybeOver, v.shortened = endsSentence(v.word), isShortened(v.word)
 		v.wrapped = !v.maybeOver && !strings.HasSuffix(v.word, ":")
 	}
 	v.word = ""
 	if b != '\n' {
 		return
 	}
-	if v.inSentence {
+	isBlankLine := !v.inLine
+	if v.inSentence && !v.wrapped || isBlankLine && v.wrapped {
 		v.sentences++
 	}
-	if !v.inLine {
-		v.wrapped = false // a blank line
+	if isBlankLine {
+		v.wrapped = false
 	}
 	v.newLine, v.inLine, v.inSentence, v.maybeOver = true, false, false, false
+	v.inCode, v.inQuote = false, false
 }
 
-// goesOn reports whether a word that starts with b goes on with the sentence
-// before it, so that "9 p.m. in" and "No. 3" hold no sentence end.
-func goesOn(b byte) bool { return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' }
+// isOver reports whether a sentence ended before the word that starts with b.
+// None did in "9 p.m. in" and "No. 3".
+func (v *voicePlace) isOver(b byte) bool {
+	goesOn := b >= 'a' && b <= 'z' || b >= '0' && b <= '9'
+	return v.maybeOver && !(v.shortened && goesOn)
+}
+
+// isShortened reports whether the dot at the end of a word can be a part of it.
+func isShortened(word string) bool {
+	stem, hasDot := strings.CutSuffix(word, ".")
+	return hasDot && (stem == "No" || strings.Contains(stem, "."))
+}
 
 // endsSentence reports whether a word with a blank after it ends a sentence,
 // by the rules of Splitter.
@@ -98,7 +119,7 @@ func (v *voicePlace) readVoice(text string, followUp bool) verdict {
 		return found
 	}
 	sentences, isStart := v.sentences, !v.inSentence
-	if v.maybeOver && !goesOn(text[0]) {
+	if v.isOver(text[0]) {
 		sentences, isStart = sentences+1, true
 	}
 	if isStart && sentences >= maxVoiceSentences && !followUp {
@@ -138,13 +159,16 @@ func (v *voicePlace) readTag(text string) verdict {
 	return voiceText
 }
 
-// namesTag decides on a <screen> in a line of the voice by the text after it.
-// It opens the screen before a line break, a status, a Markdown block, and a
-// word that starts like a sentence: one that touches the tag, or one after a
-// blank when no sentence is open before the tag. Anything else means that the
-// sentence names the tag, as in "the app reads <screen> as a tag" or
-// "<screen>/<spoken>".
+// namesTag decides on a <screen> in a line of the voice by the text around it.
+// The sentence names the tag when the tag stands inside code or quotes, or when
+// the sentence goes on after it, as in "the app reads <screen> as a tag". A line
+// break or a status after the tag opens the screen. So does a text that starts
+// like a sentence or a Markdown block, but a blank before it counts only when
+// no sentence is open.
 func (v *voicePlace) namesTag(after string) verdict {
+	if found := v.inMarks(after); found != screenOpens {
+		return found
+	}
 	text := strings.TrimLeft(after, " \t")
 	if text == "" {
 		return needMore
@@ -152,33 +176,52 @@ func (v *voicePlace) namesTag(after string) verdict {
 	if text[0] == '\n' || text[0] == '\r' {
 		return screenOpens
 	}
-	for _, found := range []verdict{startsStatus(text), startsBlock(text, false)} {
-		if found == voiceStops {
-			return screenOpens
-		}
-		if found == needMore {
-			return needMore
-		}
+	found, touches := startsStatus(text), len(text) == len(after)
+	isStart := !v.inSentence || v.maybeOver || endsSentence(v.word)
+	if found == voiceText && (touches || isStart) {
+		found = startsBlock(text, false)
 	}
-	touches := len(text) == len(after)
-	if !touches && v.inSentence && !v.maybeOver {
-		return voiceText
-	}
-	if text[0] == '`' || text[0] == '"' {
-		// The mark after a named tag has its pair before the tag.
-		if strings.HasSuffix(v.word, text[:1]) {
-			return voiceText
-		}
+	if found == voiceStops {
 		return screenOpens
+	}
+	if found == needMore {
+		return needMore
+	}
+	if !touches && !isStart {
+		return voiceText
 	}
 	if !utf8.FullRuneInString(text) {
 		return needMore
 	}
 	first, _ := utf8.DecodeRuneInString(text)
-	if unicode.IsUpper(first) || unicode.IsDigit(first) || first == '✓' || first == '✗' {
+	if touches && isStart {
+		if strings.ContainsRune(joiners, first) {
+			return voiceText
+		}
+		return screenOpens
+	}
+	if unicode.IsUpper(first) || unicode.IsDigit(first) || strings.ContainsRune("✓✗`\"", first) {
 		return screenOpens
 	}
 	return voiceText
+}
+
+// joiners join a word to the tag before it, or end the sentence after it.
+const joiners = ".,;:!?)]}/-<'’”"
+
+// inMarks returns voiceText when a tag with this text after it stands inside
+// code or quotes: a mark is open before the tag, and its pair comes on the same
+// line. It returns screenOpens when it does not.
+func (v *voicePlace) inMarks(after string) verdict {
+	line, _, lineEnds := strings.Cut(after, "\n")
+	line, _, blockEnds := strings.Cut(line, spokenCloseTag)
+	if v.inCode && strings.Contains(line, "`") || v.inQuote && strings.Contains(line, `"`) {
+		return voiceText
+	}
+	if (v.inCode || v.inQuote) && !lineEnds && !blockEnds && !v.ended {
+		return needMore
+	}
+	return screenOpens
 }
 
 // startsWithOne returns voiceStops when text starts with one of marks, and
@@ -203,6 +246,32 @@ func startsStatus(text string) verdict {
 		return needMore
 	}
 	return startsWithOne(token, StatusTokens)
+}
+
+// afterStatus takes the status token at the start of text away, with a colon
+// after it and with its bold marks. known is false when the next chunk decides.
+func afterStatus(text string) (rest string, known bool) {
+	_, rest, _ = strings.Cut(text, "]")
+	if rest == "" {
+		return "", false
+	}
+	rest = strings.TrimPrefix(rest, ":")
+	isBold := text[0] == '*'
+	if !isBold {
+		return rest, true
+	}
+	if len(rest) < len("**") && strings.HasPrefix("**", rest) {
+		return "", false
+	}
+	if rest, isClosed := strings.CutPrefix(rest, "**"); isClosed {
+		return strings.TrimPrefix(rest, ":"), rest != ""
+	}
+	// The bold text goes on after the token.
+	rest = strings.TrimLeft(rest, " \t")
+	if rest == "" {
+		return "", false
+	}
+	return "**" + rest, true
 }
 
 // startsBlock returns voiceStops when text, at the start of a line, starts a

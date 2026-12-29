@@ -36,13 +36,14 @@ func newAnswer(parts speech.Parts, followUp bool) Answer {
 		Screen: strings.TrimSpace(parts.Screen),
 		Other:  strings.TrimSpace(parts.Other),
 	}
-	rest, hasStatus := statusOnTop(strings.TrimSpace(parts.Rest))
+	rest := strings.TrimSpace(parts.Rest)
+	restScreen, hasStatus := statusOnTop(rest)
 	ans.ScreenFallback = ans.Screen == "" && !followUp
 	switch {
 	case ans.Screen != "" || followUp:
 		ans.Screen, rest = joinTexts(ans.Screen, rest), ""
 	case hasStatus:
-		ans.Screen, rest = joinTexts(rest, dropBlockTags(ans.Other)), ""
+		ans.Screen, rest = joinTexts(restScreen, dropBlockTags(ans.Other)), ""
 	}
 	// The voice comes first: it must read Claude's own screen, never a built one.
 	if ans.Spoken == "" {
@@ -63,11 +64,15 @@ func newAnswer(parts speech.Parts, followUp bool) Answer {
 }
 
 // statusOnTop moves the lines before the first Status line of text under the
-// rest of it. ok is false when text has no such line.
+// rest of it. ok is false when text has no such line outside a code fence.
 func statusOnTop(text string) (moved string, ok bool) {
 	lines := strings.Split(text, "\n")
+	inFence := false
 	for i, line := range lines {
-		if _, _, isStatus := StatusLine(line); isStatus {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			inFence = !inFence
+		}
+		if _, _, isStatus := StatusLine(line); isStatus && !inFence {
 			return joinTexts(strings.Join(lines[i:], "\n"), strings.Join(lines[:i], "\n")), true
 		}
 	}

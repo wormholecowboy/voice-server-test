@@ -548,11 +548,11 @@
     "other": ""
   },
   {
-    "name": "a line break ends a sentence too, a blank line does not count",
-    "raw": "<spoken>One\nTwo\n\nThree.\nFour\nFive\nSix\nSeven</spoken>",
-    "spoken": "One\nTwo\n\nThree.\nFour\nFive\nSix\n",
+    "name": "a line break ends no sentence, a blank line does",
+    "raw": "<spoken>One\nTwo\n\nThree.\nFour\nfour\nFive.\nSix:\nSeven.\nEight.\nNine.</spoken>",
+    "spoken": "One\nTwo\n\nThree.\nFour\nfour\nFive.\nSix:\nSeven.\nEight.\n",
     "screen": "",
-    "rest": "Seven",
+    "rest": "Nine.",
     "other": ""
   },
   {
@@ -796,5 +796,232 @@
     "screen": "[info] Run",
     "rest": "```\ngo test\n",
     "other": "More."
+  },
+  {
+    "name": "a screen tag in code or quotes with more words",
+    "raw": "<spoken>Run `grep <screen>` or `<screen>[done] Built</screen>` to find it. It says \"no <screen>\" in the log. A \"<screen> Status\" line.</spoken><screen>[done] ok</screen>",
+    "spoken": "Run `grep <screen>` or `<screen>[done] Built</screen>` to find it. It says \"no <screen>\" in the log. A \"<screen> Status\" line.",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "a screen tag before a dash in an open sentence",
+    "raw": "<spoken>I dropped the <screen> - it was not needed.</spoken><screen>[done] ok</screen>",
+    "spoken": "I dropped the <screen> - it was not needed.",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "a stray quote before a real screen",
+    "raw": "<spoken>The 5\" pipe fails. <screen>[failed] 1</screen>",
+    "spoken": "The 5\" pipe fails. ",
+    "screen": "[failed] 1",
+    "other": ""
+  },
+  {
+    "name": "a stray backtick before a real screen, then a line break",
+    "raw": "<spoken>A ` b fails. <screen>[failed] 1\n- `x`</screen>",
+    "spoken": "A ` b fails. ",
+    "screen": "[failed] 1\n- `x`",
+    "other": ""
+  },
+  {
+    "name": "a stray quote before a tag that is named",
+    "raw": "<spoken>The 5\" <screen> fails.</spoken><screen>[done] ok</screen>",
+    "spoken": "The 5\" <screen> fails.",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with bold text",
+    "raw": "<spoken>Two fail. <screen>**Result:** a.go fails. b.go too.</screen>",
+    "spoken": "Two fail. ",
+    "screen": "**Result:** a.go fails. b.go too.",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with an emoji",
+    "raw": "<spoken>Two fail.<screen>✅ all good</screen>",
+    "spoken": "Two fail.",
+    "screen": "✅ all good",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with a small letter",
+    "raw": "<spoken>Two fail.<screen>all good</screen>",
+    "spoken": "Two fail.",
+    "screen": "all good",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with a bracket",
+    "raw": "<spoken>Two fail. <screen>(none)</screen>",
+    "spoken": "Two fail. ",
+    "screen": "(none)",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with a link",
+    "raw": "<spoken>Two fail. <screen>[a.go](x) is new</screen>",
+    "spoken": "Two fail. ",
+    "screen": "[a.go](x) is new",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with a quote",
+    "raw": "<spoken>Done. <screen>\"Fix\" it</screen>",
+    "spoken": "Done. ",
+    "screen": "\"Fix\" it",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with code and touches the end mark",
+    "raw": "<spoken>Done.<screen>`a.go` fails</screen>",
+    "spoken": "Done.",
+    "screen": "`a.go` fails",
+    "other": ""
+  },
+  {
+    "name": "a screen with a blank before its text and no voice",
+    "raw": "<spoken><screen> All good</screen>",
+    "spoken": "",
+    "screen": " All good",
+    "other": ""
+  },
+  {
+    "name": "a screen with a list and a blank before it",
+    "raw": "<spoken>Two fail. <screen> - one</screen>",
+    "spoken": "Two fail. ",
+    "screen": " - one",
+    "other": ""
+  },
+  {
+    "name": "dots that end no sentence do not count after the fifth sentence",
+    "raw": "<spoken>One. Two. Three. Four. Five. It runs at 9 p.m. on Monday.</spoken><screen>[done] ok</screen>",
+    "spoken": "One. Two. Three. Four. Five. It runs at 9 p.m. on Monday.",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "sentences that start with a digit or a small letter count",
+    "raw": "<spoken>One. 2 fail. main.go is fixed. Four! five? Six. 7 fail.</spoken>",
+    "spoken": "One. 2 fail. main.go is fixed. Four! five? Six. ",
+    "screen": "",
+    "rest": "7 fail.",
+    "other": ""
+  },
+  {
+    "name": "a voice with wrapped lines",
+    "raw": "<spoken>I moved the parser to its own file\nso that the server and the tests\ncan share it. The old one\nis gone. The tests pass, but\nI did not run the app\non the phone, because it\nneeds a new build, and that\ntakes a while.</spoken><screen>[done] ok</screen>",
+    "spoken": "I moved the parser to its own file\nso that the server and the tests\ncan share it. The old one\nis gone. The tests pass, but\nI did not run the app\non the phone, because it\nneeds a new build, and that\ntakes a while.",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "a year at the start of a line",
+    "raw": "<spoken>One.\n2024. x</spoken><screen>[done] ok</screen>",
+    "spoken": "One.\n2024. x",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "a screen end in a fence after the hard stop",
+    "raw": "<spoken>Run:\n```\necho </screen>\n```\n<screen>[info] Run</screen>",
+    "spoken": "Run:\n",
+    "screen": "[info] Run",
+    "rest": "```\necho </screen>\n```\n",
+    "other": ""
+  },
+  {
+    "name": "two blanks before a status",
+    "raw": "<spoken>Two fail.  [failed] 2 tests</spoken>",
+    "spoken": "Two fail.  ",
+    "screen": "",
+    "rest": "[failed] 2 tests",
+    "other": ""
+  },
+  {
+    "name": "a status at the start with a colon",
+    "raw": "<spoken>[done]: Built it.</spoken>",
+    "spoken": " Built it.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a status in bold at the start with a colon in it",
+    "raw": "<spoken>**[done]:** Built it.</spoken>",
+    "spoken": " Built it.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a status in bold at the start with a colon after it",
+    "raw": "<spoken>**[done]**: Built it.</spoken>",
+    "spoken": " Built it.",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a whole line in bold at the start with a status",
+    "raw": "<spoken>**[done] Built it.**</spoken>",
+    "spoken": "**Built it.**",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "only a status in an open voice",
+    "raw": "<spoken>**[done]**",
+    "spoken": "",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with a tag mark, after no end mark",
+    "raw": "<spoken>Two fail<screen>✗ one</screen>",
+    "spoken": "Two fail",
+    "screen": "✗ one",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with a tag mark and a blank before it",
+    "raw": "<spoken>Two fail. <screen> ✓ one</screen>",
+    "spoken": "Two fail. ",
+    "screen": " ✓ one",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with code and a blank before it",
+    "raw": "<spoken>Done. <screen> `a.go` fails</screen>",
+    "spoken": "Done. ",
+    "screen": " `a.go` fails",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with a quote and a blank before it",
+    "raw": "<spoken>Done. <screen> \"Fix\" it</screen>",
+    "spoken": "Done. ",
+    "screen": " \"Fix\" it",
+    "other": ""
+  },
+  {
+    "name": "a stray quote on an earlier line does not reach the tag",
+    "raw": "<spoken>A 5\" pipe\nfails. <screen>[failed] \"x\"</screen>",
+    "spoken": "A 5\" pipe\nfails. ",
+    "screen": "[failed] \"x\"",
+    "other": ""
+  },
+  {
+    "name": "a quote after the end tag of the voice is no pair",
+    "raw": "<spoken>A 5\" pipe fails. <screen>[failed] 1</spoken> \"x\"",
+    "spoken": "A 5\" pipe fails. ",
+    "screen": "[failed] 1</spoken> \"x\"",
+    "other": ""
+  },
+  {
+    "name": "a voice that starts with the name of the tag",
+    "raw": "<spoken><screen>/<spoken> are the tags.</spoken>",
+    "spoken": "<screen>/<spoken> are the tags.",
+    "screen": "",
+    "other": ""
   }
 ]
