@@ -1247,5 +1247,40 @@
     "spoken": "\r\nBuilt it.",
     "screen": "",
     "other": ""
+  },
+  {
+    "name": "a voice made of lines with claim tags",
+    "raw": "<spoken>✓ Built it.\n✗ The tests fail.\nYou must fix them first.</spoken><screen>[done] ok</screen>",
+    "spoken": "✓ Built it.\n✗ The tests fail.\nYou must fix them first.",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "a voice that begins with ✗",
+    "raw": "<spoken>✗ The tests fail.</spoken><screen>[done] ok</screen>",
+    "spoken": "✗ The tests fail.",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "a stray backtick before a real screen with code",
+    "raw": "<spoken>The ` key is broken. <screen>[failed] `kbd.go` does not build\n\n## Facts\n- a</screen>",
+    "spoken": "The ` key is broken. ",
+    "screen": "[failed] `kbd.go` does not build\n\n## Facts\n- a",
+    "other": ""
+  },
+  {
+    "name": "two tags in two backticks each",
+    "raw": "<spoken>The ``<spoken>``/``<screen>`` pair is gone.</spoken><screen>[done] ok</screen>",
+    "spoken": "The ``<spoken>``/``<screen>`` pair is gone.",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "a tag in quotes after an equals sign and a stray quote",
+    "raw": "<spoken>The 5\" pipe sets tag=\"<screen>\" now.</spoken><screen>[done] ok</screen>",
+    "spoken": "The 5\" pipe sets tag=\"<screen>\" now.",
+    "screen": "[done] ok",
+    "other": ""
   }
 ]

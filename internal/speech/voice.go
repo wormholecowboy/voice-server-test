@@ -25,14 +25,15 @@ var StatusTokens = []string{"[done]", "[needs-you]", "[failed]", "[info]"}
 // blockMarks start a Markdown block with no space needed after them.
 var blockMarks = []string{"|", "```", "•"}
 
-// factMarks start a line of the screen too, but a voice can begin with one:
-// "✓ Built it."
+// factMarks start a line of the screen too. But a voice can begin with one, as
+// in "✓ Built it.", and then its other lines can too.
 var factMarks = []string{"✓", "✗"}
 
 // voicePlace follows a voice block, byte by byte: the line, the sentence and
 // how many sentences are over. The zero value is the start of a block.
 type voicePlace struct {
 	started    bool // something other than blanks has come
+	factFirst  bool // the first text was one of factMarks
 	newLine    bool // only blanks since a line break in the block
 	inLine     bool // something other than blanks stands on this line
 	inSentence bool // a sentence has started and is not over for sure
@@ -150,10 +151,12 @@ func (v *voicePlace) readVoice(text string, followUp bool) verdict {
 	if v.inLine || followUp {
 		return voiceText
 	}
-	if v.started {
-		if found := startsWithOne(text, factMarks); found != voiceText {
-			return found
-		}
+	found := startsWithOne(text, factMarks)
+	if found == voiceStops && !v.started {
+		v.factFirst = true
+	}
+	if found == needMore || found == voiceStops && !v.factFirst {
+		return found
 	}
 	return startsBlock(text, v.wrapped)
 }
@@ -229,16 +232,18 @@ const joiners = ".,;:!?…)]}/-<'’”"
 
 // inMarks returns voiceText when a tag with this text after it stands inside
 // code or quotes: the marks touch it on both sides, or a mark is open before it
-// in the same sentence and its pair comes on the same line. It returns
-// screenOpens when the tag does not.
+// and its pair comes on the same line. After a sentence end, only a backtick
+// counts as open, and only when no status follows the tag. It returns
+// screenOpens when the tag does not stand in such marks.
 func (v *voicePlace) inMarks(after string, isStart bool) verdict {
 	for _, mark := range []string{"`", `"`} {
-		opensHere := strings.HasSuffix(v.word, mark) && strings.Trim(v.word, "`\"([*_“‘'") == ""
-		if opensHere && strings.HasPrefix(after, mark) {
+		beforeMark := strings.TrimRight(v.word, mark)
+		if len(beforeMark) < len(v.word) && opensAfter(beforeMark) && strings.HasPrefix(after, mark) {
 			return voiceText
 		}
 	}
-	if isStart && !v.inCode {
+	hasStatus := startsStatus(strings.TrimLeft(after, " \t")) == voiceStops
+	if isStart && (!v.inCode || hasStatus) {
 		return screenOpens // an open " is more often a stray one, as in 5"
 	}
 	line, _, lineEnds := strings.Cut(after, "\n")
@@ -250,6 +255,13 @@ func (v *voicePlace) inMarks(after string, isStart bool) verdict {
 		return needMore
 	}
 	return screenOpens
+}
+
+// opensAfter reports whether a backtick or quote opens after this part of a
+// word. After a letter or an end mark it closes, as in "I ran `make`".
+func opensAfter(beforeMark string) bool {
+	last, _ := utf8.DecodeLastRuneInString(beforeMark)
+	return beforeMark == "" || strings.ContainsRune("`\"([{<*_“‘'/=—", last)
 }
 
 // startsWithOne returns voiceStops when text starts with one of marks, and

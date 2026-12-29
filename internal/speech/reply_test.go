@@ -78,6 +78,17 @@ func TestReplyTagAtASentenceStart(t *testing.T) {
 	}
 }
 
+// Quotes that open at the tag stay spoken, also after a finished sentence.
+func TestReplyTagInQuotesAfterAMark(t *testing.T) {
+	for _, before := range []string{"", "`", `"`, "(", "[", "{", "<", "*", "_", "“", "‘", "'", "/", "=", "—"} {
+		voice := `A 5" pipe is done. ` + before + `"<screen>" is a tag.`
+		want := Parts{Spoken: voice, Screen: "[done] ok"}
+		if got := SplitReply("<spoken>"+voice+"</spoken>\n<screen>[done] ok</screen>", false); got != want {
+			t.Errorf("%s\n got  %q\n want %q", before, got, want)
+		}
+	}
+}
+
 // Each write gives out everything that can no longer become a tag, so the
 // voice starts early and the screen fills line by line.
 func TestReplyReleasesAtOnce(t *testing.T) {

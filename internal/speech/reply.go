@@ -58,7 +58,8 @@ const (
 //     voice read the screen (D2 of the two-channels plan). It ends at </spoken>
 //     and at <screen>, but not at a <screen> that is a word of the sentence
 //     (namesTag). It also ends before a status token where a sentence can start,
-//     before a heading, list, table or code block, and after maxVoiceSentences.
+//     before a heading, list, table, code block or fact (factMarks), and after
+//     maxVoiceSentences or maxVoiceLines.
 //     What still stands in the block after such a stop is Rest. A status token
 //     before any voice text is left out, and the voice goes on.
 //   - The screen ends at the first </screen> outside code (screenEnd), or at

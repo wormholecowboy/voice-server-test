@@ -56,3 +56,54 @@ The first form of the B1 fix compared only the words. The integration test `Test
 | T4-T12, U1-U9, V1-V7 | low, nit | Missing cases: fallback voice through the server, follow-ups, blank blocks, cut arguments, retries, tables, punctuation. | Fixed |
 
 The reviews ran about 260 wrong versions of the code. The ones that the tests did not catch gave the test findings above, or change nothing that a user can see.
+
+## Review of the hard stop (2026-12-29)
+
+Reviewed: `5e8fc69` (the hard stop and the whole last message). Fixes: `bf98b83`, `b7f1c5b`, `fbd3fc6`, `c25a8a0` and the commit that adds this section. Each round ran in a new subagent, one app pass and one test pass with `/code-review high`.
+
+| Round | Counts |
+|---|---|
+| app R6 | 0C/0H/1M 10L/4N |
+| tests R5 | 0C/0H/0M 9L/1N |
+| app R7 (fix review) | 0C/0H/3M 6L/1N |
+| tests R6 (fix review) | 0C/0H/0M 7L/1N |
+| app R8 (fix review 2) | 0C/0H/1M 8L/1N |
+| tests R7 (fix review 2) | 0C/0H/0M 6L/2N |
+| app R9 (fix review 3) | 0C/0H/1M 4L/3N |
+| tests R8 (fix review 3) | 0C/0H/0M 6L/3N |
+| app R10 (fix review 4) | 0C/0H/0M 4L/1N |
+| tests R9 (fix review 4) | 0C/0H/0M 2L/1N |
+
+No finding is a security concern. The fixes after the last round are small. Their tests pass, and no further round checked them. No normal reply of 1 to 3 sentences was cut: the reviews tried about 246,000 of them. Millions of random replies gave the same result in one piece and in small chunks.
+
+| Round | Severity | Problem | Result |
+|---|---|---|---|
+| R6 | medium | A tag that is named next to `/`, `*` or a letter ended the voice. | Fixed |
+| R6 | low | A status as the first word threw the whole voice away. | Fixed: only the token is left out |
+| R6 | low | "9 p.m. in", "No. 3" and a wrapped line that starts with a number ended the voice too early. | Fixed |
+| R6 | low, nit | `</screen>` in code, text after the voice block, a bold status, the `•` list mark. | Fixed |
+| R7 | medium | A tag in code or quotes with more words in them ended the voice. | Fixed |
+| R7 | medium | After a forgotten `</spoken>`, a screen that starts with bold text, an emoji or a small letter was read aloud. | Fixed when no blank stands after the tag |
+| R7 | medium | A status in a code fence cut the fence in two. | Fixed |
+| R7 | low | A voice with wrapped lines ended after six lines. | Fixed: a line break ends no sentence |
+| R8 | medium | After that fix, a voice of plain lines had no limit. | Fixed: ✓ and ✗ facts and the twelfth line stop it |
+| R8 | low | A stray `"` or backtick before the tag. | Fixed |
+| R9 | medium | A voice that begins with ✓ was not spoken. | Fixed |
+| R9 | low | A tag in code after the end of a sentence in that code; a screen that starts with code right after code. | Fixed |
+| R10 | low | A voice made of ✓ and ✗ lines said only the first line. | Fixed: a voice that begins with a claim tag can have more of them |
+| R10 | low | Rare mixes of a stray mark and a tag in code or quotes. | Fixed |
+
+Left, all rare. No text is lost in them:
+
+- `"Continue?" prompt`, `Dec. 29` and `J. R. Smith` count as sentence ends. This matters only near the sixth sentence.
+- `Done. <screen> **Result:**` after a forgotten `</spoken>` is read aloud, because a blank and no status follow the tag.
+- A code fence that never closes hides a status after it. The screen then starts with `[info]`.
+- When the voice starts with `[failed]` and Claude sends no screen, the built screen says `[info]` (D4).
+- The live view can show the rest before a screen that comes in a second text. `result.screen` puts them in order at the end.
+- The first list line of the rest loses its indent.
+- A tag in quotes after the end of a sentence in them (`"Done. <screen>"`) opens the screen.
+- A table, heading or fence on the same line as a first `[done]` is spoken.
+- The twelve-line limit can cut a sentence with that many wrapped lines.
+- `The 5" pipe fails now <screen>[failed] "x"`: with no end mark, a stray quote before the tag and quotes after it, the first screen line is read aloud.
+- A ✓ in the voice goes to Kokoro as it is. Check at Gate A what it says.
+- A fence on one line counts as a fence for `</screen>` (R19a), but not for the status line.

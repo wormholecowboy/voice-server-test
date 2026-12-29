@@ -1,7 +1,7 @@
 # Two-Channels Implementation Plan: Voice and Screen, Add a Repo, Debug Tab, Replay, Follow-up
 
 **PRD Reference:** `../prd-two-channels.md` (R1-R47, G1-G8)
-**Status:** Written 2026-12-26 and reviewed the same day (`../reviews/two-channels-plan-review.md`, T1-T24, U1-U8, W1-W2, X1-X3 and Y1-Y3). Tasks 1 and 2 are built and code reviewed (2026-12-27, `../reviews/two-channels-tasks-1-2-code-review.md`). Gate 0 passed on 2026-12-27 with real Claude 2.1.352 on the laptop (`../benchmarks/two-channels-device.md`): Task 3 uses only `--system-prompt-snapshot off`. Task 3 is built and code reviewed (2026-12-27, `../reviews/two-channels-task-3-code-review.md`). Task 4 is built and code reviewed (2026-12-28, `../reviews/two-channels-task-4-code-review.md`; the hard stop of D2 was added on 2026-12-29). No tag shows any more, but do not use this build for real turns: the log does not keep the screen before Task 5, and the app does not show it before stage B. The "before" timing runs on the mini are open and do not block Task 3. Brian decided Q1-Q7 (below). No question is open. Changed after the review, on 2026-12-27 (Brian: "Disable follow-up on older screens."): Task 13 is smaller, see R44 in the PRD and D15.
+**Status:** Written 2026-12-26 and reviewed the same day (`../reviews/two-channels-plan-review.md`, T1-T24, U1-U8, W1-W2, X1-X3 and Y1-Y3). Tasks 1 and 2 are built and code reviewed (2026-12-27, `../reviews/two-channels-tasks-1-2-code-review.md`). Gate 0 passed on 2026-12-27 with real Claude 2.1.352 on the laptop (`../benchmarks/two-channels-device.md`): Task 3 uses only `--system-prompt-snapshot off`. Task 3 is built and code reviewed (2026-12-27, `../reviews/two-channels-task-3-code-review.md`). Task 4 is built and code reviewed (2026-12-28, `../reviews/two-channels-task-4-code-review.md`; the hard stop of D2 was added and reviewed on 2026-12-29). No tag shows any more, but do not use this build for real turns: the log does not keep the screen before Task 5, and the app does not show it before stage B. The "before" timing runs on the mini are open and do not block Task 3. Brian decided Q1-Q7 (below). No question is open. Changed after the review, on 2026-12-27 (Brian: "Disable follow-up on older screens."): Task 13 is smaller, see R44 in the PRD and D15.
 **Base:** `main` at `b0757c8`. All Go, web and integration tests pass there (checked 2026-12-26, Linux, fake tools).
 
 ## Overview
@@ -121,12 +121,12 @@ The PRD leaves these open. Each has a default here, and Brian can change any of 
 
 - **D1 (events):** Screen text streams as `CUSTOM voice.screen` with `{messageId, delta}`. R20a allows this. The app then does not track two open text messages, and an old open page ignores the event.
 - **D2 (hard stop on the voice, Brian 2026-12-29):** The voice ends at the first of these places, so a forgotten tag never makes it read the screen aloud:
-  - `</spoken>`, or `<screen>`. A `<screen>` that is a word of a spoken line stays spoken ("the app reads `<screen>` as a tag"): a mark such as a comma stands right after it, or a blank and then a word.
-  - A status token (`[done]`) where a sentence can start.
-  - A line that starts a heading, a list, a table or a code block.
-  - The end of the sixth sentence. The prompt asks for 1 to 3.
+  - `</spoken>`, or `<screen>`. A `<screen>` that is a word of a spoken sentence stays spoken ("the app reads `<screen>` as a tag"). It is such a word inside code or quotes, before a mark such as a comma, and when the sentence goes on after a blank. A line break, a status or a new sentence after the tag opens the screen.
+  - A status token (`[done]`, also in bold) where a sentence can start. A token before any voice text is only left out, and the voice goes on.
+  - A line that starts a heading, a list, a table, or a code block. A line that starts with ✓ or ✗ stops the voice too, unless the voice begins with one.
+  - The end of the sixth sentence, or of the twelfth line. The prompt asks for 1 to 3 sentences. A line break in a sentence does not end it, a blank line does. The dots in "9 p.m. in" and "No. 3" end no sentence.
 
-  The rest of the voice block goes under Claude's screen. With no screen block, a rest that starts with a status is the screen, and any other rest goes in the built screen (D4). In a follow-up, only a tag or a status stops the voice, because no screen can show the rest. JSON replies (`--json-schema`) are the backup, if Gate A shows broken replies.
+  The rest of the voice block goes under Claude's screen. With no screen block, a rest with a status line is the screen, with that line on top. Any other rest goes in the built screen (D4). In a follow-up, only a tag or a status stops the voice, because no screen can show the rest. JSON replies (`--json-schema`) are the backup, if Gate A shows broken replies.
 - **D3 (sections):** The sections are `## Facts`, `## Question` and `## Next`. The Status line has no heading.
 - **D4 (built screen, R17a):** The first line is `[info]` alone. The spoken text follows, then the other text. `result.screenFallback: true` marks it, so G4 can count the replies that broke the shape.
 - **D5 (fallback voice, R17b):** The ✓, ~ and ✗ tags are removed too, so Kokoro does not read them.
