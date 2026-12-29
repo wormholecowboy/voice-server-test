@@ -670,7 +670,13 @@ func (r *recSpeaker) calls() []string {
 	return append([]string(nil), r.texts...)
 }
 
+// writeWAV writes n bytes of silence.
 func writeWAV(path string, rate uint32, n int) error {
+	return writeSamples(path, rate, make([]byte, n))
+}
+
+func writeSamples(path string, rate uint32, samples []byte) error {
+	n := len(samples)
 	var b bytes.Buffer
 	w := func(v any) { binary.Write(&b, binary.LittleEndian, v) }
 	b.WriteString("RIFF")
@@ -685,7 +691,7 @@ func writeWAV(path string, rate uint32, n int) error {
 	w(uint16(16))
 	b.WriteString("data")
 	w(uint32(n))
-	b.Write(make([]byte, n))
+	b.Write(samples)
 	return os.WriteFile(path, b.Bytes(), 0o600)
 }
 
@@ -778,11 +784,13 @@ func TestStreamSegmentsRemovedAfterKeep(t *testing.T) {
 		t.Fatalf("segments %v", segs)
 	}
 	time.Sleep(time.Second)
-	if left, _ := filepath.Glob(filepath.Join(e.cfg.DataDir, "audio", runID+"_*.wav")); len(left) != 0 {
+	if left, _ := filepath.Glob(filepath.Join(e.cfg.DataDir, "audio", runID+"_[0-9]*.wav")); len(left) != 0 {
 		t.Errorf("segments left: %v", left)
 	}
-	if _, err := os.Stat(filepath.Join(e.cfg.DataDir, "audio", runID+".wav")); err != nil {
-		t.Errorf("joined wav gone: %v", err)
+	for _, kept := range []string{runID + ".wav", runID + "_screen.wav"} {
+		if _, err := os.Stat(filepath.Join(e.cfg.DataDir, "audio", kept)); err != nil {
+			t.Errorf("joined wav gone: %v", err)
+		}
 	}
 	if code, _ := get(t, eventsURL(e, runID)); code != 404 {
 		t.Errorf("expired turn %d", code)
@@ -1070,9 +1078,9 @@ func TestTTSQueueRestGoesFirst(t *testing.T) {
 	e := newEnv(t, sp)
 	q := &ttsQueue{s: e.s, ctx: context.Background(), runID: "t_20261220T000000_0001", start: time.Now(),
 		emit: func(agui.Event) {}, wake: make(chan struct{}, 1), done: make(chan struct{})}
-	q.pending = []string{
-		"I looked through the server code for you, and the turn handler reads the whole upload before it answers.",
-		"The second one waits.", "The third one too.",
+	q.pending = []sentence{
+		{0, "I looked through the server code for you, and the turn handler reads the whole upload before it answers."},
+		{0, "The second one waits."}, {0, "The third one too."},
 	}
 	q.closed = true
 	q.work()
@@ -1083,11 +1091,14 @@ func TestTTSQueueRestGoesFirst(t *testing.T) {
 	}
 }
 
-// failFirst fails its first call and records every call.
-type failFirst struct{ recSpeaker }
+// failOnce fails one call, the first one or number failAt, and records every call.
+type failOnce struct {
+	recSpeaker
+	failAt int
+}
 
-func (f *failFirst) Speak(ctx context.Context, text, out string) (float64, error) {
-	if len(f.calls()) == 0 {
+func (f *failOnce) Speak(ctx context.Context, text, out string) (float64, error) {
+	if len(f.calls()) == f.failAt {
 		f.recSpeaker.Speak(ctx, text, out) // record it
 		return 0, errors.New("kokoro down")
 	}
@@ -1096,7 +1107,7 @@ func (f *failFirst) Speak(ctx context.Context, text, out string) (float64, error
 
 // When the cut first clip fails, the rest is not spoken and the turn notes it.
 func TestStreamCutFirstClipFails(t *testing.T) {
-	sp := &failFirst{}
+	sp := &failOnce{}
 	e := streamEnv(t, sp, "claude-stream-text.jsonl")
 	spoken := "<spoken>I looked through the server code for you, and the turn handler reads the whole upload before it answers.</spoken>"
 	t.Setenv("FAKE_CLAUDE_STREAM_FILE", streamSaying(t, spoken, map[string]any{"type": "result", "subtype": "success", "result": spoken, "session_id": "s"}))
@@ -1119,7 +1130,7 @@ func TestTTSQueueNoCutWhenHeadIsEmpty(t *testing.T) {
 	q := &ttsQueue{s: e.s, ctx: context.Background(), runID: "t_20261220T000000_0002", start: time.Now(),
 		emit: func(agui.Event) {}, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	first := "| - | - | - | - | - | - | - | - | - | - | - then the actual sentence keeps going here for a while."
-	q.pending = []string{first, "Second one.", "Third one."}
+	q.pending = []sentence{{0, first}, {0, "Second one."}, {0, "Third one."}}
 	q.closed = true
 	q.work()
 	got := sp.calls()
@@ -1176,5 +1187,114 @@ func TestTurnNotSavedToHistory(t *testing.T) {
 	}
 	if end := frames[len(frames)-1].ev; end.Type != agui.RunFinished || end.Result == nil || !strings.HasPrefix(end.Result.Note, note) || end.Result.Screen == "" {
 		t.Errorf("stream: %+v %+v", end, end.Result)
+	}
+}
+
+// Sentences of two text messages wait at the same time: each message gets
+// clips of its own, so Replay can leave out the line before a tool call.
+func TestTTSQueueKeepsMessagesApart(t *testing.T) {
+	long := "I looked through the server code for you, and the turn handler reads the whole upload before it answers."
+	head, rest := "I looked through the server code for you,", "and the turn handler reads the whole upload before it answers."
+	for _, c := range []struct {
+		name     string
+		waiting  []sentence
+		want     []string
+		messages []int
+	}{
+		{"one line before a tool", []sentence{{0, "Let me look."}, {1, "Two tests fail."}, {1, "The names are on screen."}},
+			[]string{"Let me look.", "Two tests fail. The names are on screen."}, []int{0, 1}},
+		{"two lines before a tool", []sentence{{0, "Let me look."}, {0, "It is a big file."}, {1, "Two tests fail."}, {1, "The names are on screen."}},
+			[]string{"Let me look.", "It is a big file.", "Two tests fail. The names are on screen."}, []int{0, 0, 1}},
+		{"a cut first sentence", []sentence{{1, long}, {2, "Two tests fail."}, {4, "All is well."}},
+			[]string{head, rest, "Two tests fail.", "All is well."}, []int{1, 1, 2, 4}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			sp := &recSpeaker{}
+			e := newEnv(t, sp)
+			q := &ttsQueue{s: e.s, ctx: context.Background(), runID: "t_20261229T000000_0001", start: time.Now(),
+				emit: func(agui.Event) {}, pending: c.waiting, closed: true, wake: make(chan struct{}, 1), done: make(chan struct{})}
+			q.work()
+			if got := sp.calls(); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("Kokoro calls\n got  %q\n want %q", got, c.want)
+			}
+			var messages []int
+			for _, made := range q.clips {
+				messages = append(messages, made.message)
+			}
+			if !reflect.DeepEqual(messages, c.messages) {
+				t.Errorf("messages of the clips %v, want %v", messages, c.messages)
+			}
+		})
+	}
+}
+
+// TestSaveScreenAudio gives a finished queue three clips, "a" of message 0 and
+// "b" and "c" of message 1, and checks which of them Replay gets.
+func TestSaveScreenAudio(t *testing.T) {
+	const runID = "t_20261229T000000_0001"
+	const whole, own = runID + ".wav", runID + "_screen.wav"
+	for _, c := range []struct {
+		name       string
+		rates      []uint32 // of the three clips; 0 for a clip that is gone
+		finalTexts []int
+		turnAudio  string
+		want       string // the file name
+		samples    string // of the new file
+		wantErr    bool
+	}{
+		{"the last message", []uint32{24000, 24000, 24000}, []int{1}, whole, own, "bbcc", false},
+		{"two texts of one message", []uint32{24000, 24000, 24000}, []int{0, 1}, whole, whole, "", false},
+		{"no clip of the last message", []uint32{24000, 24000, 24000}, []int{2}, whole, "", "", false},
+		{"only the first clip cannot be joined", []uint32{16000, 24000, 24000}, []int{1}, runID + "_0.wav", own, "bbcc", false},
+		{"no two clips can be joined", []uint32{8000, 16000, 24000}, []int{1}, runID + "_0.wav", own, "bb", true},
+		{"all clips, but they cannot be joined", []uint32{8000, 16000, 24000}, []int{0, 1}, runID + "_0.wav", own, "aa", true},
+		{"the clips are gone", []uint32{24000, 0, 0}, []int{1}, whole, "", "", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t, &recSpeaker{})
+			dir := filepath.Join(e.cfg.DataDir, "audio")
+			q := &ttsQueue{s: e.s, runID: runID}
+			for i, rate := range c.rates {
+				made := clip{min(i, 1), filepath.Join(dir, runID+"_"+strconv.Itoa(i)+".wav")}
+				q.clips = append(q.clips, made)
+				if rate == 0 {
+					continue
+				}
+				if err := writeSamples(made.path, rate, []byte(strings.Repeat(string(rune('a'+i)), 2))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			name, err := q.saveScreenAudio(c.finalTexts, c.turnAudio)
+			if name != c.want || (err != nil) != c.wantErr {
+				t.Errorf("got %q, %v; want %q, an error: %v", name, err, c.want, c.wantErr)
+			}
+			got, err := audio.ReadWAV(filepath.Join(dir, own))
+			if c.want != own {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s was made: %v", own, err)
+				}
+			} else if err != nil || string(got.Data) != c.samples {
+				t.Errorf("samples %q, %v; want %q", got.Data, err, c.samples)
+			}
+			if half, _ := filepath.Glob(filepath.Join(dir, "*.tmp")); len(half) > 0 {
+				t.Errorf("left behind: %v", half)
+			}
+		})
+	}
+}
+
+// Kokoro fails on the final message, after the line before the tool call: the
+// turn has audio, but Replay has nothing to play (R38e).
+func TestStreamScreenAudioAfterTTSFailure(t *testing.T) {
+	e := streamEnv(t, &failOnce{failAt: 1}, "claude-stream-screen-tool.jsonl")
+	_, m := postStream(t, e, map[string]string{"repo": "ernie", "text": "x"}, nil, nil)
+	runID, _ := m["runId"].(string)
+	_, frames, _ := readSSE(t, eventsURL(e, runID), nil)
+	if len(frames) == 0 {
+		t.Fatal("no events")
+	}
+	r := frames[len(frames)-1].ev.Result
+	if r == nil || r.Audio != runID+".wav" || r.ScreenAudio != "" || r.ScreenSpoken == "" || !strings.HasPrefix(r.Note, "audio cut short") {
+		t.Errorf("result %+v", r)
 	}
 }

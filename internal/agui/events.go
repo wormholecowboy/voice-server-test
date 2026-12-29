@@ -124,7 +124,8 @@ type TurnResult struct {
 	Screen         string `json:"screen,omitempty"`
 	ScreenFallback bool   `json:"screenFallback,omitempty"`
 	// ScreenSpoken is the final message's part of Spoken, and ScreenAudio the
-	// file with only that part, for Replay.
+	// file with only that part, for Replay. It is the same file as Audio when
+	// there is no other part, and "" when that part has no clip.
 	ScreenSpoken string `json:"screenSpoken,omitempty"`
 	ScreenAudio  string `json:"screenAudio,omitempty"`
 	// Steps says what each tool call did (stream turns only).

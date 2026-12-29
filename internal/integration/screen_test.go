@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wormholecowboy/voice-server-test/internal/agui"
+	"github.com/wormholecowboy/voice-server-test/internal/audio"
 )
 
 // TestTwoBlockTurns sends a reply with a voice block and a screen block
@@ -270,6 +271,151 @@ func TestScreenTurns(t *testing.T) {
 			if want := logged[len(logged)-1-i]; string(line) != want {
 				t.Errorf("history line %d is %s, want %s", i, line, want)
 			}
+		}
+	})
+}
+
+// TestScreenAudio checks the file that Replay plays: the voice of the final
+// message, without the lines before tool calls. The Kokoro fake writes the text
+// of a clip as its samples, so the test can read what a file says.
+func TestScreenAudio(t *testing.T) {
+	t.Parallel()
+	const beforeTool, answer = "Let me run the tests first.", "Two of forty tests fail. Their names are on screen."
+	withTool := testdata("claude-stream-screen-tool.jsonl")
+	question := map[string]string{"repo": "ernie", "text": "Do the tests pass?"}
+
+	// said is the text in an audio file, one string for each clip in it.
+	said := func(t *testing.T, s *instance, name string) []string {
+		t.Helper()
+		r := s.get("/audio/"+name, nil)
+		if r.status != 200 {
+			t.Errorf("GET /audio/%s: %d", name, r.status)
+			return nil
+		}
+		copied := filepath.Join(t.TempDir(), "copied.wav")
+		if err := os.WriteFile(copied, r.body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wav, err := audio.ReadWAV(copied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const clipBytes = 4800 // see fake_tts.sh
+		var clips []string
+		for data := wav.Data; len(data) >= clipBytes; data = data[clipBytes:] {
+			clips = append(clips, strings.TrimRight(string(data[:clipBytes]), "\x00"))
+		}
+		return clips
+	}
+	turn := func(t *testing.T, s *instance, mode, recording string, audioFile []byte) *agui.TurnResult {
+		t.Helper()
+		s.setClaude(map[string]string{"STREAM_FILE": recording, "STREAM_DELAY": "0.02", "RESULT_FILE": recording})
+		fields := question
+		if audioFile != nil {
+			fields = map[string]string{"repo": "ernie"}
+		}
+		var shown any // screenAudio, as the app gets it
+		if mode == "plain" {
+			shown = s.postTurn("", fields, audioFile, nil).json(t)["screenAudio"]
+		} else {
+			s.openEvents(s.startStream(fields, audioFile), "", nil).rest(30 * time.Second)
+		}
+		ev, line := lastEvent(t, s, "ernie")
+		if ev.Result == nil {
+			t.Fatalf("%s: log line %s", mode, line)
+		}
+		if mode == "plain" && shown != ev.Result.ScreenAudio && !(shown == nil && ev.Result.ScreenAudio == "") {
+			t.Errorf("the answer has the screen audio %v, the log line %q", shown, ev.Result.ScreenAudio)
+		}
+		return ev.Result
+	}
+	// wantReplay checks the screen audio and that the turn has nothing to say about it.
+	wantReplay := func(t *testing.T, s *instance, mode string, result *agui.TurnResult, want string) {
+		t.Helper()
+		if got := strings.Join(said(t, s, result.ScreenAudio), " "); got != want || got != result.ScreenSpoken {
+			t.Errorf("%s: %s says %q, want %q (screenSpoken %q)", mode, result.ScreenAudio, got, want, result.ScreenSpoken)
+		}
+		if result.Note != "" {
+			t.Errorf("%s: note %q", mode, result.Note)
+		}
+	}
+
+	s := newServer(t, opts{tts: []string{"FAKE_TTS_SAY_TEXT=1"}})
+	s.start()
+	s.run(t, "a line before a tool", func(t *testing.T) {
+		result := turn(t, s, "stream", withTool, nil)
+		wantReplay(t, s, "stream", result, answer)
+		if got := strings.Join(said(t, s, result.Audio), " "); got != beforeTool+" "+answer {
+			t.Errorf("the audio of the turn says %q", got)
+		}
+		result = turn(t, s, "plain", withTool, nil)
+		wantReplay(t, s, "plain", result, answer)
+		if result.ScreenAudio != result.Audio {
+			t.Errorf("plain: screen audio %q, audio %q", result.ScreenAudio, result.Audio)
+		}
+	})
+
+	s.run(t, "only the answer", func(t *testing.T) {
+		before := len(s.glob("audio/*_screen.wav"))
+		result := turn(t, s, "stream", testdata("claude-stream-screen.jsonl"), nil)
+		wantReplay(t, s, "stream", result, "The server listens on port 8080. The details are on screen.")
+		if result.ScreenAudio != result.Audio || len(s.glob("audio/*_screen.wav")) != before {
+			t.Errorf("screen audio %q, audio %q, files %v: want one file", result.ScreenAudio, result.Audio, s.glob("audio/*"))
+		}
+	})
+
+	s.run(t, "fallback voice", func(t *testing.T) {
+		recorded, err := os.ReadFile(withTool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The answer loses its voice block. The line before the tool keeps its own.
+		text := string(recorded)
+		for _, piece := range []string{"<spoken>Two of forty tests fail. ", "Their names are on screen.</spoken>\\n"} {
+			if strings.Count(text, piece) != 3 {
+				t.Fatalf("the recording has %q %d times", piece, strings.Count(text, piece))
+			}
+			text = strings.ReplaceAll(text, piece, "")
+		}
+		noVoice := filepath.Join(t.TempDir(), "stream.jsonl")
+		if err := os.WriteFile(noVoice, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, mode := range []string{"stream", "plain"} {
+			result := turn(t, s, mode, noVoice, nil)
+			wantReplay(t, s, mode, result, "2 of 40 tests fail.")
+			if !result.SpokenFallback {
+				t.Errorf("%s: not the fallback voice", mode)
+			}
+		}
+	})
+
+	s.run(t, "silent memo", func(t *testing.T) {
+		writeScript(t, filepath.Join(s.dir, "bin", "ffmpeg"), "FAKE_FFMPEG_MAX_VOLUME=-60.0 exec "+shQuote(testdata("bin", "ffmpeg"))+" \"$@\"\n")
+		for _, mode := range []string{"stream", "plain"} {
+			if result := turn(t, s, mode, withTool, memo); result.ScreenAudio != "" || result.Audio == "" {
+				t.Errorf("%s: screen audio %q, audio %q", mode, result.ScreenAudio, result.Audio)
+			}
+		}
+	})
+
+	// No two clips can be joined. The first clip of the answer must stay, also
+	// after a restart, which deletes old segments.
+	s = newServer(t, opts{tts: []string{"FAKE_TTS_SAY_TEXT=1", "FAKE_TTS_NEW_RATES=1"}})
+	s.start()
+	s.run(t, "failed join", func(t *testing.T) {
+		result := turn(t, s, "stream", withTool, nil)
+		if result.Segments != 3 || !strings.Contains(result.Note, "Replay does not have the whole voice") {
+			t.Errorf("result %+v", result)
+		}
+		s.signal(syscall.SIGTERM)
+		s.waitExit(30 * time.Second)
+		s.start()
+		if got := said(t, s, result.ScreenAudio); !reflect.DeepEqual(got, []string{"Two of forty tests fail."}) || !strings.HasSuffix(result.ScreenAudio, "_screen.wav") {
+			t.Errorf("%s says %q", result.ScreenAudio, got)
+		}
+		if got := said(t, s, result.Audio); !reflect.DeepEqual(got, []string{beforeTool}) {
+			t.Errorf("%s says %q", result.Audio, got)
 		}
 	})
 }

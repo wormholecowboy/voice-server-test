@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -10,12 +11,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/wormholecowboy/voice-server-test/internal/agui"
+	"github.com/wormholecowboy/voice-server-test/internal/audio"
 	"github.com/wormholecowboy/voice-server-test/internal/speech"
 	"github.com/wormholecowboy/voice-server-test/internal/tts"
 	"github.com/wormholecowboy/voice-server-test/internal/turnlog"
@@ -272,7 +275,9 @@ func caughtUpEvent(lastID int) string {
 // ttsQueue speaks a stream turn's sentences in order (review P19 b): the
 // first sentence is a clip of its own; after that, each time Kokoro is
 // free, every sentence already complete goes into one clip. No sentence
-// waits for one that has not arrived. A long first sentence is cut at a
+// waits for one that has not arrived. One clip never holds sentences of two
+// text messages, so the final message has clips of its own for Replay
+// (two-channels R38a). A long first sentence is cut at a
 // clause break (perf plan Task 11): its first part is seq 0, so the first
 // sound comes sooner, and the rest is seq 1 on its own (J2), so it is
 // ready when seq 0 ends; batching starts after it.
@@ -285,7 +290,7 @@ type ttsQueue struct {
 	turn  *turnStream
 
 	mu      sync.Mutex
-	pending []string
+	pending []sentence
 	alone   bool // the next clip takes one sentence only (the rest of a cut first sentence)
 	closed  bool
 	stopped bool // a segment failed; the rest of the turn is not spoken
@@ -294,12 +299,24 @@ type ttsQueue struct {
 
 	// Written by the worker; read after done is closed.
 	seq           int
-	files         []string
-	texts         []string
+	clips         []clip
 	ttsMS         int64
 	firstAudio    int64
 	firstAudioTTS int64 // Kokoro's own time for seq 0
 	err           error
+}
+
+// sentence is spoken text and the index of the text message that it is from,
+// as agent.AskStream gives it.
+type sentence struct {
+	message int
+	text    string
+}
+
+// clip is one segment wav and the text message that its words are from.
+type clip struct {
+	message int
+	path    string
 }
 
 func (s *Server) newTTSQueue(ctx context.Context, runID string, start time.Time, emit func(agui.Event), turn *turnStream) *ttsQueue {
@@ -309,11 +326,11 @@ func (s *Server) newTTSQueue(ctx context.Context, runID string, start time.Time,
 	return q
 }
 
-// add queues a sentence. It never blocks.
-func (q *ttsQueue) add(sentence string) {
+// add queues a sentence of a text message. It never blocks.
+func (q *ttsQueue) add(message int, text string) {
 	q.mu.Lock()
 	if !q.closed && !q.stopped {
-		q.pending = append(q.pending, sentence)
+		q.pending = append(q.pending, sentence{message, text})
 	}
 	q.mu.Unlock()
 	q.poke()
@@ -347,22 +364,23 @@ func (q *ttsQueue) work() {
 	defer close(q.done)
 	for {
 		q.mu.Lock()
-		var batch []string
+		var batch []sentence
 		if len(q.pending) > 0 && !q.stopped {
 			switch {
 			case q.seq == 0:
-				batch, q.pending = q.pending[:1], q.pending[1:]
+				batch = q.take(1)
 				q.alone = false // defensive: never carry alone into a new seq 0
-				if head, rest, ok := speech.CutFirst(batch[0]); ok && tts.SpeechText(head) != "" {
-					batch = []string{head}
-					q.pending = append([]string{rest}, q.pending...)
+				first := batch[0]
+				if head, rest, ok := speech.CutFirst(first.text); ok && tts.SpeechText(head) != "" {
+					batch = []sentence{{first.message, head}}
+					q.pending = append([]sentence{{first.message, rest}}, q.pending...)
 					q.alone = true
 				}
 			case q.alone:
-				batch, q.pending = q.pending[:1], q.pending[1:]
+				batch = q.take(1)
 				q.alone = false
 			default:
-				batch, q.pending = q.pending, nil
+				batch = q.take(q.sameMessage())
 			}
 		}
 		closed := q.closed
@@ -374,11 +392,33 @@ func (q *ttsQueue) work() {
 			<-q.wake
 			continue
 		}
-		q.speak(strings.Join(batch, " "))
+		var texts []string
+		for _, waiting := range batch {
+			texts = append(texts, waiting.text)
+		}
+		q.speak(batch[0].message, strings.Join(texts, " "))
 	}
 }
 
-func (q *ttsQueue) speak(text string) {
+// take removes the first n waiting sentences. The caller holds mu.
+func (q *ttsQueue) take(n int) []sentence {
+	batch := q.pending[:n]
+	q.pending = q.pending[n:]
+	return batch
+}
+
+// sameMessage counts the waiting sentences up to the first one of another
+// text message. The caller holds mu, and at least one sentence waits.
+func (q *ttsQueue) sameMessage() int {
+	for i, waiting := range q.pending {
+		if waiting.message != q.pending[0].message {
+			return i
+		}
+	}
+	return len(q.pending)
+}
+
+func (q *ttsQueue) speak(message int, text string) {
 	speech := tts.SpeechText(text)
 	if speech == "" {
 		return
@@ -411,13 +451,54 @@ func (q *ttsQueue) speak(text string) {
 		q.mu.Unlock()
 		return
 	}
-	if len(q.files) == 0 {
+	if len(q.clips) == 0 {
 		q.firstAudio = agui.MS(time.Since(q.start))
 		q.firstAudioTTS = agui.MS(work)
 	}
-	q.files = append(q.files, path)
-	q.texts = append(q.texts, text)
+	q.clips = append(q.clips, clip{message, path})
 	q.emit(agui.NewCustom(agui.Audio, agui.AudioValue{Seq: seq, URL: "/audio/" + name, Text: text}))
+}
+
+// paths returns the files of all clips made, in order.
+func (q *ttsQueue) paths() []string {
+	var paths []string
+	for _, made := range q.clips {
+		paths = append(paths, made.path)
+	}
+	return paths
+}
+
+// saveScreenAudio keeps the voice of the final message for Replay, without the
+// lines before tool calls, and returns its file name. finalTexts are the text
+// messages of the final message. turnAudio is the audio file of the turn. When
+// it holds all clips and they are all of the final message, it serves Replay
+// too. The name is "" when the final message made no clip. With an error, the
+// file holds only the first clip, or the name is "". Call it after finish.
+func (q *ttsQueue) saveScreenAudio(finalTexts []int, turnAudio string) (string, error) {
+	hasAllClips := turnAudio == q.runID+".wav" // after a failed join it is one segment
+	var final []string
+	for _, made := range q.clips {
+		if slices.Contains(finalTexts, made.message) {
+			final = append(final, made.path)
+		}
+	}
+	switch {
+	case len(final) == 0:
+		return "", nil
+	case len(final) == len(q.clips) && hasAllClips:
+		return turnAudio, nil
+	}
+	// Not a segmentName, so it stays when the segments of the turn go.
+	name := q.runID + "_screen.wav"
+	path := filepath.Join(q.s.cfg.DataDir, "audio", name)
+	joinErr := audio.JoinWAV(path, final)
+	if joinErr == nil {
+		return name, nil
+	}
+	if err := audio.CopyFile(path, final[0]); err != nil {
+		return "", errors.Join(joinErr, err)
+	}
+	return name, joinErr
 }
 
 // cleanSegments deletes segment wavs left by a server that stopped before

@@ -626,7 +626,8 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 	}
 
 	var res agent.Result
-	var voice string // what a plain turn speaks: its line breaks become pauses
+	var voice string     // what a plain turn speaks: its line breaks become pauses
+	var finalTexts []int // the text messages of a stream turn that Replay plays
 	switch {
 	case noSpeech:
 		// Claude did not run, so there is no screen.
@@ -637,7 +638,7 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 			emit(agui.Event{Type: agui.TextMessageStart, MessageID: id, Role: "assistant"})
 			emit(agui.Event{Type: agui.TextMessageContent, MessageID: id, Delta: NoSpeechReply})
 			emit(agui.Event{Type: agui.TextMessageEnd, MessageID: id})
-			q.add(NoSpeechReply)
+			q.add(0, NoSpeechReply)
 		}
 	default:
 		session, err := turnlog.LastSession(s.cfg.DataDir, repo.ID)
@@ -653,9 +654,7 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 		if q != nil {
 			var sr agent.StreamResult
 			err := timed("claude", &ms.Claude, func() (err error) {
-				// The queue does not tell messages apart yet (two-channels Task 6).
-				speak := func(_ int, sentence string) { q.add(sentence) }
-				sr, err = agent.AskStream(ctx, opts, runID, emit, speak)
+				sr, err = agent.AskStream(ctx, opts, runID, emit, q.add)
 				return err
 			})
 			// Kept for a failed or timed-out turn too: its RUN_ERROR
@@ -668,6 +667,7 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 			res = sr.Result
 			result.Spoken, result.SpokenFallback, result.ToolCalls = sr.Spoken, sr.SpokenFallback, sr.ToolCalls
 			result.Screen, result.ScreenFallback, result.ScreenSpoken = sr.Screen, sr.ScreenFallback, sr.ScreenSpoken
+			finalTexts = sr.FinalTexts
 		} else {
 			if err := timed("claude", &ms.Claude, func() (err error) {
 				res, err = agent.Ask(ctx, opts)
@@ -692,7 +692,7 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 	audioPath := filepath.Join(s.cfg.DataDir, "audio", audioFile)
 	if q != nil {
 		drain()
-		segments = len(q.files)
+		segments = len(q.clips)
 		if q.err != nil {
 			what := "no audio: "
 			if segments > 0 {
@@ -702,11 +702,12 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 		}
 		if segments == 0 {
 			audioFile = ""
-		} else if err := audio.JoinWAV(audioPath, q.files); err != nil {
+		} else if err := audio.JoinWAV(audioPath, q.paths()); err != nil {
 			// History still gets the first segment, which is then kept.
 			log.Printf("server: %s %s: %v", repo.ID, runID, err)
-			audioFile = filepath.Base(q.files[0])
-			ts.keepFile(q.files[0])
+			first := q.clips[0].path
+			audioFile = filepath.Base(first)
+			ts.keepFile(first)
 			resp.Note = joinNote(resp.Note, "only the first part of the audio is kept: "+err.Error())
 		}
 	} else if text := tts.SpeechText(voice); text == "" {
@@ -726,6 +727,20 @@ func (s *Server) runTurn(ctx context.Context, repo config.Repo, in turnInput, ru
 	if audioFile != "" {
 		resp.AudioURL = "/audio/" + audioFile
 	}
+	// Replay plays the voice of a screen: a follow-up and a silent memo have none.
+	switch {
+	case result.Screen == "":
+	case q == nil:
+		result.ScreenAudio = audioFile // a plain turn speaks only the final message
+	default:
+		name, err := q.saveScreenAudio(finalTexts, audioFile)
+		if err != nil {
+			log.Printf("server: %s %s: screen audio: %v", repo.ID, runID, err)
+			resp.Note = joinNote(resp.Note, "Replay does not have the whole voice")
+		}
+		result.ScreenAudio = name
+	}
+	resp.ScreenAudio = result.ScreenAudio
 
 	ms.Total = time.Since(start).Milliseconds()
 	resp.MS = ms

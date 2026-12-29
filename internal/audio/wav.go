@@ -91,13 +91,33 @@ func JoinWAV(out string, inputs []string) error {
 	if pad == 1 {
 		b.WriteByte(0)
 	}
-	tmp := out + ".tmp"
-	if err := os.WriteFile(tmp, b.Bytes(), 0o600); err != nil {
-		return fmt.Errorf("join wav: %w", err)
-	}
-	if err := os.Rename(tmp, out); err != nil {
-		os.Remove(tmp)
+	if err := writeWhole(out, b.Bytes()); err != nil {
 		return fmt.Errorf("join wav: %w", err)
 	}
 	return nil
+}
+
+// CopyFile writes the bytes of in to out, whatever their format is.
+func CopyFile(out, in string) error {
+	b, err := os.ReadFile(in)
+	if err == nil {
+		err = writeWhole(out, b)
+	}
+	if err != nil {
+		return fmt.Errorf("copy audio: %w", err)
+	}
+	return nil
+}
+
+// writeWhole writes b to out so that out is never half a file.
+func writeWhole(out string, b []byte) error {
+	tmp := out + ".tmp"
+	err := os.WriteFile(tmp, b, 0o600)
+	if err == nil {
+		err = os.Rename(tmp, out)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }

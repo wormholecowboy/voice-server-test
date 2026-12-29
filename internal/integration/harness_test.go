@@ -170,6 +170,7 @@ type opts struct {
 	repos  []string // repo ids; default ernie
 	logins []string // allowed_logins
 	ffmpeg string   // tools.ffmpeg; default the fake, slowed by 10 ms
+	tts    []string // more environment for the Kokoro fake, as "FAKE_TTS_..=.."
 }
 
 type instance struct {
@@ -388,6 +389,7 @@ func (s *instance) start() {
 	// The Kokoro fake takes 10 ms a clip, like the ffmpeg and whisper
 	// wrappers, so "ms.tts" is never 0 (and absent).
 	cmd.Env = append(cleanEnv(), "FAKE_CLAUDE_ARGS_FILE="+s.argsPath, "FAKE_TTS_DELAY=0.01")
+	cmd.Env = append(cmd.Env, s.o.tts...)
 	cmd.Stdout, cmd.Stderr = logf, logf
 	// Its own process group, so cleanup reaches every claude it started.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
