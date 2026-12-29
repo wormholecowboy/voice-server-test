@@ -69,11 +69,8 @@ func TestReplyCases(t *testing.T) {
 // At a sentence start, a mark that joins the next word to the tag means that the
 // sentence names the tag.
 func TestReplyTagAtASentenceStart(t *testing.T) {
-	for _, mark := range []string{".", ",", ";", ":", "!", "?", "…", ")", "]", "}", "/", "-", "<", "'", "’", "”", `"`} {
+	for _, mark := range []string{".", ",", ";", ":", "!", "?", "…", ")", "]", "}", "/", "-", "<", "'", "’", "”"} {
 		voice := "Done. <screen>" + mark + "x is a tag."
-		if mark == `"` {
-			voice = `Done. "<screen>" is a tag.`
-		}
 		want := Parts{Spoken: voice, Screen: "[done] ok"}
 		if got := SplitReply("<spoken>"+voice+"</spoken>\n<screen>[done] ok</screen>", false); got != want {
 			t.Errorf("%s\n got  %q\n want %q", mark, got, want)

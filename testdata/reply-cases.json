@@ -1049,8 +1049,8 @@
   },
   {
     "name": "blank lines after end marks do not count",
-    "raw": "<spoken>One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.</spoken><screen>[done] ok</screen>",
-    "spoken": "One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.",
+    "raw": "<spoken>One.\n\n\nTwo.\n\n\nThree.\n\n\nFour.\n\n\nFive.\n\n\nSix.</spoken><screen>[done] ok</screen>",
+    "spoken": "One.\n\n\nTwo.\n\n\nThree.\n\n\nFour.\n\n\nFive.\n\n\nSix.",
     "screen": "[done] ok",
     "other": ""
   },
@@ -1166,6 +1166,86 @@
     "raw": "<spoken>A 5\" pipe\nfails now <screen>[failed] \"x\"</screen>",
     "spoken": "A 5\" pipe\nfails now ",
     "screen": "[failed] \"x\"",
+    "other": ""
+  },
+  {
+    "name": "a voice that begins with a claim tag",
+    "raw": "<spoken>✓ Built it and the tests pass. You need to restart the server.</spoken><screen>[done] ok</screen>",
+    "spoken": "✓ Built it and the tests pass. You need to restart the server.",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "a fact with ✓ stops the voice",
+    "raw": "<spoken>Two pass.\n✓ TestA</spoken>",
+    "spoken": "Two pass.\n",
+    "screen": "",
+    "rest": "✓ TestA",
+    "other": ""
+  },
+  {
+    "name": "a tag in code after the end of a sentence in it",
+    "raw": "<spoken>Look for `Done. <screen>` in the log.</spoken><screen>[done] ok</screen>",
+    "spoken": "Look for `Done. <screen>` in the log.",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "a tag in code at the start of a sentence",
+    "raw": "<spoken>Done. `<screen>` is a tag.</spoken><screen>[done] ok</screen>",
+    "spoken": "Done. `<screen>` is a tag.",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "a tag in quotes at the start of a sentence",
+    "raw": "<spoken>Done. \"<screen>\" is a tag.</spoken><screen>[done] ok</screen>",
+    "spoken": "Done. \"<screen>\" is a tag.",
+    "screen": "[done] ok",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with code after code",
+    "raw": "<spoken>I ran `make`<screen>`x` fails</screen>",
+    "spoken": "I ran `make`",
+    "screen": "`x` fails",
+    "other": ""
+  },
+  {
+    "name": "a screen that starts with a quote after a quote",
+    "raw": "<spoken>It says \"no\"<screen>\"x\" fails</screen>",
+    "spoken": "It says \"no\"",
+    "screen": "\"x\" fails",
+    "other": ""
+  },
+  {
+    "name": "a stray quote before a real screen that touches the end mark",
+    "raw": "<spoken>The 5\" pipe fails.<screen>[failed] \"x\" is missing</screen>",
+    "spoken": "The 5\" pipe fails.",
+    "screen": "[failed] \"x\" is missing",
+    "other": ""
+  },
+  {
+    "name": "follow-up: many lines and claim tags are spoken",
+    "followUp": true,
+    "raw": "<spoken>Key 1: value\nKey 2: value\nKey 3: value\nKey 4: value\nKey 5: value\nKey 6: value\nKey 7: value\nKey 8: value\nKey 9: value\nKey 10: value\nKey 11: value\nKey 12: value\nKey 13: value\n✓ Built</spoken>",
+    "spoken": "Key 1: value\nKey 2: value\nKey 3: value\nKey 4: value\nKey 5: value\nKey 6: value\nKey 7: value\nKey 8: value\nKey 9: value\nKey 10: value\nKey 11: value\nKey 12: value\nKey 13: value\n✓ Built",
+    "screen": "",
+    "other": ""
+  },
+  {
+    "name": "the line limit can stop a wrapped sentence",
+    "raw": "<spoken>some words\nsome words\nsome words\nsome words\nsome words\nsome words\nsome words\nsome words\nsome words\nsome words\nsome words\nsome words\nand the end.</spoken>",
+    "spoken": "some words\nsome words\nsome words\nsome words\nsome words\nsome words\nsome words\nsome words\nsome words\nsome words\nsome words\nsome words\n",
+    "screen": "",
+    "rest": "and the end.",
+    "other": ""
+  },
+  {
+    "name": "a status in bold at the start, and a carriage return",
+    "raw": "<spoken>**[done]\r\nBuilt it.</spoken>",
+    "spoken": "\r\nBuilt it.",
+    "screen": "",
     "other": ""
   }
 ]

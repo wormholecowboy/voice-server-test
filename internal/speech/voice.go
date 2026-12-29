@@ -12,7 +12,8 @@ import (
 const maxVoiceSentences = 6
 
 // maxVoiceLines is the same limit for lines with no end mark, such as
-// "Port: 8080". A wrapped sentence can have many lines, so it is higher.
+// "Port: 8080". A wrapped sentence can have many lines, so it is higher. It
+// can stop the voice inside such a sentence.
 const maxVoiceLines = 12
 
 // maxWordTail is how much of a long word is kept to see if it ends a sentence.
@@ -21,9 +22,12 @@ const maxWordTail = 64
 // StatusTokens are the only texts that can start a screen's Status line.
 var StatusTokens = []string{"[done]", "[needs-you]", "[failed]", "[info]"}
 
-// blockMarks start a Markdown block, or a screen's fact with its claim tag,
-// with no space needed after them.
-var blockMarks = []string{"|", "```", "•", "✓", "✗"}
+// blockMarks start a Markdown block with no space needed after them.
+var blockMarks = []string{"|", "```", "•"}
+
+// factMarks start a line of the screen too, but a voice can begin with one:
+// "✓ Built it."
+var factMarks = []string{"✓", "✗"}
 
 // voicePlace follows a voice block, byte by byte: the line, the sentence and
 // how many sentences are over. The zero value is the start of a block.
@@ -146,6 +150,11 @@ func (v *voicePlace) readVoice(text string, followUp bool) verdict {
 	if v.inLine || followUp {
 		return voiceText
 	}
+	if v.started {
+		if found := startsWithOne(text, factMarks); found != voiceText {
+			return found
+		}
+	}
 	return startsBlock(text, v.wrapped)
 }
 
@@ -224,12 +233,13 @@ const joiners = ".,;:!?…)]}/-<'’”"
 // screenOpens when the tag does not.
 func (v *voicePlace) inMarks(after string, isStart bool) verdict {
 	for _, mark := range []string{"`", `"`} {
-		if strings.HasSuffix(v.word, mark) && strings.HasPrefix(after, mark) {
+		opensHere := strings.HasSuffix(v.word, mark) && strings.Trim(v.word, "`\"([*_“‘'") == ""
+		if opensHere && strings.HasPrefix(after, mark) {
 			return voiceText
 		}
 	}
-	if isStart {
-		return screenOpens
+	if isStart && !v.inCode {
+		return screenOpens // an open " is more often a stray one, as in 5"
 	}
 	line, _, lineEnds := strings.Cut(after, "\n")
 	line, _, blockEnds := strings.Cut(line, spokenCloseTag)
